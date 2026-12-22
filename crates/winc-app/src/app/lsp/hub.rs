@@ -164,6 +164,8 @@ pub(crate) struct Hub {
     queued: Vec<(ServerKey, ServerKey, TsserverRequest)>,
     /// 后台缓存诊断发生变化的递增版本，供文件树按版本惰性重算诊断标记。
     diagnostics_revision: u64,
+    /// 当前处于后台停放状态的窗口（其已打开文档视为空闲，可由 5 分钟规则关闭）。
+    parked: std::collections::HashSet<Owner>,
 }
 
 impl std::fmt::Debug for Hub {
@@ -190,9 +192,9 @@ impl Server {
         self.client.is_some() && (!self.stopping || self.restart.is_some())
     }
 
-    /// 是否有打开的关联文档，或尚未完成的请求、编辑和桥接调用。
-    fn has_activity(&self) -> bool {
-        !self.owners.is_empty()
+    /// 是否有打开的活跃关联文档（停放窗口不计入），或尚未完成的请求、编辑和桥接调用。
+    fn has_activity(&self, parked: &std::collections::HashSet<Owner>) -> bool {
+        self.owners.values().any(|(owner, _)| !parked.contains(owner))
             || !self.askers.is_empty()
             || !self.edits.is_empty()
             || !self.bridged.is_empty()
@@ -253,6 +255,21 @@ impl Hub {
     /// 记下当前窗口。
     pub(crate) fn focus(&mut self, owner: Owner) {
         self.focused = owner;
+    }
+
+    /// 标记窗口 `owner` 是否处于后台停放状态。
+    pub(crate) fn set_parked(&mut self, owner: Owner, parked: bool) {
+        if parked {
+            self.parked.insert(owner);
+        } else {
+            self.parked.remove(&owner);
+        }
+    }
+
+    /// 测试辅助：查询窗口 `owner` 当前是否被标记为停放。
+    #[cfg(test)]
+    pub(crate) fn is_parked_for_test(&self, owner: Owner) -> bool {
+        self.parked.contains(&owner)
     }
 
     /// 保存本窗口收到结果的服务器键，而不是稍后再按此次运行的编号查找。
@@ -549,10 +566,10 @@ impl Hub {
         earliest
     }
 
-    /// 服务器 `key` 是否仍在被使用：有打开的关联文档、待处理请求/编辑/桥接，或同目录下有非空闲
+    /// 服务器 `key` 是否仍在被使用：有打开的关联文档（非停放窗口）、待处理请求/编辑/桥接，或同目录下有非空闲
     /// 的服务器依赖它。
     fn server_busy(&self, key: &ServerKey, server: &Server) -> bool {
-        if server.has_activity() || self.queued.iter().any(|(to, ..)| to == key) {
+        if server.has_activity(&self.parked) || self.queued.iter().any(|(to, ..)| to == key) {
             return true;
         }
         companion::hosts_plugin(key)
@@ -560,7 +577,7 @@ impl Hub {
                 other.as_ref() != key
                     && other.root == key.root
                     && other_server.live()
-                    && (other_server.caps.is_none() || other_server.has_activity())
+                    && (other_server.caps.is_none() || other_server.has_activity(&self.parked))
             })
     }
 
@@ -568,6 +585,7 @@ impl Hub {
     ///
     /// 不再有窗口使用的服务器开始关闭，退出后移除记录。
     pub(crate) fn leave(&mut self, owner: Owner) {
+        self.parked.remove(&owner);
         let keys: Vec<_> = self.servers.keys().cloned().collect();
         for key in keys {
             self.leave_server(&key, owner);

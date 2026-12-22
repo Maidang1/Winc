@@ -249,6 +249,9 @@ impl App {
             self.disk
                 .starting
                 .retain(|starting| *starting != (folder.clone(), shallow));
+            if self.presence().is_parked() {
+                continue;
+            }
             let Some(watcher) = watcher else {
                 continue;
             };

@@ -118,6 +118,7 @@ impl App {
             Setting::TerminalModule => self.terminal_enabled(),
             Setting::RemoteModule => self.remote_enabled(),
             Setting::PluginsModule => self.plugins_enabled(),
+            Setting::AgentsModule => self.agents_enabled(),
             Setting::PluginCheckUpdates => self.config.plugins_check_updates != Some(false),
             Setting::Plugin(index) | Setting::PluginHeader(index) => self.plugin_on(index),
             Setting::PluginFilePage(_, row) => (self.settings.listed.plugin_file_page(row))
@@ -329,13 +330,26 @@ impl App {
                 self.config.git_generate_commit_message = Some(on);
                 self.sync_ai_commit_visibility();
             }
-            Setting::TerminalModule => self.config.terminal_enabled = Some(on),
+            Setting::TerminalModule => {
+                self.config.terminal_enabled = Some(on);
+                // Agent 看板依赖终端，终端关闭时一并关闭。
+                if !on && self.config.agents_enabled.is_some() {
+                    self.config.agents_enabled = Some(false);
+                }
+            }
             Setting::RemoteModule => self.config.remote_enabled = Some(on),
             Setting::PluginsModule => {
                 if !on && self.keep_editing_pages_anywhere(None) {
                     return;
                 }
                 self.config.plugins_enabled = Some(on);
+            }
+            Setting::AgentsModule => {
+                self.config.agents_enabled = Some(on);
+                if on && !self.terminal_enabled() {
+                    self.config.terminal_enabled = Some(true);
+                    self.reload_run_configs();
+                }
             }
             Setting::PluginCheckUpdates => self.config.plugins_check_updates = Some(on),
             Setting::Plugin(index) | Setting::PluginHeader(index) => {
@@ -481,6 +495,9 @@ impl App {
             }
             self.reload_run_configs();
             self.debug_module_changed();
+        }
+        if matches!(setting, Setting::TerminalModule | Setting::AgentsModule) {
+            self.agents_module_changed();
         }
         if matches!(
             setting,

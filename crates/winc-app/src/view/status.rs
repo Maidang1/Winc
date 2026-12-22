@@ -737,6 +737,30 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
         &mut status_hits,
     );
 
+    // Agent 等待用户处理的数量提示。
+    if app.agents_enabled() {
+        let waiting = app.agents_waiting_count();
+        if waiting > 0 {
+            let label = t!("agents-status-waiting", count = waiting);
+            let font = Font::ui(app.fonts.ui_small);
+            let w = frame.measure(font, &label);
+            let pill = Rect::new(
+                right - w - 2.0 * CRUMB_PAD,
+                bar.y + 4.0,
+                w + 2.0 * CRUMB_PAD,
+                bar.h - 8.0,
+            );
+            if pill.x >= bar.x + MIN_RIGHT_X {
+                let hovered = app.pointer.hover == Hover::Status(StatusItem::AgentsWaiting);
+                let fill = p.warning.alpha(if hovered { 0.28 } else { 0.16 });
+                frame.rect_clipped(pill, RADIUS_ROW, fill, bar);
+                ui_text_small(frame, app, pill.x + CRUMB_PAD, bar, &label, p.warning, bar);
+                status_hits.push((pill.intersect(bar), StatusItem::AgentsWaiting));
+                right = pill.x - ITEM_GAP;
+            }
+        }
+    }
+
     // Git 模块开着、目录在仓库里时是工作树（有多个位置时）和分支名，分支名有上游时跟着领先落后的
     // 提交数，有分支操作在跑时跟着在做什么。点击弹出系统菜单。开关模块、换仓库时淡入淡出
     // （`App::track_modules`），消失途中用最后绘制的分支名。排在文档信息右侧：光标位置、选区和字数

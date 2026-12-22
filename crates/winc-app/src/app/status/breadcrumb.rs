@@ -424,7 +424,7 @@ impl App {
         let dir = path.as_path();
 
         // 远端的目录在后台读取，系统菜单打开期间无法换上内容：在窗口中画出菜单。
-        let own = winc_backend::is_remote(dir) || self.window.handle.is_none();
+        let own = winc_backend::is_remote(dir) || !self.presence().is_shown();
         if !cfg!(target_os = "macos") || own {
             let mut popup = PopupMenu::new(Vec::new(), (rect.x, rect.y), false);
             popup.levels[0] = folder_level(dir);

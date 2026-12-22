@@ -22,6 +22,8 @@ pub enum CloseRequest {
     Quit,
     /// 关闭窗口而不退出应用（macOS）：关闭所有标签和目录，隐藏窗口。
     CloseWindow,
+    /// 关闭承载多个停放工作区的宿主窗口：先逐个确认，全部同意后再统一关闭。
+    CloseHost,
     /// 切换到另一个目录：关闭所有标签，再打开该目录。
     Switch(PathBuf),
     /// 关闭目录，回到开始页。指定主机时在关闭完成后断开连接。
@@ -77,7 +79,7 @@ pub struct SavePrompt {
 pub(in crate::app) fn is_unsaved_untitled(doc: &Document) -> bool {
     doc.path.is_none()
         && doc.title.is_none()
-        && !doc.terminal
+        && !doc.is_surface()
         && doc.reading != Some(winc_editor::Reading::Page)
         && doc.is_dirty()
 }
@@ -232,12 +234,41 @@ impl App {
     /// 询问。窗口关闭后其中的终端随之结束，有程序在运行时先确认。
     fn close_window_confirmed(&mut self) {
         if self.link.shared.others() || !self.last_window_quits() {
+            if let Some(key) = self
+                .link
+                .key
+                .filter(|&key| self.link.shared.has_parked_on(key))
+            {
+                self.link
+                    .shared
+                    .request(crate::winc::Request::CloseHostWindow(key));
+                return;
+            }
             if !self.confirm_terminal_quit(CloseRequest::CloseWindow) {
                 self.request_close(CloseRequest::CloseWindow);
             }
         } else {
             self.request_quit();
         }
+    }
+
+    /// 请求关闭宿主窗口中的当前工作区（不立即销毁，全部同意后再统一关闭）。
+    pub(crate) fn request_host_close(&mut self) {
+        if !self.confirm_terminal_quit(CloseRequest::CloseHost) {
+            self.request_close(CloseRequest::CloseHost);
+        }
+    }
+
+    /// 是否正在为关闭宿主窗口询问。
+    pub(crate) fn host_close_pending(&self) -> bool {
+        let matches_host = |p: &Option<SavePrompt>| {
+            p.as_ref()
+                .is_some_and(|p| p.request == Some(CloseRequest::CloseHost))
+        };
+        matches_host(&self.closing.prompt)
+            || matches_host(&self.closing.continuation)
+            || matches_host(&self.format.then_close)
+            || self.closing.confirming == Some(CloseRequest::CloseHost)
     }
 
     /// 退出还没有结果：正在问要不要保存、在等另存为面板、在为关闭而格式化，或者在问要不要
@@ -731,7 +762,7 @@ impl App {
         }
         let backed_up = match request {
             CloseRequest::Quit => self.back_up_for_quit(),
-            CloseRequest::CloseWindow | CloseRequest::Switch(_)
+            CloseRequest::CloseWindow | CloseRequest::CloseHost | CloseRequest::Switch(_)
                 if self.editor.workspace.is_some() =>
             {
                 self.back_up_for_quit()
@@ -758,7 +789,10 @@ impl App {
                     ids.contains(&d.id) && !Self::tab_survives(&self.editor, *pane, d.id)
                 }
                 CloseRequest::CloseFolder(_) => !self.closing.keep.contains(&d.id),
-                CloseRequest::Quit | CloseRequest::CloseWindow | CloseRequest::Switch(_) => true,
+                CloseRequest::Quit
+                | CloseRequest::CloseWindow
+                | CloseRequest::CloseHost
+                | CloseRequest::Switch(_) => true,
             })
             .map(|d| (d.id, self.close_revision(d)))
             .partition(|(id, revision)| {
@@ -845,7 +879,7 @@ impl App {
         };
 
         // 没有窗口（测试中）时不弹出，由测试直接回答（`answer_save_prompt`）。
-        if self.window.handle.is_none() {
+        if self.presence().is_headless() {
             return;
         }
         let mut buttons = vec![
@@ -1063,6 +1097,10 @@ impl App {
                 self.closing.quit_requested = true;
             }
             CloseRequest::CloseWindow => self.close_window_now(),
+            CloseRequest::CloseHost => {
+                self.quit_backups();
+                self.closing.host_close_agreed = true;
+            }
             CloseRequest::Switch(folder) => {
                 self.stage_closed_workspace();
                 self.remove_all_tabs();
@@ -1084,6 +1122,27 @@ impl App {
         self.request_redraw();
     }
 
+    /// 宿主窗口全部工作区同意关闭后，收尾关闭当前显示的工作区并隐藏宿主窗口。
+    pub(crate) fn finalize_close_window(&mut self) {
+        self.close_window_now();
+    }
+
+    /// 宿主窗口全部工作区同意关闭后，收尾关闭一个停放中的工作区（不覆写窗口位置、不隐藏物理窗口）。
+    pub(crate) fn finalize_close_parked(&mut self) {
+        self.vim_persist();
+        self.stage_closed_workspace();
+        self.close_all_terminal_tabs();
+        self.remove_all_tabs();
+        self.discard_debugging();
+        self.leave_agents();
+        if self.editor.workspace.is_some() {
+            self.close_folder_now();
+        }
+        self.stop_plugin_update_all();
+        self.stop_all_plugin_runs();
+        self.leave_lsp();
+    }
+
     /// 关闭窗口而不退出应用（macOS）；询问过的文档都已保存或放弃。
     ///
     /// 与退出时一样留下已备份的内容，并记下目录的现场；再把这些备份交给磁盘保管（不随标签
@@ -1100,6 +1159,7 @@ impl App {
         self.advance_pdf();
         self.close_sidebar_pages();
         self.discard_debugging();
+        self.leave_agents();
         if self.editor.workspace.is_some() {
             self.close_folder_now();
         }
@@ -1401,6 +1461,8 @@ pub struct Closing {
     pub(crate) approved: Vec<(DocumentId, (u64, u64))>,
     /// 关闭目录时选择留在窗口里的未命名文档。
     keep: Vec<DocumentId>,
+    /// 已同意关闭所属宿主窗口（所有停放工作区均同意后才真正执行关闭）。
+    pub(crate) host_close_agreed: bool,
 }
 
 /// 退出在开始之前被取消（关闭前确认、终端确认中选了取消）：之后的退出不再重新启动，也不再

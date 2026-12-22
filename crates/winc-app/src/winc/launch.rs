@@ -180,7 +180,10 @@ impl Winc {
         let rights = diffs.iter().map(|diff| Target::path(diff.right.clone()));
         let chosen: Vec<Target> = targets.iter().cloned().chain(rights).collect();
         let key = match self.window_for(&chosen) {
-            Ok(key) => key,
+            Ok(key) => {
+                self.ensure_shown(key);
+                key
+            }
             Err(folder) => {
                 self.new_window_for_content(event_loop, folder, token.take(), true);
                 let Some(key) = self.active_key() else { return };

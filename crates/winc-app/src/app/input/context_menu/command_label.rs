@@ -10,7 +10,14 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::PluginContribution(_)
         | MenuCommand::PageOption(_)
         | MenuCommand::PluginButton(_)
-        | MenuCommand::OpenWith(_) => "",
+        | MenuCommand::OpenWith(_)
+        | MenuCommand::AgentLaunch(_) => "",
+        MenuCommand::AgentOpen => t!("agents-menu-open"),
+        MenuCommand::AgentChanges => t!("agents-menu-changes"),
+        MenuCommand::AgentCopyAddress => t!("agents-menu-copy-address"),
+        MenuCommand::AgentInterrupt => t!("agents-menu-interrupt"),
+        MenuCommand::AgentKill => t!("agents-menu-kill"),
+        MenuCommand::AgentRemoveWorkspace => t!("agents-menu-remove-workspace"),
         MenuCommand::CustomizeSnippet(false) => t!("menu-customize-snippet"),
         MenuCommand::CustomizeSnippet(true) => t!("menu-customize-snippet-project"),
         MenuCommand::GitAction(action) => {

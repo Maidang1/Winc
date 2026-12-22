@@ -1,5 +1,6 @@
 //! 在后台合并主题目录的变化并读取配色，由事件循环更新各窗口。
 
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;

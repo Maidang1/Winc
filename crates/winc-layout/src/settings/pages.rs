@@ -599,6 +599,7 @@ impl SettingsPage {
                 S::TerminalModule,
                 S::RemoteModule,
                 S::PluginsModule,
+                S::AgentsModule,
             ])],
             SettingsPage::Format => {
                 let tools = |ids: &[&'static str], make: fn(&'static str) -> Setting, add| {
@@ -900,7 +901,7 @@ impl Setting {
             | S::CommunityStatus
             | S::CommunityRetry
             | S::CommunityPlugin(_) => SettingsPage::Plugins,
-            S::GitModule | S::TerminalModule | S::RemoteModule | S::PluginsModule => {
+            S::GitModule | S::TerminalModule | S::RemoteModule | S::PluginsModule | S::AgentsModule => {
                 SettingsPage::Modules
             }
             S::DebugAdapter(_) => SettingsPage::Debug,

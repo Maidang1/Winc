@@ -132,6 +132,7 @@ impl App {
         client.extend(self.hits.crumbs.iter().map(|(r, _)| *r));
         client.extend(self.hits.status.iter().map(|(r, _)| *r));
         client.extend(self.hits.plugin_sidebar.iter().map(|(r, _)| *r));
+        client.extend(self.hits.agents.iter().map(|(r, _)| *r));
         client.extend(self.hits.notices.iter().map(|hit| hit.card));
         client.extend(
             [
@@ -372,6 +373,12 @@ impl App {
             Target::Placeholder(action) => Hover::Placeholder(action),
             Target::PluginPage(index) => Hover::PluginPage(index),
             Target::Diff(target) => Hover::Diff(target),
+            Target::Agent(idx) => self
+                .hits
+                .agents
+                .get(idx)
+                .map_or(Hover::None, |(_, t)| Hover::Agent(t.key())),
+            Target::AgentPanelDivider => Hover::AgentPanelDivider,
             Target::Combined(target) => Hover::Combined(target),
             Target::Log(target) => Hover::Log(target),
             Target::Start(action) => Hover::Start(action),
@@ -462,7 +469,7 @@ impl App {
         (self.git.panel.full && self.in_git_panel(x, y)) || self.on_floating_panel(x, y)
     }
 
-    pub(super) fn target_at(&self, x: f32, y: f32) -> Target {
+    pub(in crate::app) fn target_at(&self, x: f32, y: f32) -> Target {
         if self.picker_chooses_form_base() {
             if let Some(target) = self.list_scrollbar_at(Scrollbar::Picker, x, y) {
                 return target;
@@ -598,6 +605,49 @@ impl App {
                 .search_preview_scrollbar_at(x, y)
                 .or_else(|| self.list_scrollbar_at(Scrollbar::SearchResults, x, y))
                 .unwrap_or(Target::SearchDialog(part));
+        }
+        // 左侧工作区栏与「所有工作区」总览优先于隐藏的侧栏、标签和编辑区。
+        if self.agents_rail_visible() && l.rail.contains(x, y) {
+            return self
+                .hits
+                .agents
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, (rect, _))| rect.contains(x, y))
+                .map_or_else(
+                    || {
+                        if y < TOP_BAR_END {
+                            Target::TitleBar
+                        } else {
+                            Target::None
+                        }
+                    },
+                    |(idx, _)| Target::Agent(idx),
+                );
+        }
+        if self.agents.overview && self.agents_enabled() {
+            if let Some(item) = hit(&self.hits.status, x, y) {
+                return Target::Status(item);
+            }
+            if let Some(id) = hit(&self.hits.status_buttons, x, y) {
+                return Target::BarButton(crate::app::bar_buttons::BarButtonId::Builtin(id));
+            }
+            if let Some((idx, _)) = self
+                .hits
+                .agents
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, (rect, _))| rect.contains(x, y))
+            {
+                return Target::Agent(idx);
+            }
+            return if y < TOP_BAR_END {
+                Target::TitleBar
+            } else {
+                Target::None
+            };
         }
         // Git 面板最大化时盖在侧栏、编辑区和终端上面：先于它们判断。
         if let Some(target) = self.git_panel_target(x, y) {
@@ -826,6 +876,20 @@ impl App {
             })
         {
             return Target::PluginPage(index);
+        }
+        if let Some((idx, (_, target))) = self
+            .hits
+            .agents
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, (rect, _))| rect.contains(x, y))
+        {
+            return if matches!(target, crate::app::agents::AgentTarget::PanelDivider) {
+                Target::AgentPanelDivider
+            } else {
+                Target::Agent(idx)
+            };
         }
         if let Some(target) = hit(&self.hits.diff, x, y) {
             return Target::Diff(target);
@@ -1314,7 +1378,7 @@ impl App {
 
 /// 窗口中某一点上最上层的可交互目标，见 [`App::target_at`]。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Target {
+pub(in crate::app) enum Target {
     /// 在文件中查找的对话框中的部位。
     SearchDialog(crate::app::workspace::search_dialog::DialogPart),
     /// 辅助栏的「搜索」标签中的部位。
@@ -1389,6 +1453,10 @@ pub(super) enum Target {
     ),
     /// 可编辑的预览中图片的把手。
     ImageHandle,
+    /// Agent 看板或派发树面板中的命中项下标。
+    Agent(usize),
+    /// 派发树面板的左侧拖动分隔条。
+    AgentPanelDivider,
     /// 标签，参数为标签下标与是否位于关闭按钮上。
     Tab(usize, bool),
     /// 概览标尺上的改动，参数为改动块的序号。
@@ -1497,7 +1565,7 @@ fn scrollbar_grab(pos: f32, start: f32, len: f32) -> f32 {
 
 /// Markdown 预览正文区域悬停时附带的提示目标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::app::input::mouse) enum MarkdownTip {
+pub(in crate::app) enum MarkdownTip {
     /// 可编辑的预览中鼠标下的链接（单击放置光标，`⌘`/`Ctrl` 单击才打开）。
     Link(usize),
     /// 带有 `title` 属性的图片。

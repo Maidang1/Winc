@@ -119,6 +119,10 @@ pub struct State {
     pub recent: Vec<PathBuf>,
     /// 最近打开的文件，最新的在前，不重复；所有窗口共用。
     pub recent_files: Vec<PathBuf>,
+    /// Agent 左侧工作区栏的目录顺序。
+    pub workspaces: Vec<PathBuf>,
+    /// Agent 看板的持久化状态（已看过记录、每个工作区的面板开关和宽度）。
+    pub agents: AgentsState,
     /// 最近列表的附加状态。
     recent_details: recent::RecentDetails,
     /// 各文件上次的位置，最近用到的在前，每个文件一条，最多 [`MAX_PLACES`] 条；所有窗口共用，
@@ -372,6 +376,8 @@ pub struct Session {
     pub lsp_origins: Vec<(PathBuf, PathBuf)>,
     /// 该目录中最近打开过的文件（含已关闭文件），按最近优先排列，供 `⌘E` / `⌘P` 跨重启使用。
     pub recent_files: Vec<PathBuf>,
+    /// 恢复时要重新连接的 agent 终端地址。
+    pub agents: Vec<String>,
 }
 
 /// 现场里的终端面板：各标签的工作目录（按标签栏中的顺序）、正在看的标签、面板开着没有。
@@ -568,6 +574,8 @@ impl State {
         let mut state = State {
             recent,
             recent_files,
+            workspaces: agents::read_workspaces(root),
+            agents: agents::read_agents_state(root),
             badges,
             tool_choices,
             approved_commands,
@@ -840,6 +848,12 @@ impl State {
         if !self.recent_files.is_empty() {
             let files = self.recent_files.iter().map(path).collect();
             fields.push(("recentFiles", Json::Array(files)));
+        }
+        if !self.workspaces.is_empty() {
+            fields.push(("workspaces", agents::workspaces_json(&self.workspaces)));
+        }
+        if let Some(json) = agents::agents_state_json(&self.agents) {
+            fields.push(("agents", json));
         }
         self.write_recent_details(&mut fields);
         if !self.places.is_empty() {
@@ -1118,6 +1132,18 @@ impl State {
         };
         drop(lock);
         (state, result)
+    }
+
+    /// 把工作区 `folder` 加入左侧工作区栏（已在栏中时保留原顺序）。
+    pub fn remember_workspace(&mut self, folder: &Path) {
+        if !self.workspaces.iter().any(|p| p == folder) && self.workspaces.len() < MAX_WORKSPACES {
+            self.workspaces.push(folder.to_path_buf());
+        }
+    }
+
+    /// 从左侧工作区栏移除工作区 `folder`（不影响正在运行的 agent）。
+    pub fn remove_workspace(&mut self, folder: &Path) {
+        self.workspaces.retain(|p| p != folder);
     }
 
     /// 记录打开了一个目录：移到最前面，超出 [`MAX_RECENT`] 的从末尾移除。
@@ -1523,6 +1549,7 @@ fn window_frame(json: &std::collections::BTreeMap<String, Json>) -> Option<Windo
     })
 }
 
+mod agents;
 mod aux_layout;
 mod changelists;
 mod chosen;
@@ -1542,6 +1569,7 @@ mod terminal;
 mod widths;
 pub mod writer;
 
+pub use agents::{AgentsState, MAX_WORKSPACES};
 pub use aux_layout::{AuxKind, AuxPanel, AuxSearch, AuxSession};
 pub use changelists::{Changelist, ChangelistNameError, RepoChangelists};
 pub use file_pages::PageTab;

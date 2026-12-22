@@ -78,7 +78,7 @@ pub(in crate::app) fn comparable(doc: &Document) -> bool {
         && doc.diff.is_none()
         && doc.log.is_none()
         && doc.reading.is_none()
-        && !doc.terminal
+        && !doc.is_surface()
 }
 
 impl App {

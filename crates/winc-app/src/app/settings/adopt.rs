@@ -67,7 +67,7 @@ impl App {
         let combined_view = old.git_combined_diff != new.git_combined_diff;
         let language = old.language != new.language;
         #[cfg(target_os = "macos")]
-        if language && self.window.handle.is_some() {
+        if language && self.presence().is_shown() {
             crate::macos::sync_apple_languages(&new.language.clone().unwrap_or_default());
         }
         let git = old.git_enabled != new.git_enabled;
@@ -89,6 +89,8 @@ impl App {
             old.terminal_mark_errors == Some(true) && new.terminal_mark_errors != Some(true);
         let stop_remote =
             old.remote_enabled != new.remote_enabled && new.remote_enabled != Some(true);
+        let agents_module =
+            old.agents_enabled != new.agents_enabled || old.terminal_enabled != new.terminal_enabled;
         let plugins = old.plugins_enabled != new.plugins_enabled
             || old.plugins_active != new.plugins_active
             || old.plugins_settings != new.plugins_settings
@@ -264,6 +266,9 @@ impl App {
         if debug_module {
             self.debug_module_changed();
         }
+        if agents_module {
+            self.agents_module_changed();
+        }
         if inlays {
             self.lsp_inlays_changed();
         }
@@ -310,7 +315,7 @@ impl App {
     pub(in crate::app) fn settings_locale_changed(&mut self) {
         self.sync_terminal_labels();
         #[cfg(target_os = "macos")]
-        if self.window.handle.is_some() {
+        if self.presence().is_shown() {
             crate::macos::relocalize_app_menu();
             crate::macos::relocalize_window_menus();
         }

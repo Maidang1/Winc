@@ -22,6 +22,8 @@ pub(crate) enum Source {
     Changes,
     /// 一个提交的更改。
     Commit(CommitSource),
+    /// 另一个 Git 工作树的改动（不切换当前窗口目录）。
+    Worktree(super::worktree::WorktreeSource),
 }
 
 /// 合并差异标签显示的提交。
@@ -63,7 +65,15 @@ impl Source {
     pub(crate) fn commit(&self) -> Option<&CommitSource> {
         match self {
             Source::Commit(commit) => Some(commit),
-            Source::Changes => None,
+            Source::Changes | Source::Worktree(_) => None,
+        }
+    }
+
+    /// 显示的是独立工作树改动时返回其来源。
+    pub(crate) fn worktree(&self) -> Option<&super::worktree::WorktreeSource> {
+        match self {
+            Source::Worktree(wt) => Some(wt),
+            Source::Changes | Source::Commit(_) => None,
         }
     }
 }

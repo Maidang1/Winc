@@ -26,6 +26,7 @@ use winc_keymap::Action;
 use winc_layout::{drawn_scroll, drawn_scroll_line, scrollbar_thumb};
 use winc_theme::*;
 
+mod agents;
 mod alert;
 mod bar_buttons;
 mod card;
@@ -74,6 +75,9 @@ const STALE_ALPHA: f32 = 0.45;
 /// 侧栏收起时其矩形位于窗口之外。
 pub(crate) fn base(app: &App) -> [(Rect, Color); 3] {
     let (l, p) = (&app.layout, &*app.palette);
+    if app.agents.overview && app.agents_enabled() {
+        return [(Rect::default(), p.editor_bg); 3];
+    }
     let content = app.panes.card.unwrap_or(l.editor);
     [
         (l.sidebar, p.sidebar_bg),
@@ -85,9 +89,7 @@ pub(crate) fn base(app: &App) -> [(Rect, Color); 3] {
 
 /// 绘制编辑区；差异和日志的点击区域裁剪在编辑区内，包括终端最大化后的零宽、零高区域。
 fn draw_editor(app: &mut App, frame: &mut Frame<'_>) {
-    if app.editor.active().is_some_and(|doc| doc.terminal) {
-        terminal::draw_editor_terminal(app, frame);
-    } else {
+    if !agents::draw_editor_agent(app, frame) {
         editor::draw_editor(app, frame);
     }
     for (rect, _) in &mut app.hits.diff {
@@ -258,7 +260,11 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>) {
         app.begin_scrollbars();
     }
 
-    if layout.sidebar.right() > 0.0 && (!partial || frame.damaged(layout.sidebar)) {
+    if agents::draw_overview_if_open(app, frame, partial) {
+        return;
+    }
+
+    if layout.sidebar.right() > layout.rail.right() && (!partial || frame.damaged(layout.sidebar)) {
         draw_sidebar(app, frame);
     }
     // 本帧没有绘制工具栏（侧栏收起或处于搜索视图）时，收起动画直接结束，不需要额外一帧。
@@ -286,12 +292,15 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>) {
     let git_full = app.git.panel.full && app.git_panel_shown();
     if git_full {
         round_editor_corners(app, frame);
-        if layout.sidebar.right() > 0.0 {
+        if layout.sidebar.right() > layout.rail.right() {
             round_island(app, frame, layout.sidebar);
         }
     }
     if !partial || frame.damaged(layout.git_panel) {
         git::panel::draw_git_panel(app, frame);
+    }
+    if app.agents_rail_visible() {
+        agents::rail::draw_rail(app, frame);
     }
     // 侧栏开关和窗口按钮画在终端之上：面板在右边、最大化且侧栏收起时伸到它们下面。
     if !partial || frame.damaged(layout.top_bar) || frame.damaged(layout.sidebar) {

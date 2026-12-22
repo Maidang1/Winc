@@ -10,6 +10,7 @@ homepage.workspace = true
 
 [dependencies]
 cpui-render.workspace = true
+winc-agent.workspace = true
 winc-config.workspace = true
 winc-core.workspace = true
 winc-i18n.workspace = true

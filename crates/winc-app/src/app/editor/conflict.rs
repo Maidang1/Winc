@@ -247,7 +247,7 @@ impl App {
         let name = doc.name().into_owned();
         self.request_redraw();
 
-        if self.window.handle.is_some() {
+        if self.presence().needs_confirmation() {
             use crate::app::AlertButton;
 
             let buttons = vec![

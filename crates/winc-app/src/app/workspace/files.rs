@@ -148,6 +148,8 @@ pub struct TabGhost {
     pub terminal: bool,
     /// 非文件页面在关闭前使用的图标。
     pub page: Option<crate::app::plugins::sidebar_pages::PageTabSymbol>,
+    /// 是 Agent 看板标签（画派发树图标）。
+    pub agents: bool,
     /// 关掉时是当前标签（凸起的底色跟着淡出）。
     pub active: bool,
     /// 内容淡出的时钟。
@@ -797,7 +799,7 @@ impl App {
 
     /// 文档 `doc` 是否支持在标签页中内联重命名（普通磁盘文件或未命名文本标签）。
     pub(crate) fn can_rename_tab(doc: &winc_editor::Document) -> bool {
-        !doc.terminal
+        !doc.is_surface()
             && doc.diff.is_none()
             && doc.log.is_none()
             && doc.unwritable_reason().is_none()

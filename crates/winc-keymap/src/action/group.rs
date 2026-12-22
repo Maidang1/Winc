@@ -344,6 +344,11 @@ impl Action {
             | StepOut
             | ToggleBreakpoint
             | ShowDebugPanel
+            | ShowAgents
+            | ShowAllWorkspaces
+            | NextWaitingAgent
+            | NewAgent
+            | ToggleDispatchTree
             | SendHttpRequest
             | ClearTerminal
             | TerminalCopy
@@ -501,6 +506,11 @@ impl Action {
             | Action::StepOut
             | Action::ToggleBreakpoint
             | Action::ShowDebugPanel => Some(Module::Debug),
+            Action::ShowAgents
+            | Action::ShowAllWorkspaces
+            | Action::NextWaitingAgent
+            | Action::NewAgent
+            | Action::ToggleDispatchTree => Some(Module::Agents),
             Action::RemoteConnect | Action::RemoteDisconnect | Action::RemoteForwardPort => {
                 Some(Module::Remote)
             }

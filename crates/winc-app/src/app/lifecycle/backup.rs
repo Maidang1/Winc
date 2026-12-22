@@ -988,7 +988,7 @@ impl App {
         doc: &winc_editor::Document,
         exists: impl FnOnce(&Path) -> bool,
     ) -> Option<Tab> {
-        if doc.terminal {
+        if doc.is_surface() {
             return None;
         }
         let backed_up = self.backup.written.contains_key(&doc.id);

@@ -123,6 +123,7 @@ impl Winc {
                     for slot in &mut self.windows {
                         slot.app.stop_code_plugins();
                     }
+                    self.shared.agents.borrow_mut().stop_all();
                     let running = self.shared.lsp.borrow().running()
                         || crate::app::plugins::code::launching_plugins();
                     if running {
@@ -170,13 +171,27 @@ impl Winc {
 
     /// 请窗口 `key` 退出，记为正在问的窗口。
     ///
-    /// 该窗口正在进行其他询问（例如关闭标签时的保存确认）时，退出请求不会打断该询问，
-    /// 记为推迟。
+    /// 停放中的工作区若需要向用户确认（未保存内容、运行中的非 agent 终端、排队确认框），
+    /// 先将其切回宿主窗口显示，再发起确认；请求后若因备份失败等产生询问，也立即切到前台。
     fn ask_to_quit(&mut self, key: WindowKey) {
+        if let Some(super::Place::Parked { host }) = self.place_of(key)
+            && self.slot_needs_prompt(key)
+        {
+            self.switch_workspace_slot(host, key);
+        }
         let deferred = self.by_key(key).is_some_and(|app| {
             app.request_quit();
             !app.closing.quit_requested && app.closing_pending() && !app.quit_pending()
         });
+        if let Some(super::Place::Parked { host }) = self.place_of(key)
+            && self
+                .windows
+                .iter()
+                .find(|s| s.key == key)
+                .is_some_and(|s| s.app.closing_pending() || s.app.has_pending_alerts())
+        {
+            self.switch_workspace_slot(host, key);
+        }
         if let Some(quitting) = &mut self.quitting {
             quitting.asking = Some(Asking { key, deferred });
         }
@@ -211,7 +226,12 @@ impl Winc {
             .filter(|_| reopen)
             .and_then(|slot| slot.app.standalone_session(true));
         let others: Vec<PathBuf> = (self.windows.iter())
-            .filter(|slot| reopen && !slot.app.is_settings_window() && Some(slot.key) != active)
+            .filter(|slot| {
+                reopen
+                    && slot.place == super::Place::Shown
+                    && !slot.app.is_settings_window()
+                    && Some(slot.key) != active
+            })
             .filter_map(|slot| slot.app.session_key())
             .collect();
         let settings_view = self
@@ -258,7 +278,12 @@ impl Winc {
         // 当前窗口的目录排在最前，其余按窗口的先后。
         let open = || {
             (self.windows.iter())
-                .filter(|slot| reopen && !slot.app.is_settings_window() && !slot.app.window.hidden)
+                .filter(|slot| {
+                    reopen
+                        && slot.place == super::Place::Shown
+                        && !slot.app.is_settings_window()
+                        && !slot.app.window.hidden
+                })
                 .filter_map(|slot| Some((Some(slot.key) == active, slot.app.session_path()?)))
         };
         let ordered = open()

@@ -272,7 +272,7 @@ pub(in crate::view) fn draw_editor_terminal(app: &mut App, frame: &mut Frame<'_>
     let previous = std::mem::take(&mut app.hits.terminal);
     app.with_terminal_group(at, |app| {
         with_terminal_palette(app, |app| {
-            frame.surface(app.layout.editor, app.palette.editor_bg);
+            frame.surface(app.editor_terminal_area(), app.palette.editor_bg);
             draw_editor_rename(app, frame);
             draw_panes(app, frame);
             draw_find(app, frame);
@@ -1263,6 +1263,11 @@ fn end_note(app: &App) -> Option<(String, Color)> {
         return Some((t!("terminal-helper-exited").to_string(), p.error));
     }
     let tab = app.terminal.tab()?;
+    if let Some(addr) = tab.agent.as_deref()
+        && tab.ended.is_some()
+    {
+        return Some(super::agents::agent_end_note(app, addr));
+    }
     Some(match tab.ended? {
         TabEnd::Exited(_) if tab.run.is_some() && tab.stopped => {
             (t!("terminal-run-stopped").to_string(), p.text_dim)
@@ -1285,9 +1290,16 @@ fn draw_end_notice(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) 
     frame.surface_clipped(row, 0.0, p.editor_bg, clip);
     ui_text(frame, app, row.x, row, &note, color, clip);
     // 运行配置的标签再次运行的是配置，不是打开 shell。代码插件打开的程序没有按钮。
+    // 已结束的 agent 不显示重启按钮，存活的显示「重新连接」。
     let label = match app.terminal.tab() {
         Some(tab) if tab.run.as_ref().is_some_and(|run| run.code) && !app.terminal.crashed => {
             return;
+        }
+        Some(tab) if tab.agent.is_some() && !app.terminal.crashed => {
+            let Some(label) = super::agents::agent_end_button(app, tab.agent.as_deref().unwrap_or_default()) else {
+                return;
+            };
+            label
         }
         Some(tab) if tab.run.is_some() && !app.terminal.crashed => t!("terminal-run-again"),
         _ => t!("terminal-restart"),

@@ -19,6 +19,7 @@ const FILES: &[&str] = &[
     "menu",
     "lsp",
     "debug",
+    "agents",
 ];
 
 fn main() {

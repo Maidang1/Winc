@@ -906,7 +906,7 @@ impl App {
         range: Option<FormatRange>,
         approval: Approval,
     ) -> Result<(), FormatError> {
-        if self.window.handle.is_some() {
+        if self.presence().needs_confirmation() {
             use crate::app::AlertButton;
 
             let message = if approval.on_save {

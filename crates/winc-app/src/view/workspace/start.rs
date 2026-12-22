@@ -117,7 +117,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 }
 
 /// 绘制开始操作和最近目录，整体下移 `rise`（逻辑像素），并登记各行的点击区域。
-fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
+pub(in crate::view) fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
     let p = &*app.palette;
     let editor = app.layout.editor;
 

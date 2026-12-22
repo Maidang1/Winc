@@ -52,7 +52,7 @@ impl App {
     /// 编辑器终端的内容卡片；向上多出的部分沿用终端拆分的标签栏补偿，不重复绘制标签栏。
     pub(crate) fn editor_terminal_card(&self, document: DocumentId) -> Rect {
         let body = if self.editor.tabs().iter().any(|doc| doc.id == document) {
-            self.layout.editor
+            self.editor_terminal_area()
         } else {
             let pane = self
                 .editor
@@ -71,9 +71,30 @@ impl App {
         lifted(body)
     }
 
+    /// 返回当前窗格中编辑器终端可用区域（右侧派发树面板展开与 agent 信息栏显示时均已扣除）。
+    pub(crate) fn editor_terminal_area(&self) -> Rect {
+        let mut rect = if self.agents_dispatch_panel_visible() {
+            winc_layout::agents::tree_panel(
+                self.layout.editor,
+                self.agents.panel_width,
+                &winc_agent::Forest::default(),
+                0.0,
+            )
+            .0
+        } else {
+            self.layout.editor
+        };
+        if self.active_agent_address().is_some() {
+            let h = winc_layout::agents::TERM_HEADER_H.min(rect.h);
+            rect.y += h;
+            rect.h = (rect.h - h).max(0.0);
+        }
+        rect
+    }
+
     /// 返回当前窗格中新的编辑器终端的网格大小（见 [`App::grid_size`]）。
-    fn editor_terminal_size(&self) -> Size {
-        self.grid_size(lifted(self.layout.editor))
+    pub(in crate::app) fn editor_terminal_size(&self) -> Size {
+        self.grid_size(lifted(self.editor_terminal_area()))
     }
 
     /// 鼠标位于某个可见终端的内容或面板标签栏上。
@@ -99,7 +120,7 @@ impl App {
 
     /// 编辑区中的终端标签显示终端的名字（[`TermTab::label`]）：自定名称、程序设的标题或前台
     /// 进程变化后调用；返回是否有标签的名字变了。
-    pub(in crate::app) fn sync_terminal_editor_titles(&mut self) -> bool {
+    pub(crate) fn sync_terminal_editor_titles(&mut self) -> bool {
         let mut changed = false;
         for at in 0..self.terminal.group_count() {
             let Some(document) = self.terminal.editor_at(at) else {
@@ -111,7 +132,16 @@ impl App {
             let Some(doc) = self.editor.document_mut(document) else {
                 continue;
             };
-            let name = tab.label();
+            let agent_name = tab.agent.as_deref().map(|addr| {
+                self.link
+                    .shared
+                    .agents
+                    .borrow()
+                    .registry()
+                    .get(addr)
+                    .map_or_else(|| addr.to_owned(), winc_agent::describe::name)
+            });
+            let name = agent_name.as_deref().unwrap_or_else(|| tab.label());
             if doc.title.as_deref() != Some(name) {
                 doc.title = Some(name.to_owned());
                 changed = true;
@@ -268,6 +298,8 @@ impl App {
         let t = &mut self.terminal;
         t.want_shells.resize(t.want.len(), None);
         t.want_shells.push(shell);
+        t.want_attach.resize(t.want.len(), None);
+        t.want_attach.push(None);
         t.want_into.resize(t.want.len(), None);
         t.want_into.push(None);
         t.want_editor.resize(t.want.len(), None);
@@ -279,6 +311,66 @@ impl App {
         self.start_terminal();
         self.relayout();
         self.request_redraw();
+    }
+
+    /// 在指定位置打开通过 `hc attach` 连接 agent `address` 的编辑器终端标签。
+    pub(in crate::app) fn new_editor_agent_terminal(&mut self, address: String, drop: TabDrop) {
+        if !self.terminal_enabled() {
+            return;
+        }
+        if self.terminal.crashed {
+            self.restart_terminal_tab();
+        }
+        let group = self.ensure_terminal_panel_group();
+        let size = self.editor_terminal_size();
+        let t = &mut self.terminal;
+        t.want_shells.resize(t.want.len(), None);
+        t.want_shells.push(None);
+        t.want_attach.resize(t.want.len(), None);
+        t.want_attach.push(Some(address));
+        t.want_into.resize(t.want.len(), None);
+        t.want_into.push(None);
+        t.want_editor.resize(t.want.len(), None);
+        t.want_editor.push(Some((drop, size)));
+        t.want_groups.resize(t.want.len(), t.group_at);
+        t.want_groups.push(group);
+        t.want.push(Vec::new());
+        t.want_active = None;
+        self.start_terminal();
+        self.relayout();
+        self.request_redraw();
+    }
+
+    /// 查找已连接 agent `address` 的编辑器终端文档标识。
+    pub(in crate::app) fn find_agent_document(&self, address: &str) -> Option<DocumentId> {
+        for at in 0..self.terminal.group_count() {
+            let Some(doc_id) = self.terminal.editor_at(at) else {
+                continue;
+            };
+            if self
+                .terminal
+                .group_tabs(at)
+                .iter()
+                .any(|tab| tab.agent.as_deref() == Some(address))
+            {
+                return Some(doc_id);
+            }
+        }
+        None
+    }
+
+    /// 返回编辑器终端文档 `doc_id` 对应的 agent 地址；普通终端返回 `None`。
+    pub(crate) fn agent_address_for_doc(&self, doc_id: DocumentId) -> Option<&str> {
+        for at in 0..self.terminal.group_count() {
+            if self.terminal.editor_at(at) == Some(doc_id) {
+                return self
+                    .terminal
+                    .group_tabs(at)
+                    .iter()
+                    .find_map(|tab| tab.agent.as_deref());
+            }
+        }
+        None
     }
 
     /// 把面板标签 `id` 放进指定编辑器窗格或边缘拆分目标，不发送关闭或新建 shell 的消息。
@@ -441,7 +533,7 @@ impl App {
         &mut self,
         documents: &[DocumentId],
     ) -> bool {
-        if self.window.handle.is_none() || self.config.terminal_confirm_close == Some(false) {
+        if self.presence().is_headless() || self.config.terminal_confirm_close == Some(false) {
             return false;
         }
         let busy = self.terminal.groups.iter().enumerate().any(|(at, group)| {

@@ -49,6 +49,10 @@ impl App {
             self.overlays.tooltip.lsp_dismissed = false;
         }
         let (old_x, old_y) = self.pointer.mouse;
+        if self.agents_panel_drag_move(x) {
+            self.pointer.mouse = (x, y);
+            return;
+        }
         // 追溯卡片中的「查看提交」同样如此。
         if let Some(card) = self.hits.blame_card
             && card.open.contains(old_x, old_y) != card.open.contains(x, y)
@@ -488,6 +492,47 @@ impl App {
                 {
                     self.git.commit.scroll =
                         scroll_for_thumb(list.y, list.h, thumb.h, y, grab, max);
+                }
+                self.request_redraw();
+            }
+            Drag::Scrollbar {
+                bar: Scrollbar::AgentsBoard,
+                grab,
+            } => {
+                let area = self.agents.board_area;
+                let max = (self.agents.content.1 - area.h).max(0.0);
+                if let Some(thumb) = scrollbar_thumb(area, self.agents.scroll.1, self.agents.content.1)
+                {
+                    self.agents.scroll.1 =
+                        scroll_for_thumb(area.y, area.h, thumb.h, y, grab, max);
+                }
+                self.request_redraw();
+            }
+            Drag::Scrollbar {
+                bar: Scrollbar::AgentsBoardHorizontal,
+                grab,
+            } => {
+                let area = self.agents.board_area;
+                let max = (self.agents.content.0 - area.w).max(0.0);
+                if let Some(thumb) =
+                    hscrollbar_thumb(area, self.agents.scroll.0, self.agents.content.0)
+                {
+                    self.agents.scroll.0 =
+                        scroll_for_thumb(area.x, area.w, thumb.w, x, grab, max);
+                }
+                self.request_redraw();
+            }
+            Drag::Scrollbar {
+                bar: Scrollbar::AgentsTreePanel,
+                grab,
+            } => {
+                let area = self.agents.panel_area;
+                let max = (self.agents.panel_content_h - area.h).max(0.0);
+                if let Some(thumb) =
+                    scrollbar_thumb(area, self.agents.panel_scroll, self.agents.panel_content_h)
+                {
+                    self.agents.panel_scroll =
+                        scroll_for_thumb(area.y, area.h, thumb.h, y, grab, max);
                 }
                 self.request_redraw();
             }

@@ -322,7 +322,7 @@ fn revisions_view(
 
 /// 文件 `path` 在版本 `rev` 里（重命名时为 `from`）与工作区里的并排差异：左边是该版本，右边是
 /// 磁盘上的内容（文件存在时可直接编辑）。子模块的两侧是版本中记录的和工作区检出的提交号。
-pub(super) fn local_diff(
+pub(in crate::app) fn local_diff(
     git: &Git,
     root: &Path,
     rev: &str,

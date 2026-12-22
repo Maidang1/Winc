@@ -1,0 +1,350 @@
+//! 「所有工作区」总览绘制：按工作区横向泳道展示全部正在运行与待处理的 agent 派发树。
+
+use std::path::PathBuf;
+
+use cpui_render::{Font, Frame, Rect};
+use winc_agent::{State, TreeOptions};
+use winc_i18n::t;
+use winc_layout::agents::{BOARD_HEADER_H, LANE_LABEL_W, board as board_layout};
+use winc_theme::{ISLAND_MARGIN, RADIUS_CARD, RADIUS_ROW};
+
+use super::node::{NodeStyle, draw_link, draw_node_card, truncate_text};
+use super::{AgentColors, draw_diff_badge, draw_rounded_border, now_ms, small_ascent};
+use crate::app::agents::{AgentFilter, AgentTarget};
+use crate::app::{App, Hover};
+
+/// 单个泳道最小高度（逻辑像素）。
+const LANE_MIN_H: f32 = 54.0;
+/// 泳道上下内边距（逻辑像素）。
+const LANE_PAD_Y: f32 = 6.0;
+/// 工作区小徽章边长（逻辑像素）。
+const LANE_TILE: f32 = 22.0;
+
+/// 绘制「所有工作区」总览浮动岛卡片（盖住侧栏和编辑区，留出左侧工作区栏与底部状态栏）。
+pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
+    let left = app.layout.rail.right();
+    let area = Rect::new(
+        left,
+        ISLAND_MARGIN,
+        (app.layout.window.w - left - ISLAND_MARGIN).max(0.0),
+        (app.layout.status.y - ISLAND_MARGIN).max(0.0),
+    );
+    let p = app.palette.clone();
+    let colors = AgentColors::of(&p);
+    frame.rect_clipped(area, RADIUS_CARD, colors.bg, area);
+    draw_rounded_border(frame, area, RADIUS_CARD, colors.border, area);
+
+    let workspaces = app.agents_rail_workspaces();
+    let mut lanes: Vec<(Option<PathBuf>, Vec<winc_agent::Terminal>)> = workspaces
+        .iter()
+        .map(|ws| (Some(ws.clone()), Vec::new()))
+        .collect();
+    let mut other: Vec<winc_agent::Terminal> = Vec::new();
+
+    let (candidates, counts) = {
+        let hub = app.agents_hub();
+        let hub = hub.borrow();
+        let reg = hub.registry();
+        let cands: Vec<_> = reg
+            .iter()
+            .filter(|t| winc_agent::tree::is_candidate(t, reg.terminals()))
+            .cloned()
+            .collect();
+        let counts = winc_agent::tree::counts(reg, |_| true);
+        (cands, counts)
+    };
+    let canon_ws: Vec<_> = workspaces
+        .iter()
+        .map(|w| crate::app::agents::ownership::canonical(w))
+        .collect();
+    for term in candidates {
+        if let Some(owner) = app.agent_owner(&term) {
+            let c = crate::app::agents::ownership::canonical(&owner);
+            if let Some(idx) = canon_ws.iter().position(|w| *w == c) {
+                lanes[idx].1.push(term);
+            } else {
+                other.push(term);
+            }
+        } else {
+            other.push(term);
+        }
+    }
+    if !other.is_empty() {
+        lanes.push((None, other));
+    }
+
+    let header_h = BOARD_HEADER_H.min(area.h);
+    let header = Rect::new(area.x, area.y, area.w, header_h);
+    draw_overview_header(app, frame, colors, header, counts);
+
+    let body = Rect::new(
+        area.x + 1.0,
+        header.bottom(),
+        (area.w - 2.0).max(0.0),
+        (area.h - header.h - 1.0).max(0.0),
+    );
+    app.agents.overview_area = body;
+
+    let any_agents = lanes.iter().any(|(_, m)| !m.is_empty());
+    if lanes.is_empty() || !any_agents {
+        let font = Font::ui(app.fonts.ui + 1.0);
+        let msg = t!("agents-overview-empty");
+        let w = frame.measure(font, msg);
+        frame.text(
+            font,
+            (body.x + (body.w - w) / 2.0, body.y + body.h / 2.0),
+            msg,
+            colors.muted,
+            body,
+        );
+        app.agents.overview_content_h = 0.0;
+        return;
+    }
+
+    let now = now_ms();
+    let scale = app.metrics.scale;
+    let filter = app.agents.filter;
+    let hover = app.pointer.hover;
+    let ui_font = Font::ui(app.fonts.ui);
+    let small_font = Font::ui(app.fonts.ui_small);
+    let initials_font = Font::ui(app.fonts.initials);
+    let ascent = app.metrics.ui.ascent;
+    let s_ascent = small_ascent(app);
+
+    let mut y = body.y - app.agents.overview_scroll;
+    let content_start = y;
+
+    let hub = app.agents_hub();
+    let hub = hub.borrow();
+    let reg = hub.registry();
+    let wt_counts = crate::app::agents::changes::worktree_counts(reg, &hub.changes);
+
+    for (owner, members) in lanes {
+        let opts = TreeOptions {
+            show_seen: app.agents.show_seen,
+            open_address: None,
+            seen: &app.agents.seen,
+        };
+        let forest = winc_agent::tree::build_subset(members.iter(), reg, &opts);
+        if forest.roots.is_empty() {
+            continue;
+        }
+        let tree_x = body.x + LANE_LABEL_W;
+        let tree_w = (body.w - LANE_LABEL_W - 12.0).max(200.0);
+        let probe = Rect::new(tree_x, y + LANE_PAD_Y, tree_w, 10_000.0);
+        let bl = board_layout(probe, &forest, (0.0, 0.0), true);
+        let lane_h = (bl.content.1 + LANE_PAD_Y * 2.0).max(LANE_MIN_H);
+        let lane_rect = Rect::new(body.x, y, body.w, lane_h);
+
+        if lane_rect.intersect(body).h > 0.0 {
+            let clip = body.intersect(lane_rect);
+            let title = match &owner {
+                Some(path) => path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned()),
+                None => t!("agents-other-dirs").to_owned(),
+            };
+
+            // 左侧工作区名按钮（与设计稿 `.wn` 一致）。
+            let label_rect = Rect::new(body.x + 6.0, y + 4.0, LANE_LABEL_W - 12.0, 44.0);
+            let hovered_ws = owner.as_ref().is_some_and(|p| {
+                hover == Hover::Agent(AgentTarget::Workspace(p.clone()).key())
+            });
+            if hovered_ws {
+                frame.rect_clipped(label_rect, RADIUS_ROW, colors.hover, clip);
+            }
+            let tile_rect = Rect::new(
+                label_rect.x + 8.0,
+                (label_rect.y + (label_rect.h - LANE_TILE) / 2.0).round(),
+                LANE_TILE,
+                LANE_TILE,
+            );
+            let color_idx = owner.as_deref().map_or(0, |p| app.state.badge_color(p));
+            let badge = app.palette.project_badge(&title, color_idx);
+            frame.rect_clipped(tile_rect, 6.0, badge.background, clip);
+            let iw = frame.measure(initials_font, &badge.initials);
+            frame.text(
+                initials_font,
+                (
+                    tile_rect.x + (tile_rect.w - iw) / 2.0,
+                    tile_rect.y + (tile_rect.h + s_ascent * 0.72) / 2.0,
+                ),
+                &badge.initials,
+                badge.text,
+                clip,
+            );
+            let name_x = tile_rect.right() + 9.0;
+            let shown_title =
+                truncate_text(frame, ui_font, &title, (label_rect.right() - name_x - 6.0).max(0.0));
+            frame.text(
+                ui_font,
+                (name_x, label_rect.y + (label_rect.h + ascent * 0.72) / 2.0),
+                &shown_title,
+                if hovered_ws { colors.accent } else { colors.text },
+                clip,
+            );
+            if let Some(ws) = owner.clone() {
+                app.hits
+                    .agents
+                    .push((label_rect.intersect(clip), AgentTarget::Workspace(ws)));
+            }
+
+            // 共用目录改动汇总（若有）。
+            let member_refs: Vec<_> = members.iter().collect();
+            let shared_badges = crate::app::agents::changes::shared_header_badges(
+                &member_refs,
+                &hub.changes,
+                &wt_counts,
+            );
+            if let Some(sb) = shared_badges.first() {
+                let by = label_rect.bottom() + 4.0;
+                if by + 16.0 <= lane_rect.bottom() {
+                    let bw = draw_diff_badge(
+                        app,
+                        frame,
+                        colors,
+                        label_rect.x + 8.0,
+                        by + s_ascent,
+                        sb,
+                        clip,
+                    );
+                    app.hits.agents.push((
+                        Rect::new(label_rect.x + 4.0, by, bw + 8.0, 18.0).intersect(clip),
+                        AgentTarget::WorktreeChanges(sb.worktree.clone()),
+                    ));
+                }
+            }
+
+            // 右侧紧凑派发树。
+            for link in &bl.links {
+                let child = &forest.nodes[link.child_index];
+                let color = reg
+                    .get(&child.address)
+                    .map_or(colors.wire, |t| match t.state() {
+                        State::Working => colors.accent,
+                        State::Blocked(_) => colors.warn,
+                        State::Error => colors.err,
+                        _ => colors.wire,
+                    });
+                draw_link(frame, link, color, clip);
+            }
+            for &(idx, rect) in &bl.nodes {
+                let node = &forest.nodes[idx];
+                let Some(term) = reg.get(&node.address) else {
+                    continue;
+                };
+                let target = AgentTarget::OpenAgent {
+                    root: owner.clone(),
+                    address: node.address.clone(),
+                };
+                let style = NodeStyle {
+                    compact: true,
+                    hovered: hover == Hover::Agent(target.key()),
+                    focused: false,
+                    selected: false,
+                    dimmed: !filter.matches(term.state()),
+                    show_elapsed: true,
+                    scale,
+                };
+                let nbadge =
+                    crate::app::agents::changes::node_badge(term, &hub.changes, &wt_counts);
+                let badge_hit = draw_node_card(
+                    app,
+                    frame,
+                    colors,
+                    rect,
+                    node,
+                    term,
+                    now,
+                    style,
+                    nbadge.as_ref(),
+                    clip,
+                );
+                let vis = rect.intersect(clip);
+                if vis.w > 0.0 && vis.h > 0.0 {
+                    app.hits.agents.push((vis, target));
+                }
+                if let Some(bhit) = badge_hit {
+                    let bvis = bhit.intersect(clip);
+                    if bvis.w > 0.0 && bvis.h > 0.0 {
+                        app.hits
+                            .agents
+                            .push((bvis, AgentTarget::Changes(node.address.clone())));
+                    }
+                }
+            }
+
+            // 泳道底部分隔线。
+            frame.rect_clipped(
+                Rect::new(body.x, lane_rect.bottom() - 1.0, body.w, 1.0),
+                0.0,
+                colors.border,
+                body,
+            );
+        }
+        y += lane_h;
+    }
+
+    let _ = small_font;
+    app.agents.overview_content_h = (y - content_start + 8.0).max(0.0);
+}
+
+fn draw_overview_header(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    colors: AgentColors,
+    header: Rect,
+    counts: winc_agent::Counts,
+) {
+    frame.rect_clipped(
+        Rect::new(header.x, header.bottom() - 1.0, header.w, 1.0),
+        0.0,
+        colors.border,
+        header,
+    );
+    let title_font = Font::ui(app.fonts.ui + 2.0);
+    let small_font = Font::ui(app.fonts.ui_small);
+    let s_ascent = small_ascent(app);
+    let mut x = header.x + 16.0;
+    let title = t!("agents-all-workspaces");
+    frame.text(
+        title_font,
+        (x, header.y + (header.h + app.metrics.ui.ascent * 0.72) / 2.0),
+        title,
+        colors.text,
+        header,
+    );
+    x += frame.measure(title_font, title) + 18.0;
+
+    let filters = [
+        (AgentFilter::All, t!("agents-filter-all", count = counts.all)),
+        (AgentFilter::Need, t!("agents-filter-need", count = counts.need)),
+        (
+            AgentFilter::Running,
+            t!("agents-filter-running", count = counts.running),
+        ),
+        (AgentFilter::Done, t!("agents-filter-done", count = counts.done)),
+    ];
+    let pill_h = 28.0;
+    let pill_y = (header.y + (header.h - pill_h) / 2.0).round();
+    for (filter, label) in filters {
+        let w = frame.measure(small_font, &label) + 20.0;
+        let rect = Rect::new(x, pill_y, w, pill_h);
+        let active = app.agents.filter == filter;
+        let target = AgentTarget::Filter(filter);
+        let hovered = app.pointer.hover == Hover::Agent(target.key());
+        if active || hovered {
+            frame.rect_clipped(rect, 7.0, colors.hover, header);
+        }
+        frame.text(
+            small_font,
+            (rect.x + 10.0, rect.y + (rect.h + s_ascent * 0.72) / 2.0),
+            &label,
+            if active { colors.text } else { colors.muted },
+            header,
+        );
+        app.hits.agents.push((rect, target));
+        x = rect.right() + 4.0;
+    }
+}

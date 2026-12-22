@@ -231,6 +231,7 @@ impl Setting {
             | Setting::TerminalModule
             | Setting::RemoteModule
             | Setting::PluginsModule
+            | Setting::AgentsModule
             | Setting::PluginCheckUpdates
             | Setting::Plugin(_)
             | Setting::PluginHeader(_)

@@ -24,7 +24,7 @@ impl App {
         let disconnected = remote
             .as_ref()
             .is_some_and(|at| !winc_backend::remote::is_connected(&at.target));
-        let idle = !self.window.focused || self.unseen();
+        let idle = !self.window.focused || self.unseen() || self.presence().is_parked();
         if !self.git_enabled()
             || !visible
             || idle
@@ -58,6 +58,9 @@ impl App {
     /// 当用户正在执行分支切换/合并/变基（`git.branch.running`）或暂存操作时，推迟后台刷新，
     /// 避免与前台 Git 操作争抢 `.git` 锁和磁盘 I/O。
     pub(in crate::app) fn git_coalesce_tick(&mut self, now: Instant) -> Option<Instant> {
+        if self.presence().is_parked() {
+            return None;
+        }
         let mut next: Option<Instant> = None;
         if let Some(due) = self.git.refresh_due {
             if now >= due {

@@ -23,6 +23,7 @@ pub const PLACES_FOOTER: f32 = 28.0;
 /// 标签栏和插件工具栏上内置按钮的数量，不含预览切换和「移至面板」。
 pub const BAR_BUTTONS: usize = 3;
 
+pub mod agents;
 mod dialog;
 mod overlays;
 mod plugin_input;
@@ -43,6 +44,8 @@ pub use wrap::{wrap_ranges, wrap_text};
 pub struct Layout {
     /// 整个窗口。
     pub window: Rect,
+    /// 最左侧的 Agent 工作区栏（未启用模块时为空矩形）。
+    pub rail: Rect,
     /// 侧栏卡片，从窗口顶部的留白之下到状态栏。
     ///
     /// 宽度不随展开比例变化：未完全展开时左侧伸到窗口外，
@@ -230,6 +233,7 @@ impl Layout {
 
         Layout {
             window,
+            rail: Rect::default(),
             sidebar,
             sidebar_header,
             tree,
@@ -267,6 +271,57 @@ impl Layout {
             git_panel: Rect::default(),
             git_divider: Rect::default(),
         }
+    }
+
+    /// 将 [`Layout::compute`] 算出的内容整体右移 `dx` 逻辑像素，左侧留出工作区栏 [`Layout::rail`]。
+    ///
+    /// 状态栏仍铺满整个窗口宽度，工作区栏从窗口顶部延伸到状态栏上沿。
+    pub fn shift_right(&mut self, dx: f32) {
+        if dx <= 0.0 {
+            return;
+        }
+        self.rail = Rect::new(0.0, 0.0, dx, self.status.y.max(0.0));
+        self.window.w += dx;
+        self.status.w += dx;
+        let shift = |r: &mut Rect| {
+            r.x += dx;
+        };
+        let shift_if_set = |r: &mut Rect| {
+            if r.w > 0.0 || r.h > 0.0 {
+                r.x += dx;
+            }
+        };
+        shift(&mut self.sidebar);
+        shift(&mut self.sidebar_header);
+        shift(&mut self.tree);
+        shift_if_set(&mut self.outline);
+        shift_if_set(&mut self.tree_filter);
+        shift_if_set(&mut self.splitter);
+        shift(&mut self.sidebar_button);
+        shift(&mut self.top_bar);
+        shift_if_set(&mut self.controls_left);
+        shift_if_set(&mut self.controls);
+        shift(&mut self.tabs);
+        shift_if_set(&mut self.preview);
+        for b in &mut self.bar_buttons {
+            shift_if_set(b);
+        }
+        shift_if_set(&mut self.terminal_return);
+        shift_if_set(&mut self.split);
+        shift_if_set(&mut self.split_divider);
+        shift(&mut self.editor);
+        shift(&mut self.gutter);
+        shift(&mut self.text);
+        shift_if_set(&mut self.minimap);
+        shift_if_set(&mut self.search);
+        shift_if_set(&mut self.picker);
+        shift_if_set(&mut self.terminal);
+        shift_if_set(&mut self.terminal_divider);
+        shift_if_set(&mut self.other_terminal);
+        shift_if_set(&mut self.other_terminal_divider);
+        shift_if_set(&mut self.column);
+        shift_if_set(&mut self.git_panel);
+        shift_if_set(&mut self.git_divider);
     }
 
     /// 将快速打开面板放在窗口中央，`top` 为上方栏位的下沿。
@@ -635,6 +690,12 @@ pub enum Scrollbar {
     Debug(DebugPane),
     /// 问题面板的列表。
     Problems,
+    /// Agent 看板的竖直滚动条。
+    AgentsBoard,
+    /// Agent 看板的水平滚动条。
+    AgentsBoardHorizontal,
+    /// 派发树面板的竖直滚动条。
+    AgentsTreePanel,
 }
 
 /// 调试面板的三个列表。

@@ -178,7 +178,7 @@ impl App {
                 if let Some(id) = self
                     .editor
                     .active()
-                    .filter(|doc| !doc.terminal)
+                    .filter(|doc| !doc.is_surface())
                     .map(|doc| doc.id)
                 {
                     self.pick(Pick::SaveAs(id));
@@ -809,6 +809,18 @@ impl App {
             StepOut => self.step_debugging(crate::app::debug::Step::Out),
             ToggleBreakpoint => self.toggle_breakpoint(None),
             ShowDebugPanel => self.show_debug_tab(),
+            ShowAgents => self.show_agents_board(),
+            ShowAllWorkspaces => self.toggle_agents_overview(),
+            NextWaitingAgent => self.next_waiting_agent(),
+            NewAgent => {
+                self.ensure_agent_commands_probed();
+                let at = (
+                    self.layout.editor.x + self.layout.editor.w - 180.0,
+                    self.layout.editor.y + 44.0,
+                );
+                self.open_agent_launch_menu(at);
+            }
+            ToggleDispatchTree => self.toggle_dispatch_tree(),
             SendHttpRequest => return self.send_http_request(None),
             ClearTerminal => self.clear_terminal(),
             TerminalCopy => self.terminal_copy(false),
@@ -1190,6 +1202,7 @@ impl App {
             Some(winc_keymap::Module::Lsp) => self.lsp_enabled(),
             Some(winc_keymap::Module::Plugins) => self.plugins_enabled(),
             Some(winc_keymap::Module::Debug) => self.debug_enabled(),
+            Some(winc_keymap::Module::Agents) => self.agents_enabled(),
             None => true,
         }
     }

@@ -249,7 +249,7 @@ impl App {
         let doc = &self.editor.documents[index];
         let skipped = self.preview_index() == Some(index)
             || doc.diff.is_some()
-            || doc.terminal
+            || doc.is_surface()
             || self.lsp.has_navigation_origin(doc.id)
             || self.debug.has_opened(doc.id);
         if skipped || !self.records_recent_files() {

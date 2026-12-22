@@ -261,7 +261,7 @@ impl App {
     /// 它们；是否正在运行不一定查得到（Windows 上没有前台进程），所以一律确认。
     pub(in crate::app) fn terminal_restart_needs_confirm(&self) -> bool {
         let t = &self.terminal;
-        self.window.handle.is_some()
+        self.presence().needs_confirmation()
             && !t.crashed
             && self.config.terminal_confirm_close != Some(false)
             && t.tab()
@@ -341,6 +341,7 @@ impl App {
             t.want_active = Some(active);
             t.want_names = wanted.iter().map(|tab| tab.name.clone()).collect();
             t.want_shells = wanted.iter().map(|tab| tab.shell.clone()).collect();
+            t.want_attach = wanted.iter().map(|tab| tab.agent.clone()).collect();
             // 辅助进程意外退出时没来得及保存：重开的终端另起文件名，不写回旧的输出。
             t.want_outputs.clear();
             t.want_into.clear();
@@ -370,6 +371,32 @@ impl App {
             if !config.code {
                 self.start_run(config);
             }
+            return;
+        }
+        if let Some(address) = tab.agent.clone() {
+            let old = tab.id;
+            let cwd = tab.cwd.clone();
+            let name = tab.name.clone();
+            let at = self.terminal.group_at;
+            let t = &mut self.terminal;
+            t.want_shells.resize(t.want.len(), None);
+            t.want_shells.push(None);
+            t.want_attach.resize(t.want.len(), None);
+            t.want_attach.push(Some(address));
+            t.want_names.resize(t.want.len(), String::new());
+            t.want_names.push(name);
+            t.want_into.resize(t.want.len(), None);
+            t.want_into.push(None);
+            t.want_editor.resize(t.want.len(), None);
+            t.want_editor.push(None);
+            t.want_groups.resize(t.want.len(), at);
+            t.want_groups.push(at);
+            t.want.push(cwd);
+            t.want_active = None;
+            self.close_terminal_now(old);
+            self.start_terminal();
+            self.relayout();
+            self.request_redraw();
             return;
         }
         let (cwd, name, old, shell) =
@@ -646,6 +673,7 @@ impl App {
         if let Some((cwd, shell, integration, python)) = spawn.filter(|_| t.error.is_none()) {
             let names = std::mem::take(&mut t.want_names);
             let shells = std::mem::take(&mut t.want_shells);
+            let attaches = std::mem::take(&mut t.want_attach);
             let intos = std::mem::take(&mut t.want_into);
             let editors = std::mem::take(&mut t.want_editor);
             let columns = std::mem::take(&mut t.want_groups);
@@ -669,6 +697,7 @@ impl App {
                         want
                     }
                 };
+                let attach = attaches.get(i).cloned().flatten();
                 let chosen = shells.get(i).cloned().flatten();
                 // 远端的目录只接受在那台主机上检测到的 shell：本机的命令（设置里的、恢复现场
                 // 时记下的）对远端不适用，不传过去，也不再记到标签上。
@@ -706,31 +735,61 @@ impl App {
                     .copied()
                     .flatten()
                     .map_or(size, |(_, size)| size);
-                let launch = launch(shell, dir.clone(), cfg!(windows), integrated);
-                let output = outputs_dir.as_deref().map(|outputs_dir| {
-                    let saved = outputs.get(i).filter(|name| !name.is_empty());
-                    output::start_output(outputs_dir, saved.map(String::as_str))
-                });
-                let (output, replay, record) = output.map_or((None, Vec::new(), None), |o| {
-                    (Some(o.name), o.replay, Some(o.record))
-                });
-                let mut env = environment(base.clone(), prompt, &python, git_editor);
-                apply_agent(&mut env);
-                let spawn = ToHelper::Spawn {
-                    tab: id,
-                    program: launch.program,
-                    args: launch.args,
-                    login: launch.login,
-                    cwd: launch.cwd,
-                    env,
-                    scrollback,
-                    size,
-                    integration: integration.clone(),
-                    banner: Vec::new(),
-                    replay,
-                    record,
+                let (output, tab_shell, tab_agent) = if let Some(address) = attach.clone() {
+                    let hc = self
+                        .link
+                        .shared
+                        .agents
+                        .borrow()
+                        .hc_path()
+                        .map(std::path::Path::to_path_buf)
+                        .or_else(|| self.format.formatter.shell().peek("hc").flatten())
+                        .map_or_else(|| b"hc".to_vec(), |p| os_bytes(p.as_os_str()));
+                    let mut env = environment(base.clone(), false, &TermPython::Off, false);
+                    env.retain(|(k, _)| k.as_slice() != b"HC_TERMINAL_ID");
+                    client.send(&ToHelper::Spawn {
+                        tab: id,
+                        program: Some(hc),
+                        args: vec![b"attach".to_vec(), address.as_bytes().to_vec()],
+                        login: false,
+                        cwd: dir.clone(),
+                        env,
+                        scrollback,
+                        size,
+                        integration: None,
+                        banner: Vec::new(),
+                        replay: Vec::new(),
+                        record: None,
+                    });
+                    (None, None, Some(address))
+                } else {
+                    let launch = launch(shell, dir.clone(), cfg!(windows), integrated);
+                    let output = outputs_dir.as_deref().map(|outputs_dir| {
+                        let saved = outputs.get(i).filter(|name| !name.is_empty());
+                        output::start_output(outputs_dir, saved.map(String::as_str))
+                    });
+                    let (output, replay, record) = output.map_or((None, Vec::new(), None), |o| {
+                        (Some(o.name), o.replay, Some(o.record))
+                    });
+                    let mut env = environment(base.clone(), prompt, &python, git_editor);
+                    apply_agent(&mut env);
+                    let spawn = ToHelper::Spawn {
+                        tab: id,
+                        program: launch.program,
+                        args: launch.args,
+                        login: launch.login,
+                        cwd: launch.cwd,
+                        env,
+                        scrollback,
+                        size,
+                        integration: integration.clone(),
+                        banner: Vec::new(),
+                        replay,
+                        record,
+                    };
+                    channel::start(client, launch.remote, spawn);
+                    (output, chosen, None)
                 };
-                channel::start(client, launch.remote, spawn);
                 let mut typed = false;
                 if t.tab_count() == target
                     && let Some(bytes) = t.pending_input.take()
@@ -746,7 +805,8 @@ impl App {
                 tab.instance = t.reserve_instance();
                 tab.slack = slack;
                 tab.name = names.get(i).cloned().unwrap_or_default();
-                tab.shell = chosen;
+                tab.shell = tab_shell;
+                tab.agent = tab_agent;
                 tab.typed = typed;
                 tab.output = output;
                 tab.set_host_shown(host.is_some() && host != open_host);
@@ -1124,8 +1184,12 @@ impl App {
                 // 已交互过的普通 shell 标签无论退出码如何都关闭；尚未输入就非零退出的（启动崩溃、
                 // 远端连接失败）和运行配置的标签留着，便于查看退出码和输出。
                 // 拆分出的终端也一样，只关它自己。
-                let close = (self.terminal.tabs.iter().flat_map(TermTab::panes))
-                    .any(|tab| tab.id == id && tab.run.is_none() && (code == 0 || tab.typed));
+                let close = (self.terminal.tabs.iter().flat_map(TermTab::panes)).any(|tab| {
+                    tab.id == id
+                        && tab.run.is_none()
+                        && tab.agent.is_none()
+                        && (code == 0 || tab.typed)
+                });
                 if close {
                     self.close_terminal_now(id);
                 }

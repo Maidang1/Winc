@@ -7,7 +7,7 @@ use super::*;
 pub(super) mod actions;
 pub(super) mod context_menu;
 pub(super) mod keyboard;
-pub(super) mod mouse;
+pub(in crate::app) mod mouse;
 pub(super) mod palette;
 pub(super) mod tap;
 pub(super) mod touch;
@@ -90,6 +90,8 @@ pub(crate) struct Overlays {
     pub(crate) plugin_input: Option<plugins::inputs::PluginInputDialog>,
     /// 在面板中浏览目录期间暂存的插件输入对话框，面板关闭时放回。
     pub(crate) parked_plugin_input: Option<plugins::inputs::PluginInputDialog>,
+    /// 停放工作区期间排队的确认框，切回前台显示后依次弹出。
+    pub(crate) pending_alerts: std::collections::VecDeque<lifecycle::alert::QueuedAlert>,
     /// 窗口内绘制的提示框（平台没有系统提示框时使用，见 `lifecycle/alert.rs`）。
     pub(crate) alert: Option<lifecycle::alert::InAppAlert>,
     /// 快速打开面板与位置浮窗的状态。

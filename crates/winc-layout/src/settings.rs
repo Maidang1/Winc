@@ -474,6 +474,8 @@ pub enum Setting {
     RemoteModule,
     /// 插件模块的开关。
     PluginsModule,
+    /// Agent 看板模块的开关（`agents.enabled`）。
+    AgentsModule,
     /// 一个内置调试适配器在本机的命令（`debug.adapters` 中的一项）。
     DebugAdapter(&'static str),
     /// 选择安装来源。

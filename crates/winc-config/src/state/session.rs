@@ -167,6 +167,9 @@ pub(super) fn session_json(session: &Session) -> Json {
     if let Some(aux) = &session.aux {
         items.push(("aux", aux_json(aux)));
     }
+    if let Some(agents) = super::agents::session_agents_json(&session.agents) {
+        items.push(("agents", agents));
+    }
     Json::object(items)
 }
 
@@ -361,6 +364,7 @@ pub(super) fn read_session(
             .map(|(file, root)| (file, PathBuf::from(root)))
             .collect(),
         recent_files,
+        agents: super::agents::read_session_agents(s),
     })
 }
 

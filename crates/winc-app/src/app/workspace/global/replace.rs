@@ -78,7 +78,7 @@ impl App {
     /// 「替换」为默认按钮（`↩`），「取消」对应 `Esc`。
     fn confirm_replace_all(&mut self) {
         let total = self.panels.global.engine.total();
-        if self.window.handle.is_some() {
+        if self.presence().needs_confirmation() {
             use crate::app::AlertButton;
             let files = self.panels.global.engine.results.len();
             let replacement = self.panels.global.replace.text();

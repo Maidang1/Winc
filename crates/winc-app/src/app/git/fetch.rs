@@ -67,6 +67,9 @@ impl App {
     ///
     /// 开启后的第一个周期立即获取一次：打开仓库时分支行上的差异就是新的。
     pub(in crate::app) fn auto_fetch_tick(&mut self, now: Instant) -> Option<Instant> {
+        if self.presence().is_parked() {
+            return None;
+        }
         let on = self.config.git_auto_fetch == Some(true) && self.git_enabled();
         let roots = if on {
             self.auto_fetch_roots()

@@ -114,7 +114,7 @@ impl App {
     /// 「不再询问」。
     /// 没有窗口（测试中）时直接在此窗口打开。
     fn ask_open_folder(&mut self, target: PathBuf) {
-        if self.window.handle.is_some() {
+        if self.presence().needs_confirmation() {
             use crate::app::AlertButton;
             use winc_i18n::t;
 
@@ -207,7 +207,7 @@ impl App {
                 }
             }
             // 没有打开目录时，窗口里带内容的未命名文档要问过才移入该目录。
-            None if self.window.handle.is_some() && self.has_unsaved_untitled() => {
+            None if self.presence().needs_confirmation() && self.has_unsaved_untitled() => {
                 self.ask_move_untitled(target);
             }
             None => self.open_first_folder(&target),
@@ -465,6 +465,16 @@ impl App {
         let sections = session.as_ref().map(|s| s.sections.as_slice());
         self.panels.sections.restore(sections.unwrap_or_default());
         self.restore_aux_session(session.as_ref().and_then(|s| s.aux.as_ref()));
+        if self.agents_enabled()
+            && let Some(saved) = session
+                .as_ref()
+                .map(|s| s.agents.clone())
+                .filter(|v| !v.is_empty())
+        {
+            self.agents.pending_restore = saved;
+            self.ensure_agents_connected();
+            self.flush_pending_agent_restore();
+        }
         let run = session
             .as_ref()
             .map(|s| (s.run.clone(), s.run_folder.clone()));
@@ -495,6 +505,9 @@ impl App {
         }
         self.update_window_title();
         self.remember_workspace();
+        if let Some(root) = self.editor.root().map(Path::to_path_buf) {
+            self.remember_agents_workspace(&root);
+        }
     }
 
     /// 关闭目录并回到开始页。调用方须先关闭所有标签，选择保留的未命名文档除外。
@@ -797,6 +810,7 @@ impl App {
         let panes = self.session_panes(&slots);
 
         let terminal = self.terminal_session_with_tabs(&slots);
+        let agents = self.open_agent_addresses();
         let aux = self.aux_session();
         let (run, run_folder) = self.session_run();
         let workspace = self.editor.workspace.as_ref();
@@ -896,6 +910,7 @@ impl App {
                 page_tabs,
                 lsp_origins,
                 recent_files,
+                agents,
             };
             let mut saved = state.sessions.iter_mut();
             match saved.find(|saved| !check && saved.folder == session.folder) {

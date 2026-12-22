@@ -160,6 +160,8 @@ pub struct Hits {
     pub(crate) open_editors: Vec<(Rect, OpenEditorTarget)>,
     /// 调试面板中的可点击区域，绘制时更新。
     pub(crate) debug: Vec<(Rect, debug::DebugHit)>,
+    /// Agent 看板、派发树面板与总览中的可点击区域，绘制时更新。
+    pub(crate) agents: Vec<(Rect, crate::app::agents::AgentTarget)>,
     /// 问题面板中各条诊断的位置，绘制时更新。
     pub(crate) problems: Vec<(Rect, usize)>,
     /// 可点击的区域，绘制时更新。
@@ -308,6 +310,7 @@ impl Hits {
             outline,
             open_editors,
             debug,
+            agents,
             problems,
             log,
             git_panel,
@@ -402,6 +405,7 @@ impl Hits {
         outline.clear();
         open_editors.clear();
         debug.clear();
+        agents.clear();
         problems.clear();
         log.clear();
         git_panel.clear();

@@ -319,7 +319,7 @@ impl App {
         let permanent = permanent || paths.iter().all(no_trash);
         // 只有一部分不经过废纸篓时，也按无法恢复询问。
         let unrecoverable = permanent || paths.iter().any(no_trash);
-        if self.window.handle.is_some() {
+        if self.presence().needs_confirmation() {
             let (message, detail, button) = self.delete_prompt(&paths, unrecoverable);
             self.show_confirm(&message, &detail, &button, move |ok| {
                 ok.then(|| UserEvent::Delete(paths.clone(), permanent))

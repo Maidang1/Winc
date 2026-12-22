@@ -175,6 +175,8 @@ pub(crate) struct TermTab {
     pub ended: Option<TabEnd>,
     /// 从菜单选的 shell 的启动命令；`None` 是默认 shell。
     pub shell: Option<String>,
+    /// 该标签通过 `hc attach` 连接的 agent 地址；普通终端为 `None`。
+    pub agent: Option<String>,
     /// 是否向其中输入过内容。
     pub typed: bool,
     /// 保存最近输出的文件名（见 `App::terminal_outputs_dir`）；不保存时为 `None`。
@@ -348,6 +350,7 @@ impl TermTab {
             process: String::new(),
             ended: None,
             shell: None,
+            agent: None,
             typed: false,
             output: None,
             remote_target: None,
@@ -606,6 +609,10 @@ impl TermTab {
         const SHELLS: &[&str] = &[
             "zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu",
         ];
+        // 通过 hc attach 连接的 agent 标签：关闭标签只是断开连接，不结束 agent，不询问。
+        if self.agent.is_some() {
+            return None;
+        }
         // 伪终端断开时程序可能还在运行，关掉标签会结束它们，仍然要确认。
         if matches!(self.ended, Some(TabEnd::Exited(_))) {
             return None;

@@ -102,7 +102,7 @@ const MENUS: [(CommandMenuKind, &[Option<Action>]); 5] = {
 const TAG_STRIDE: isize = 100;
 
 /// 建菜单时的状态：键位表、界面文字的版本和各模块的开关；与上次相同时不重建。
-type Built = (usize, Revision, [bool; 5]);
+type Built = (usize, Revision, [bool; 6]);
 
 /// 计算菜单项让出的按键时的状态：键位表、焦点所在的区域、已按下的第一段，和用户为插件目标指定的
 /// 可用按键。与上次相同时不重新计算。
@@ -119,7 +119,7 @@ impl App {
     /// 使菜单栏的命令菜单与当前的键位、界面语言和模块的开关一致，有变化时重建。没有窗口时
     /// （测试中）不建。
     pub(crate) fn sync_command_menus(&self) {
-        if self.window.handle.is_none() {
+        if !self.presence().is_shown() {
             return;
         }
         let modules = [
@@ -128,6 +128,7 @@ impl App {
             Module::Remote,
             Module::Lsp,
             Module::Debug,
+            Module::Agents,
         ]
         .map(|module| self.module_enabled(Some(module)));
         let table = std::sync::Arc::as_ptr(&winc_keymap::current()).cast::<()>() as usize;
@@ -146,7 +147,7 @@ impl App {
     /// 窗口没有焦点或模态界面打开时按键不经过键位表，菜单项保持原样。状态与上次相同时不做任何
     /// 事。没有窗口时（测试中）不做。
     pub(crate) fn sync_chord_menu_keys(&self) {
-        if self.window.handle.is_none() {
+        if !self.presence().is_shown() {
             return;
         }
         let modal =

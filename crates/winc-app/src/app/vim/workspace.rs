@@ -117,7 +117,7 @@ impl App {
                 if self
                     .editor
                     .active()
-                    .is_some_and(|doc| !doc.shows_text() && !doc.terminal)
+                    .is_some_and(|doc| !doc.shows_text() && !doc.is_surface())
                     && !self.vim_applies()
                     && !self.diff_active()
                     && !self.combined_active()

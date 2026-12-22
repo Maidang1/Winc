@@ -23,6 +23,7 @@ mod install;
 pub(super) mod notice;
 pub(super) mod one_off;
 pub(in crate::app) mod placement;
+pub(super) mod shell;
 mod shell_command;
 pub(super) mod startup;
 pub(super) mod title_bar;
@@ -79,7 +80,7 @@ pub(crate) struct TextMetrics {
     /// 代码字体的宽字符步进。
     pub advance: winc_core::text::Advance,
     /// 每个逻辑像素对应的物理像素数。
-    scale: f32,
+    pub(crate) scale: f32,
 }
 
 /// 一行文字的定点位置与窗口横坐标之间的换算。
@@ -192,7 +193,7 @@ pub(crate) struct AppLink {
     pub(crate) proxy: Option<crate::winc::WindowProxy>,
     /// 窗口的红绿灯（见 [`crate::macos::TrafficLights`]），窗口创建后才有，随窗口一同释放。
     #[cfg(target_os = "macos")]
-    traffic_lights: Option<crate::macos::TrafficLights>,
+    pub(in crate::app) traffic_lights: Option<crate::macos::TrafficLights>,
     /// 本窗口在进程内的编号；测试中单独创建的 `App` 为 `None`。
     pub(crate) key: Option<crate::winc::WindowKey>,
     /// 各窗口共用的状态：其他窗口打开的内容、剪切的文件，以及请求应用层执行的操作。

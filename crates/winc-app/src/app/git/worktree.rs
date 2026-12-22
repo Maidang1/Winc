@@ -100,11 +100,11 @@ pub(in crate::app) struct Created {
 /// 检查完、等着确认移除的工作树。
 pub(crate) struct RemoveCheck {
     /// 工作树的目录。
-    path: PathBuf,
+    pub(in crate::app) path: PathBuf,
     /// 签出的分支。
-    branch: Option<String>,
+    pub(in crate::app) branch: Option<String>,
     /// 检查结果：没提交的改动数、未跟踪的文件数、游离的提交数，以及分支是否已合并。
-    check: WorktreeCheck,
+    pub(in crate::app) check: WorktreeCheck,
 }
 
 impl GitState {
@@ -229,7 +229,7 @@ impl App {
             return;
         }
         let choice = self.config.git_open_worktree.unwrap_or_default();
-        if choice == WorktreeOpen::Ask && self.window.handle.is_some() {
+        if choice == WorktreeOpen::Ask && self.presence().needs_confirmation() {
             let name = winc_editor::git::repo_name(&path);
             let message = t!("git-worktree-open-ask", name = name.as_str());
             let detail = t!("git-worktree-open-ask-detail");
@@ -593,7 +593,7 @@ impl App {
 
     /// 要移除的工作树在另一个窗口里开着：请用户先关闭那个窗口，可以直接切过去。
     fn ask_close_worktree_window(&mut self, name: &str, path: &Path) {
-        if self.window.handle.is_some() {
+        if self.presence().needs_confirmation() {
             let message = t!("git-worktree-open-elsewhere", name = name);
             let detail = t!("git-worktree-open-elsewhere-detail");
             let buttons = vec![
@@ -618,7 +618,7 @@ impl App {
     /// 已合并时可以勾选一起删除（默认勾上）。
     ///
     /// 没有窗口时（测试中）直接移除，已合并的分支一起删。
-    pub(super) fn confirm_remove_worktree(&mut self, remove: RemoveCheck) {
+    pub(in crate::app) fn confirm_remove_worktree(&mut self, remove: RemoveCheck) {
         let RemoveCheck {
             path,
             branch,
@@ -627,7 +627,7 @@ impl App {
         let deletable = branch.filter(|_| check.merged);
         let name = winc_editor::git::repo_name(&path);
         let message = t!("git-worktree-remove-confirm", name = name.as_str());
-        if self.window.handle.is_some() {
+        if self.presence().needs_confirmation() {
             // 远端主机上没有废纸篓：目录由 `git worktree remove` 直接删除。
             let mut detail = if winc_backend::is_remote(&path) {
                 t!("git-worktree-remove-confirm-detail-remote").to_owned()

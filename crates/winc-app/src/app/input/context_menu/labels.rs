@@ -80,6 +80,14 @@ impl App {
             }
             MenuCommand::PluginButton(index) => MenuLabel::plain(&self.plugin_button_title(index)),
             MenuCommand::OpenWith(index) => MenuLabel::plain(&self.open_with_label(index)),
+            MenuCommand::AgentLaunch(index) => {
+                let label = self
+                    .available_agent_commands()
+                    .get(index)
+                    .map(|item| item.label.clone())
+                    .unwrap_or_default();
+                MenuLabel::plain(&label)
+            }
             MenuCommand::Language(index)
             | MenuCommand::UseLanguage(index)
             | MenuCommand::SkipOnSave(index) => MenuLabel::plain(
