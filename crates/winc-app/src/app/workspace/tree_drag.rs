@@ -534,7 +534,7 @@ impl App {
     /// 配置项 `tree.confirmDragAndDrop` 为 `false`（提示框上勾选过「不再询问」）时不询问，
     /// 直接移动。
     fn ask_move(&mut self, paths: Vec<PathBuf>, dir: PathBuf) {
-        if self.config.confirm_drag_and_drop != Some(false) && self.window.handle.is_some() {
+        if self.config.confirm_drag_and_drop != Some(false) && self.presence().needs_confirmation() {
             use crate::app::AlertButton;
 
             let to = winc_editor::display_name(&dir);
@@ -674,7 +674,7 @@ impl App {
         if doc.preview_kind() != Some(winc_editor::PreviewKind::Markdown)
             || doc.is_locked()
             || doc.diff.is_some()
-            || doc.terminal
+            || doc.is_surface()
             || doc.hex.is_some()
         {
             return false;

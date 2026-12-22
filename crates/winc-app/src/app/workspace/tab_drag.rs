@@ -147,7 +147,7 @@ impl App {
             let copy = self.pointer.modifiers.alt_key()
                 && docs
                     .iter()
-                    .any(|id| self.editor.document(*id).is_some_and(|doc| !doc.terminal));
+                    .any(|id| self.editor.document(*id).is_some_and(|doc| !doc.is_surface()));
             self.panes.drop = self.tab_drop_at(&docs, (x, y), copy);
         } else {
             self.reorder_dragged_tab();
@@ -185,7 +185,7 @@ impl App {
             return None;
         };
         let doc = self.editor.document(*id)?;
-        let untitled = doc.path.is_none() && doc.title.is_none() && !doc.terminal;
+        let untitled = doc.path.is_none() && doc.title.is_none() && !doc.is_surface();
         let files = self.panels.sidebar.view == SidebarView::Files;
         let tree = files && self.layout.sidebar.right() > 0.0;
         (untitled && tree && !self.reading_stdin(*id))
@@ -226,7 +226,7 @@ impl App {
             let copy = self.pointer.modifiers.alt_key()
                 && docs
                     .iter()
-                    .any(|id| self.editor.document(*id).is_some_and(|doc| !doc.terminal));
+                    .any(|id| self.editor.document(*id).is_some_and(|doc| !doc.is_surface()));
             self.panes.drop = None;
             self.tabs.save_into = None;
             if let Some(dir) = self.tab_save_dir_at(&docs, self.pointer.mouse) {
@@ -511,6 +511,7 @@ impl App {
             log: doc.log.is_some(),
             terminal: doc.terminal,
             page,
+            agents: doc.agents,
             active: self.editor.active == Some(index),
             fade,
             clock,

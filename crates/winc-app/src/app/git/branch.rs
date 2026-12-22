@@ -826,7 +826,7 @@ impl App {
             return;
         };
         let message = t!("git-stash-drop-confirm", name = stash_title(&stash));
-        if self.window.handle.is_some() {
+        if self.presence().needs_confirmation() {
             let detail = t!("git-stash-drop-confirm-detail");
             let button = t!("git-stash-drop-confirm-button");
             self.show_confirm(&message, detail, button, move |ok| {

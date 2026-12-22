@@ -388,7 +388,7 @@ pub(crate) struct GitState {
     /// 查找期间收到的新仓库变化通知：`Some(true)` 表示需要完整重扫，`Some(false)` 表示仅核对已知仓库。
     scan_again: Option<bool>,
     /// 共用的 `git`（[`SharedGit`]），第一次使用时在后台查找。
-    pub(super) tool: SharedGit,
+    pub(in crate::app) tool: SharedGit,
     /// 最近一次成功的 `git status`。
     pub status: Option<Status>,
     /// 本地和远程分支（本地分支在前），与状态一起刷新。
@@ -433,7 +433,7 @@ pub(crate) struct GitState {
     /// 正在运行的刷新；`None` 表示没有在运行。
     running: Option<Cancel>,
     /// 下一次补查状态的时刻，Git 视图不可见或正在刷新时不安排。
-    recheck_due: Option<Instant>,
+    pub(in crate::app) recheck_due: Option<Instant>,
     /// 文件监视合并刷新到期时刻：在窗口期内吸收连续事件，到期后合并执行一次刷新。
     pub(super) refresh_due: Option<Instant>,
     /// 后台其他分支/标签变动后的日志重拉合并到期时刻。
@@ -795,7 +795,7 @@ impl App {
 
     /// 安排一次合并节流后的后台刷新；无窗口环境（单元测试）直接同步触发，避免测试等待定时器。
     pub(super) fn schedule_git_refresh(&mut self) {
-        if self.window.handle.is_none() {
+        if self.presence().is_headless() {
             self.git_refresh_status();
             return;
         }
@@ -1091,7 +1091,7 @@ impl App {
                         self.git.commit.history.outdate();
                     } else if refs_moved {
                         // 仅其他分支/标签变动（如后台 Agent 提交）：合并短时间内的连续变动再重拉日志。
-                        if self.window.handle.is_none() {
+                        if self.presence().is_headless() {
                             self.reload_logs();
                         } else if self.git.log_reload_due.is_none() {
                             self.git.log_reload_due = Some(Instant::now() + LOG_RELOAD_COALESCE);

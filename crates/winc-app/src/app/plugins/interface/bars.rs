@@ -246,7 +246,7 @@ impl App {
 
     /// 返回插件按钮所针对的文档：当前标签中的文档，终端和日志除外。
     pub(in crate::app::plugins) fn plugin_button_document(&self) -> Option<&winc_editor::Document> {
-        (self.editor.active()).filter(|doc| !doc.terminal && doc.log.is_none())
+        (self.editor.active()).filter(|doc| !doc.is_surface() && doc.log.is_none())
     }
 
     fn request_plugin_icons(&mut self, edge: u32) {

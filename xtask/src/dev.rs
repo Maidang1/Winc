@@ -32,6 +32,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     (
         "winc-app",
         &[
+            "winc-agent",
             "winc-backend",
             "winc-config",
             "winc-core",
@@ -54,6 +55,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     (
         "winc-editor",
         &[
+            "winc-agent",
             "winc-backend",
             "winc-config",
             "winc-core",
@@ -76,11 +78,13 @@ const LAYERS: &[(&str, &[&str])] = &[
             "winc-syntax",
         ],
     ),
+    ("winc-agent", &["winc-config"]),
     ("winc-config", &["winc-backend", "winc-i18n", "winc-syntax"]),
     ("winc-keymap", &["winc-config", "winc-i18n", "winc-preview"]),
     (
         "winc-layout",
         &[
+            "winc-agent",
             "winc-config",
             "winc-core",
             "winc-i18n",
@@ -94,6 +98,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     (
         "winc-theme",
         &[
+            "winc-agent",
             "winc-backend",
             "winc-config",
             "winc-core",

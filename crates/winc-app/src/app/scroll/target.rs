@@ -45,6 +45,10 @@ pub(crate) enum ScrollTarget {
     Outline,
     /// 调试面板的一个列表。
     Debug(DebugPane),
+    /// Agent 看板画布。
+    AgentsBoard,
+    /// 派发树右侧面板。
+    AgentsTreePanel,
     /// 问题面板的列表。
     Problems,
     /// 全局搜索的结果列表。
@@ -159,6 +163,13 @@ impl App {
         {
             return ScrollTarget::TerminalFind(self.field_at(x, y) == Some(Focus::TerminalFind));
         }
+        if self.agents.overview && self.agents_enabled() {
+            return if self.agents.overview_area.contains(x, y) {
+                ScrollTarget::AgentsBoard
+            } else {
+                ScrollTarget::Nothing
+            };
+        }
         // Git 面板最大化时盖在侧栏、编辑区和终端上面：先于它们判断。
         if self.in_git_panel(x, y) {
             let parts = self.log_parts();
@@ -257,6 +268,10 @@ impl App {
             ScrollTarget::Table
         } else if self.in_log_files(x, y) {
             ScrollTarget::LogFiles
+        } else if self.editor.active().is_some_and(|d| d.agents) && l.editor.contains(x, y) {
+            ScrollTarget::AgentsBoard
+        } else if self.agents_dispatch_panel_visible() && self.agents.panel_area.contains(x, y) {
+            ScrollTarget::AgentsTreePanel
         } else if l.editor.contains(x, y)
             && let Some(doc) = self.editor.active()
         {
@@ -394,6 +409,8 @@ impl App {
             | ScrollTarget::LogBranches
             | ScrollTarget::LogRail
             | ScrollTarget::LogFiles => self.scroll_pane_by(target, dy),
+            ScrollTarget::AgentsBoard => self.agents_scroll_board(-sx, -sy),
+            ScrollTarget::AgentsTreePanel => self.agents_scroll_panel(-dy),
         }
         if target.moves_rows() {
             self.set_hover(self.hover_at(self.pointer.mouse.0, self.pointer.mouse.1));

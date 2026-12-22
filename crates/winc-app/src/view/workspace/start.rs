@@ -117,7 +117,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 }
 
 /// 绘制开始操作和最近目录，整体下移 `rise`（逻辑像素），并登记各行的点击区域。
-fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
+pub(in crate::view) fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
     let p = &*app.palette;
     let editor = app.layout.editor;
 
@@ -751,6 +751,7 @@ fn draw_switch(
         Module::Lsp => Setting::LspModule,
         Module::Plugins => Setting::PluginsModule,
         Module::Debug => Setting::DebugModule,
+        Module::Agents => Setting::AgentsModule,
     };
     // 开启程度：0 为关闭，1 为开启，切换途中从原状态过渡到新状态。
     let end = if on { 1.0 } else { 0.0 };

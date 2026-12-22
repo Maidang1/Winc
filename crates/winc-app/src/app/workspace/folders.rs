@@ -563,7 +563,7 @@ impl App {
         match (addable, choice, self.link.proxy.clone()) {
             (true, FolderDrop::Add, _) => self.add_folder(path),
             // 没有窗口（测试中）时不询问，按落点处理。
-            (true, FolderDrop::Ask, Some(proxy)) if self.window.handle.is_some() => {
+            (true, FolderDrop::Ask, Some(proxy)) if self.presence().needs_confirmation() => {
                 let ask = crate::app::UserEvent::FolderDropAsk(path.to_path_buf(), into);
                 let _ = proxy.send_event(ask);
             }

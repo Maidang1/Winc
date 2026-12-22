@@ -166,6 +166,8 @@ impl App {
             MenuTarget::DiffGutter(id)
         } else if let Some((id, right)) = self.diff_context_target(x, y) {
             MenuTarget::Diff(id, right)
+        } else if let Some(target) = self.agent_context_target(x, y) {
+            target
         } else if let Some(tab) = self.aux_tab_context_target(x, y) {
             MenuTarget::AuxTab(tab)
         } else if self.outline_header_context_target(x, y) {
@@ -665,6 +667,11 @@ impl App {
                 }
                 menu
             }
+            MenuTarget::AgentNode(addr) => self.agent_node_menu_entries(addr),
+            MenuTarget::AgentLaunch => self.agent_launch_menu_entries(),
+            MenuTarget::AgentWorkspace(_) => {
+                vec![MenuEntry::Item(MenuCommand::AgentRemoveWorkspace, true)]
+            }
             MenuTarget::AuxTab(tab) => {
                 let mut menu = vec![MenuEntry::Item(
                     MenuCommand::MoveAuxTabs(!self.aux_tab_right(*tab)),
@@ -801,7 +808,7 @@ impl App {
                 let selected = || targets.iter().map(|&i| &docs[i]);
                 let movable = selected().all(crate::app::workspace::tab_windows::movable);
                 let savable = |doc: &winc_editor::Document| {
-                    !doc.terminal
+                    !doc.is_surface()
                         && (self.editable_page(doc.id)
                             || self.reading_stdin(doc.id)
                             || (doc.title.is_none() && doc.unwritable_reason().is_none()))
@@ -1437,7 +1444,7 @@ impl App {
 
         if in_window
             || !cfg!(target_os = "macos")
-            || self.window.handle.is_none()
+            || !self.presence().is_shown()
             || self.discovering()
         {
             let rows = self.popup_rows(&entries, context, &mut 0);

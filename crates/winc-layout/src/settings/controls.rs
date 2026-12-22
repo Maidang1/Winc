@@ -227,6 +227,7 @@ impl Setting {
             | Setting::LspModule
             | Setting::PluginsModule
             | Setting::DebugModule
+            | Setting::AgentsModule
             | Setting::PluginCheckUpdates
             | Setting::Plugin(_)
             | Setting::PluginHeader(_)

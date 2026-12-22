@@ -183,6 +183,9 @@ impl App {
         if self.tab_switch_key(event) {
             return;
         }
+        if self.agents_on_key(event) {
+            return;
+        }
         // 插件运行时输入对话框是模态窗口，打开时覆盖在设置页与主界面之上。
         if self.overlays.plugin_input.is_some() {
             self.on_key_plugin_input(event, &base, cmd);

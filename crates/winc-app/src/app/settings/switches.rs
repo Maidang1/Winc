@@ -117,6 +117,7 @@ impl App {
             Setting::LspModule => self.lsp_enabled(),
             Setting::PluginsModule => self.plugins_enabled(),
             Setting::DebugModule => self.debug_enabled(),
+            Setting::AgentsModule => self.agents_enabled(),
             Setting::PluginCheckUpdates => self.config.plugins_check_updates != Some(false),
             Setting::Plugin(index) | Setting::PluginHeader(index) => self.plugin_on(index),
             Setting::PluginFilePage(_, row) => (self.settings.listed.plugin_file_page(row))
@@ -326,6 +327,9 @@ impl App {
                 if !on && self.config.debug_enabled.is_some() {
                     self.config.debug_enabled = Some(false);
                 }
+                if !on && self.config.agents_enabled.is_some() {
+                    self.config.agents_enabled = Some(false);
+                }
             }
             Setting::RemoteModule => self.config.remote_enabled = Some(on),
             Setting::LspModule => self.config.lsp_enabled = Some(on),
@@ -337,6 +341,13 @@ impl App {
             }
             Setting::DebugModule => {
                 self.config.debug_enabled = Some(on);
+                if on && !self.terminal_enabled() {
+                    self.config.terminal_enabled = Some(true);
+                    self.reload_run_configs();
+                }
+            }
+            Setting::AgentsModule => {
+                self.config.agents_enabled = Some(on);
                 if on && !self.terminal_enabled() {
                     self.config.terminal_enabled = Some(true);
                     self.reload_run_configs();
@@ -491,6 +502,9 @@ impl App {
         }
         if matches!(setting, Setting::TerminalModule | Setting::DebugModule) {
             self.debug_module_changed();
+        }
+        if matches!(setting, Setting::TerminalModule | Setting::AgentsModule) {
+            self.agents_module_changed();
         }
         if matches!(
             setting,

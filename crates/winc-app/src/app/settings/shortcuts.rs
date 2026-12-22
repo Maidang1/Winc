@@ -461,7 +461,7 @@ impl App {
     fn suspend_menu_keys(&self, on: bool) {
         // 没有窗口（测试中）时没有菜单栏，也不在主线程上。
         #[cfg(target_os = "macos")]
-        if self.window.handle.is_some() {
+        if self.presence().is_shown() {
             crate::macos::suspend_menu_shortcuts(on);
         }
         #[cfg(not(target_os = "macos"))]

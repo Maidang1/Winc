@@ -37,6 +37,8 @@ pub enum StatusItem {
     PluginPanel(u16),
     /// 调试会话活跃或构建中时的状态入口：点击重新呼出调试面板。
     Debug,
+    /// 等待用户处理的 agent 数量：点击跳到等待最久的一个。
+    AgentsWaiting,
     /// 后台检查找到了新版本：点击打开更新窗口。
     Update,
     /// 只读开关：菜单中可把当前文件或全部文件设为只读，或恢复为可以编辑。
@@ -81,6 +83,9 @@ impl App {
         if item == StatusItem::Position {
             return self.open_goto();
         }
+        if item == StatusItem::AgentsWaiting {
+            return self.next_waiting_agent();
+        }
         if item == StatusItem::Update {
             #[cfg(target_os = "macos")]
             crate::macos::check_for_updates(true);
@@ -113,6 +118,7 @@ impl App {
                 | StatusItem::Branch
                 | StatusItem::PluginPanel(_)
                 | StatusItem::Debug
+                | StatusItem::AgentsWaiting
                 | StatusItem::Update
                 | StatusItem::Plugin(_),
                 _,
@@ -209,7 +215,7 @@ impl App {
             self.reopen_with_encoding(id, encoding);
             return;
         }
-        if self.window.handle.is_some() {
+        if self.presence().needs_confirmation() {
             let message = t!("workspace-reopen-confirm");
             let detail = t!("workspace-reopen-confirm-detail");
             let button = t!("workspace-reopen-discard");

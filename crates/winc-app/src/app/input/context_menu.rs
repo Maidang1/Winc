@@ -135,6 +135,20 @@ pub enum MenuCommand {
     PageOption(usize),
     /// 插件提供的菜单命令。
     PluginContribution(usize),
+    /// 打开选中的 agent 终端。
+    AgentOpen,
+    /// 查看选中的 agent 的改动。
+    AgentChanges,
+    /// 复制选中的 agent 的终端地址。
+    AgentCopyAddress,
+    /// 中断选中的 agent 当前任务。
+    AgentInterrupt,
+    /// 结束选中的 agent 进程（先确认）。
+    AgentKill,
+    /// 启动第 `n` 个可用 agent 命令。
+    AgentLaunch(usize),
+    /// 从左侧工作区栏移除工作区。
+    AgentRemoveWorkspace,
     /// 插件工具栏「更多」菜单中的按钮，参数为打开菜单时记下的按钮标识的序号。
     PluginButton(usize),
     /// 把代码片段复制到用户片段文件（`false`）或项目片段文件（`true`）以便修改。

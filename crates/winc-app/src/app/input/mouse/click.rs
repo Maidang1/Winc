@@ -877,6 +877,12 @@ impl App {
                 }
             }
             Target::TerminalBlock(_) => self.terminal_mouse_down(x, y, MouseButton::Left),
+            Target::Agent(idx) => {
+                self.agents_mouse_down(idx, (x, y));
+            }
+            Target::AgentPanelDivider => {
+                self.agents_panel_drag_start(x);
+            }
             Target::TerminalHeader(_) if self.field_at(x, y) == Some(Focus::TerminalRename) => {
                 self.set_focus(Focus::TerminalRename);
                 self.click_field(x, y);

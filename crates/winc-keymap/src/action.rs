@@ -537,6 +537,16 @@ pub enum Action {
     ToggleBreakpoint,
     /// 在辅助栏中显示调试面板。
     ShowDebugPanel,
+    /// 打开或切到 Agent 看板标签。
+    ShowAgents,
+    /// 切换所有工作区的 Agent 总览。
+    ShowAllWorkspaces,
+    /// 跳到等待最久、需要处理的 agent。
+    NextWaitingAgent,
+    /// 启动新的 agent。
+    NewAgent,
+    /// 切换 agent 终端右侧的派发树面板。
+    ToggleDispatchTree,
     /// 发送 `.http` 文件中光标所在的请求（见 `App::send_http_request`）。
     SendHttpRequest,
     ClearTerminal,
@@ -610,6 +620,8 @@ pub enum Module {
     Plugins,
     /// 调试模块。
     Debug,
+    /// Agent 看板模块。
+    Agents,
 }
 
 impl Action {

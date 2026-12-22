@@ -25,7 +25,7 @@ impl Document {
             && self.log.is_none()
             && self.hex.is_none()
             && self.reading.is_none()
-            && !self.terminal
+            && !self.is_surface()
     }
 
     /// 是否能编辑文本：显示文本（见 [`Document::shows_text`]），或者是 Markdown 的预览（预览

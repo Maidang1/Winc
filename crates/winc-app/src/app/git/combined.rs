@@ -28,6 +28,7 @@ mod commit;
 mod find;
 mod scroll;
 mod selection;
+mod worktree;
 
 use commit::Arrival;
 pub(crate) use commit::Source;
@@ -506,7 +507,10 @@ impl App {
         let Some(index) = self.combined_index() else {
             return;
         };
-        let title = self.commit_title().unwrap_or_else(|| {
+        let title = self
+            .commit_title()
+            .or_else(|| self.worktree_title())
+            .unwrap_or_else(|| {
             (self.combined_anchor())
                 .and_then(|(i, _)| self.combined_tab()?.sections.get(i))
                 .map_or_else(
@@ -779,6 +783,12 @@ impl App {
         {
             return self.compare_commit_batch(i);
         }
+        if self
+            .combined_tab()
+            .is_some_and(|t| t.source.worktree().is_some())
+        {
+            return self.compare_worktree_section(i);
+        }
         let (Some(root), Some(tab)) = (self.git.root.clone(), self.combined_tab()) else {
             return;
         };
@@ -855,10 +865,11 @@ impl App {
             return;
         }
         let anchor = self.combined_anchor();
-        // 显示提交时按提交所在的仓库核对，其余按当前仓库。
-        let root = match self.combined_commit() {
-            Some(commit) => Some(commit.root.clone()),
-            None => self.git.root.clone(),
+        // 显示提交或独立工作树时按其所在的仓库核对，其余按当前仓库。
+        let root = match (self.combined_commit(), self.combined_worktree()) {
+            (Some(commit), _) => Some(commit.root.clone()),
+            (None, Some(wt)) => Some(wt.root.clone()),
+            (None, None) => self.git.root.clone(),
         };
         for compared in done {
             if root.as_deref() != Some(compared.root.as_path()) {
@@ -1105,7 +1116,10 @@ impl App {
             self.open_combined(Some((path, kind)));
             return;
         }
-        if !self.combined_active() || self.combined_commit().is_some() {
+        if !self.combined_active()
+            || self.combined_commit().is_some()
+            || self.combined_worktree().is_some()
+        {
             return;
         }
         let Some((i, offset)) = self.combined_anchor() else {

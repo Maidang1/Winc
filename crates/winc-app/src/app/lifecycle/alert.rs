@@ -78,6 +78,17 @@ impl AlertButton {
 /// 不做任何事。
 type AlertDone = Box<dyn Fn(usize, bool) -> Option<UserEvent>>;
 
+/// 停放工作区时排队的确认框；切回显示状态后按先进先出顺序弹出。
+pub(crate) struct QueuedAlert {
+    message: String,
+    detail: String,
+    buttons: Vec<AlertButton>,
+    suppression: Option<(String, bool)>,
+    require_checked: bool,
+    native: bool,
+    done: AlertDone,
+}
+
 /// 窗口里画出来的提示框（没有系统提示框时）。
 pub(crate) struct InAppAlert {
     /// 粗体的主句。
@@ -258,6 +269,18 @@ impl App {
         suppression: Option<(&str, bool)>,
         done: impl Fn(usize, bool) -> Option<UserEvent> + 'static,
     ) -> bool {
+        if self.presence().is_parked() {
+            self.overlays.pending_alerts.push_back(QueuedAlert {
+                message: message.to_owned(),
+                detail: detail.to_owned(),
+                buttons,
+                suppression: suppression.map(|(text, checked)| (text.to_owned(), checked)),
+                require_checked: false,
+                native: true,
+                done: Box::new(done),
+            });
+            return true;
+        }
         #[cfg(target_os = "macos")]
         if let (Some(window), Some(proxy)) = (self.window.handle.clone(), self.link.proxy.clone()) {
             use crate::macos::{MOD_COMMAND, alert};
@@ -327,6 +350,18 @@ impl App {
         require_checked: bool,
         done: impl Fn(usize, bool) -> Option<UserEvent> + 'static,
     ) -> bool {
+        if self.presence().is_parked() {
+            self.overlays.pending_alerts.push_back(QueuedAlert {
+                message: message.to_owned(),
+                detail: detail.to_owned(),
+                buttons,
+                suppression: suppression.map(|(text, checked)| (text.to_owned(), checked)),
+                require_checked,
+                native: false,
+                done: Box::new(done),
+            });
+            return true;
+        }
         if self.overlays.alert.is_some() {
             return false;
         }
@@ -352,6 +387,44 @@ impl App {
         self.update_cursor_icon();
         self.request_redraw();
         true
+    }
+
+    /// 是否有在停放期间排队的确认框。
+    pub(crate) fn has_pending_alerts(&self) -> bool {
+        !self.overlays.pending_alerts.is_empty()
+    }
+
+    /// 切回显示状态且当前无打开提示框时，弹出队首的排队确认框。
+    pub(crate) fn flush_pending_alerts(&mut self) {
+        if !self.presence().is_shown() || self.overlays.alert.is_some() {
+            return;
+        }
+        let Some(queued) = self.overlays.pending_alerts.pop_front() else {
+            return;
+        };
+        let suppression = queued
+            .suppression
+            .as_ref()
+            .map(|(text, checked)| (text.as_str(), *checked));
+        let done = queued.done;
+        if queued.native {
+            self.present_alert(
+                &queued.message,
+                &queued.detail,
+                queued.buttons,
+                suppression,
+                done,
+            );
+        } else {
+            self.present_in_app_alert(
+                &queued.message,
+                &queued.detail,
+                queued.buttons,
+                suppression,
+                queued.require_checked,
+                done,
+            );
+        }
     }
 
     /// 弹出确认危险操作的提示框。
@@ -391,6 +464,7 @@ impl App {
             self.handle_event(event);
         }
         self.resume_page_close();
+        self.flush_pending_alerts();
         self.update_ime_area();
     }
 

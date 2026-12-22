@@ -308,7 +308,7 @@ impl App {
         if !doc.is_dirty() {
             return self.show_hex_now(id);
         }
-        if self.window.handle.is_some() {
+        if self.presence().needs_confirmation() {
             let message = t!("workspace-reopen-confirm");
             let detail = t!("workspace-reopen-confirm-detail");
             let button = t!("workspace-reopen-discard");

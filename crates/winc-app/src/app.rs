@@ -4,6 +4,7 @@
 //! `view/` 读取这些状态绘制一帧。事件从 `winit` 的事件循环进入，经 `keyboard`、`mouse` 转成
 //! [`Action`](winc_keymap::Action)，或直接修改状态。
 
+pub(crate) mod agents;
 pub(crate) mod animation;
 pub(crate) mod bar_buttons;
 pub(crate) mod debug;
@@ -85,6 +86,9 @@ pub(crate) use lifecycle::title_bar::resize_cursor;
 pub use lifecycle::title_bar::{WindowControl, WindowControls};
 pub(crate) use lifecycle::wallpaper::Layer as WallpaperLayer;
 use lifecycle::window::frame_interval;
+pub(crate) use lifecycle::window::Presence as WindowPresence;
+#[cfg(test)]
+pub(crate) use lifecycle::window::UnseenReclaim;
 pub(crate) use plugins::rulers;
 pub(crate) use scroll::ScrollTarget;
 pub(crate) use settings::about::UpdateAction;
@@ -164,6 +168,12 @@ pub enum UserEvent {
     TabsResolved(crate::winc::WindowKey, Vec<crate::winc::MovingTab>),
     /// 语言服务器有事件等待本窗口处理。
     Lsp(u64),
+    /// 共享 `hc` 客户端有事件等待界面线程处理。
+    Agents,
+    /// 后台完成本机可用 agent 命令探测。
+    AgentCommandsProbed(Vec<agents::AgentLaunchItem>),
+    /// 结束 agent 确认框的结果。
+    AgentKillConfirmed(bool),
     /// 后台完成服务器查找、项目估算或进程采样。
     LspTask(Box<lsp::Background>),
     /// 终端安装结束后，在原主机重新检查语言服务器。
@@ -1014,6 +1024,8 @@ pub struct App {
     pub(crate) snippet: Option<Box<editor::snippet::Session>>,
     /// 本窗口的语言服务器和文档同步状态。
     pub(crate) lsp: lsp::Manager,
+    /// 本窗口的 Agent 看板界面状态。
+    pub(crate) agents: agents::AgentState,
     /// 终端面板（终端模块）。
     pub(crate) terminal: terminal::TerminalPanel,
     /// 当前目录的运行配置。
@@ -1315,6 +1327,43 @@ impl App {
         self.window.handle.as_ref().map(|w| w.id())
     }
 
+    /// 测试辅助：为窗口安装默认尺寸与缩放比例的离屏渲染器。
+    #[cfg(test)]
+    pub(crate) fn install_offscreen_for_test(&mut self) {
+        self.frame.renderer = Some(snapshot::offscreen_for_test(self));
+    }
+
+    /// 测试辅助：新建未命名文档并插入指定文本（使其变为未保存状态）。
+    #[cfg(test)]
+    pub(crate) fn new_dirty_file_for_test(&mut self, text: &str) {
+        self.new_file();
+        self.run(Command::Insert(text.into()));
+    }
+
+    /// 测试辅助：关闭指定下标的标签。
+    #[cfg(test)]
+    pub(crate) fn close_tab_for_test(&mut self, index: usize) {
+        self.close_tab(index);
+    }
+
+    /// 测试辅助：回答当前打开的保存确认提示框。
+    #[cfg(test)]
+    pub(crate) fn answer_save_prompt_for_test(&mut self, choice: SaveChoice) {
+        self.answer_save_prompt(choice);
+    }
+
+    /// 测试辅助：触发一次确认提示框（停放时会排队，显示时会立即弹出）。
+    #[cfg(test)]
+    pub(crate) fn queue_alert_for_test(&mut self, message: &str) {
+        self.present_alert(message, "", vec![AlertButton::new("确定")], None, |_, _| None);
+    }
+
+    /// 测试辅助：返回当前不可见位图回收状态。
+    #[cfg(test)]
+    pub(crate) fn unseen_reclaim_for_test(&self) -> UnseenReclaim {
+        self.window.unseen_reclaim
+    }
+
     /// 返回系统窗口；还没有创建（测试中）时返回 `None`。
     pub(crate) fn system_window(&self) -> Option<&Arc<winit::window::Window>> {
         self.window.handle.as_ref()
@@ -1414,7 +1463,7 @@ impl App {
     ///
     /// 按住鼠标时切换到其他应用不会收到松开事件；若不结束拖动，切回后即使未按键，
     /// 移动鼠标时分隔条、选区、滚动条和标签仍会跟随移动。
-    fn drop_drags(&mut self) {
+    pub(in crate::app) fn drop_drags(&mut self) {
         if let Some(alert) = &mut self.overlays.alert {
             alert.armed = None;
         }
@@ -1433,7 +1482,7 @@ impl App {
         self.end_pane_hold_after_press();
     }
 
-    fn reset_blink(&mut self) {
+    pub(in crate::app) fn reset_blink(&mut self) {
         self.clear_ime_empty_wait();
         self.blink.epoch = Instant::now();
         self.blink.visible = true;

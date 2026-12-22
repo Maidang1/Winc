@@ -84,7 +84,7 @@ impl App {
                 known.push(root.clone());
             }
         }
-        let has_window = self.window.handle.is_some();
+        let has_window = !self.presence().is_headless();
         self.spawn_blocking_then(UserEvent::GitStatus, move || {
             let presence = git::repository_presence(&known);
             let missing: Vec<_> = known
@@ -293,7 +293,7 @@ impl App {
         }
         // 有窗口时界面线程只查打开的目录本身（极少次 `stat`），第一层子目录和手动添加仓库交由
         // 后台 `git_scan_repositories` 异步扫描，避免大目录（或刚 clone 完的仓库）阻塞渲染线程。
-        let has_window = self.window.handle.is_some();
+        let has_window = !self.presence().is_headless();
         let mut found = Vec::new();
         for folder in std::iter::once(dir.to_path_buf()).chain(self.extra_folders()) {
             let repos: Vec<PathBuf> = if has_window {

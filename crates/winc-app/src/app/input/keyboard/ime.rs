@@ -506,7 +506,7 @@ pub struct ImeState {
 }
 
 impl ImeState {
-    fn clear_preedit(&mut self) {
+    pub(in crate::app) fn clear_preedit(&mut self) {
         self.preedit.clear();
         self.field_preedit.clear();
         self.preedit_cursor = None;

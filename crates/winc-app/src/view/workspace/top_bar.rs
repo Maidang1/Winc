@@ -426,6 +426,9 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
                 let c = (icon.0 + icons::FILE_WIDTH / 2.0, icon.1);
                 icons::git(frame, c, 1.0, p.accent, clip);
                 icon.0 + icons::FILE_WIDTH + 7.0
+            } else if ghost.agents {
+                icons::git(frame, (icon.0 + icons::FILE_WIDTH / 2.0, icon.1), 1.0, p.accent, clip);
+                icon.0 + icons::FILE_WIDTH + 7.0
             } else if ghost.terminal {
                 icons::terminal(
                     frame,
@@ -708,17 +711,38 @@ fn draw_tab(
         // 实色的强调色，与文件标签的彩色图标同样醒目。
         icons::git(frame, c, 1.0, p.accent, view);
         icon.0 + icons::FILE_WIDTH + 7.0
-    } else if doc.terminal {
-        icons::terminal(
+    } else if doc.agents {
+        crate::view::agents::draw_tree_icon(
             frame,
             (icon.0 + icons::FILE_WIDTH / 2.0, icon.1),
-            p.text_muted,
+            15.0,
+            p.accent,
             view,
         );
         icon.0 + icons::FILE_WIDTH + 7.0
     } else if is_page(doc) {
         let c = (icon.0 + icons::FILE_WIDTH / 2.0, icon.1);
         app.draw_page_tab_icon(frame, doc, c, p.text_muted, view);
+        icon.0 + icons::FILE_WIDTH + 7.0
+    } else if doc.terminal {
+        if let Some(addr) = app.agent_address_for_doc(doc.id)
+            && let Some((kind, _state)) = app
+                .agents_hub()
+                .borrow()
+                .registry()
+                .get(addr)
+                .map(|t| (winc_agent::describe::icon_kind(t), t.state()))
+        {
+            let rect = Rect::new(icon.0, icon.1 - 8.0, 16.0, 16.0);
+            crate::view::agents::draw_icon(frame, kind, rect, app.metrics.scale, p.text_muted, view);
+        } else {
+            icons::terminal(
+                frame,
+                (icon.0 + icons::FILE_WIDTH / 2.0, icon.1),
+                p.text_muted,
+                view,
+            );
+        }
         icon.0 + icons::FILE_WIDTH + 7.0
     } else {
         draw_file_icon(frame, p, icon, &tab_icon_name(doc), view) + 7.0

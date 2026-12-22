@@ -11,7 +11,7 @@ mod shortcut;
 mod target;
 mod text_drag;
 
-use target::*;
+pub(in crate::app) use target::Target;
 
 /// 保留按下时的坐标和动作，页面按钮还要核对文档、标识和地址。
 pub(in crate::app) struct DeferredPress {
@@ -116,6 +116,7 @@ impl App {
 
         self.terminal_mouse_up();
         self.release_terminal_tab();
+        self.agents_mouse_up();
         if let Drag::AuxTab { tab, moving, .. } = self.pointer.drag {
             self.pointer.drag = Drag::None;
             let (x, y) = self.pointer.mouse;

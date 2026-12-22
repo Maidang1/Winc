@@ -3300,6 +3300,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "winc-agent"
+version = "0.0.0"
+dependencies = [
+ "winc-config",
+]
+
+[[package]]
 name = "winc-app"
 version = "0.0.0"
 dependencies = [
@@ -3324,6 +3331,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "winc-agent",
  "winc-backend",
  "winc-config",
  "winc-core",
@@ -3433,6 +3441,7 @@ name = "winc-layout"
 version = "0.0.0"
 dependencies = [
  "cpui-render",
+ "winc-agent",
  "winc-config",
  "winc-core",
  "winc-i18n",

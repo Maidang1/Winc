@@ -931,7 +931,7 @@ impl App {
     /// 只有存在备份时才记录为未命名标签。文件页面标签记录所示文件的路径，页面另记在
     /// [`Session::page_tabs`] 中。
     pub(in crate::app) fn session_tab(&self, doc: &winc_editor::Document) -> Option<Tab> {
-        if doc.terminal {
+        if doc.is_surface() {
             return None;
         }
         let backed_up = self.backup.written.contains_key(&doc.id);

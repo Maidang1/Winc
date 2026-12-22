@@ -565,6 +565,7 @@ impl SettingsPage {
                 S::LspModule,
                 S::PluginsModule,
                 S::DebugModule,
+                S::AgentsModule,
             ])],
             SettingsPage::Format => {
                 let tools = |ids: &[&'static str], make: fn(&'static str) -> Setting, add| {
@@ -862,7 +863,8 @@ impl Setting {
             | S::RemoteModule
             | S::LspModule
             | S::PluginsModule
-            | S::DebugModule => SettingsPage::Modules,
+            | S::DebugModule
+            | S::AgentsModule => SettingsPage::Modules,
             S::DebugAdapter(_) => SettingsPage::Debug,
             S::RemoteRememberPasswords | S::RemoteGitIdentity => SettingsPage::Remote,
             S::RemoteServerDir

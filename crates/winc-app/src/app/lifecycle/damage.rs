@@ -70,7 +70,7 @@ impl App {
             Focus::Editor => {
                 self.panes.card.is_none()
                     && self.editor.active().is_some_and(|doc| {
-                        !doc.terminal
+                        !doc.is_surface()
                             && doc.diff.is_none()
                             && doc.log.is_none()
                             && doc.hex.is_none()

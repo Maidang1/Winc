@@ -1,0 +1,15 @@
+[package]
+name = "winc-agent"
+description = "herdr-core（hc）协议客户端、终端注册表、派发树构建与状态描述。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+winc-config.workspace = true
+
+[lints]
+workspace = true

@@ -25,7 +25,7 @@ impl App {
         let mut files = Vec::new();
         let mut untitled = Vec::new();
         let docs = self.editor.documents.iter();
-        for doc in docs.filter(|d| !d.terminal && d.title.is_none() && d.edits_text()) {
+        for doc in docs.filter(|d| !d.is_surface() && d.title.is_none() && d.edits_text()) {
             match &doc.path {
                 Some(path) => {
                     let rope = doc.is_dirty().then(|| doc.text().rope().cloned());

@@ -76,6 +76,7 @@ impl App {
             page_waits: Default::default(),
             state: State::default(),
             lsp: Default::default(),
+            agents: Default::default(),
             backup: backup::BackupState::default(),
             opened_terminal: None,
             one_off: Default::default(),
@@ -191,6 +192,7 @@ impl App {
                 definitions: None,
             },
             overlays: crate::app::input::Overlays {
+                pending_alerts: std::collections::VecDeque::new(),
                 form_dialog: None,
                 parked_dialog: None,
                 plugin_input: None,

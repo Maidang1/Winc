@@ -233,7 +233,7 @@ pub(crate) struct TerminalPanel {
     resync: bool,
     /// `want` 里各标签要放进第几栏（恢复现场、辅助进程退出后重开时），和 `want` 一一对应；
     /// 数量不足的部分放进正在用的一栏。
-    want_groups: Vec<usize>,
+    pub(in crate::app) want_groups: Vec<usize>,
     /// 等辅助进程准备好、知道面板尺寸以后要新建的标签：各自的工作目录（空的是默认目录）。
     pub want: Vec<Vec<u8>>,
     /// 下一个新 shell 的拆分来源和方向，方向为空时跟随停靠位置。
@@ -245,9 +245,11 @@ pub(crate) struct TerminalPanel {
     want_editor: Vec<Option<(crate::app::workspace::panes::TabDrop, Size)>>,
     /// `want` 里各标签的名字（恢复现场、重新启动时带上用户起的名字），和 `want` 一一对应；
     /// 数量不足的部分视为没有名字。
-    want_names: Vec<String>,
+    pub(in crate::app) want_names: Vec<String>,
     /// `want` 里各标签的 shell，和 `want` 一一对应；`None` 或数量不足的部分用默认 shell。
     pub want_shells: Vec<Option<String>>,
+    /// `want` 里各标签要通过 `hc attach` 连接的 agent 地址，和 `want` 一一对应。
+    pub want_attach: Vec<Option<String>>,
     /// `want` 里各标签上次保存最近输出的文件名（恢复现场时），和 `want` 一一对应：建标签时先
     /// 写回其中的输出，沿用文件名；空的或数量不足的部分新起一个。
     want_outputs: Vec<String>,
@@ -636,6 +638,7 @@ impl App {
         t.want.clear();
         t.want_names.clear();
         t.want_shells.clear();
+        t.want_attach.clear();
         t.want_outputs.clear();
         t.want_into.clear();
         t.want_editor.clear();
@@ -750,14 +753,16 @@ impl App {
                 t!("cmd-close-folder"),
             ),
             CloseRequest::Tabs(..) => (t!("terminal-close-confirm-detail"), t!("common-close")),
-            CloseRequest::CloseWindow => (
+            CloseRequest::CloseWindow | CloseRequest::CloseHost => (
                 t!("terminal-close-window-confirm-detail"),
                 t!("cmd-close-window"),
             ),
         };
-        if self.window.handle.is_some() {
+        if self.presence().needs_confirmation() {
             // macOS 上关闭最后一个窗口时窗口只是隐藏，终端继续运行：先显示窗口，确认框才可见。
-            self.show_window();
+            if self.presence().is_shown() {
+                self.show_window();
+            }
             let shown = self.show_confirm(&message, detail, button, move |ok| {
                 Some(UserEvent::TerminalQuit(ok))
             });
@@ -887,7 +892,7 @@ impl App {
     fn confirm_terminal_close(&mut self, id: u16, busy: Option<String>, whole: bool) {
         let busy = busy.filter(|_| self.config.terminal_confirm_close != Some(false));
         if let Some(busy) = busy
-            && self.window.handle.is_some()
+            && self.presence().needs_confirmation()
         {
             let message = t!("terminal-close-confirm", name = busy);
             let detail = t!("terminal-close-confirm-detail");

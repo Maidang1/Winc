@@ -3,6 +3,38 @@
 
 use super::*;
 
+/// 「Agent 看板」一节的设置。
+pub(super) const AGENTS: &[Field] = &[
+    bool_field!("enabled", agents_enabled),
+    Field {
+        key: "commands",
+        hint: Hint::Array,
+        read: |config, value, name, problems| {
+            let Some(items) = value.as_array() else {
+                problems.push(t!("config-not-array", name = name));
+                return;
+            };
+            for item in items {
+                if let Some(cmd) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    config.agents_commands.push(cmd.to_owned());
+                }
+            }
+        },
+        write: |config| {
+            (!config.agents_commands.is_empty()).then(|| {
+                Json::Array(
+                    config
+                        .agents_commands
+                        .iter()
+                        .cloned()
+                        .map(Json::String)
+                        .collect(),
+                )
+            })
+        },
+    },
+];
+
 /// 「调试」一节的设置。
 pub(super) const DEBUG: &[Field] = &[
     bool_field!("enabled", debug_enabled),

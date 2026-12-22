@@ -30,6 +30,7 @@ catalog![
     "menu",
     "lsp",
     "debug",
+    "agents",
 ];
 
 /// 返回 `locale` 的各文件名及其内容。

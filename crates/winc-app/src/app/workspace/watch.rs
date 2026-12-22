@@ -210,6 +210,9 @@ impl App {
         let mut watching = false;
         for (folder, watcher) in started {
             self.disk.starting.retain(|starting| *starting != folder);
+            if self.presence().is_parked() {
+                continue;
+            }
             let Some(watcher) = watcher else {
                 continue;
             };

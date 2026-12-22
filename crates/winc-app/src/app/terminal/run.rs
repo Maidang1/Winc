@@ -764,7 +764,7 @@ impl App {
             .iter()
             .all(|(key, approval)| self.state.command_approved(key, approval));
         // 没有窗口（测试）时无法询问，也不会有用户的操作触发运行。
-        if all_trusted || self.window.handle.is_none() {
+        if all_trusted || self.presence().is_headless() {
             self.start_resolved_run(entry, stages);
             return;
         }

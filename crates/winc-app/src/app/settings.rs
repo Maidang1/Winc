@@ -370,7 +370,7 @@ impl App {
 
     /// 打开设置并定位到 `target`；窗口模式下路由到全局单例独立设置窗口，无头测试下在当前窗口打开。
     pub(crate) fn open_settings_target(&mut self, target: crate::winc::SettingsTarget) {
-        if !self.is_settings_window() && self.window.handle.is_some() {
+        if !self.is_settings_window() && !self.presence().is_headless() {
             self.link
                 .shared
                 .request(crate::winc::Request::OpenSettings(target));
@@ -982,7 +982,7 @@ impl App {
         self.settings.recording = on;
         // 没有窗口（测试中）时没有菜单栏，也不在主线程上。
         #[cfg(target_os = "macos")]
-        if self.window.handle.is_some() {
+        if self.presence().is_shown() {
             crate::macos::suspend_menu_shortcuts(on);
         }
     }

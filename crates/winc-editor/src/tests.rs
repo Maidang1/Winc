@@ -130,6 +130,20 @@ fn remote_source_follows_moves_and_save_as() {
 }
 
 #[test]
+fn agents_board_document_is_a_clean_surface() {
+    let mut editor = Editor::default();
+    assert_eq!(editor.agents_index(), None);
+    let idx = editor.new_agents("Agents");
+    assert_eq!(editor.agents_index(), Some(idx));
+    let doc = &editor.documents[idx];
+    assert!(doc.agents);
+    assert!(doc.is_surface());
+    assert!(!doc.is_dirty());
+    assert!(!doc.edits_text());
+    assert_eq!(doc.title.as_deref(), Some("Agents"));
+}
+
+#[test]
 fn terminal_tabs_are_not_replaced_by_same_named_tool_output() {
     let mut editor = Editor::default();
     let first = editor.new_terminal("build");

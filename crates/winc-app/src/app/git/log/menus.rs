@@ -547,7 +547,7 @@ impl App {
                 return self.run_log_confirmed(op);
             }
         };
-        if self.window.handle.is_some() {
+        if self.presence().needs_confirmation() {
             let Some(root) = self.git.root.clone() else {
                 return;
             };

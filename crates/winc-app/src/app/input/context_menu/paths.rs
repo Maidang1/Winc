@@ -274,7 +274,7 @@ impl App {
 
         // 远端主机上和 WSL 发行版中的文件同样不经过废纸篓。
         let permanent = permanent || crate::system::has_no_trash(&paths[0], cfg!(windows));
-        if self.window.handle.is_some() {
+        if self.presence().needs_confirmation() {
             let (message, detail, button) = self.delete_prompt(&paths, permanent);
             self.show_confirm(&message, &detail, &button, move |ok| {
                 ok.then(|| UserEvent::Delete(paths.clone(), permanent))

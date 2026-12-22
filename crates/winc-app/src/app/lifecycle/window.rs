@@ -17,6 +17,44 @@ const BENCH_PREVIEW_STEP: f32 = 60.0;
 /// 与大图缩放等位图缓存。
 const UNSEEN_RECLAIM_DELAY: Duration = Duration::from_secs(60);
 
+/// 窗口当前在界面中的存在形态，用于区分显示中、后台停放与无头测试。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Presence {
+    /// 正在系统窗口中显示。
+    Shown,
+    /// 已停放在同一窗口的后台工作区槽位中（不跳过确认框，跳过绘制/光标/滚动）。
+    Parked,
+    /// 无头测试与离屏快照环境（永不出现在运行中的窗口）。
+    #[default]
+    Headless,
+}
+
+impl Presence {
+    /// 是否正在系统窗口中显示。
+    #[must_use]
+    pub const fn is_shown(self) -> bool {
+        matches!(self, Self::Shown)
+    }
+
+    /// 是否处于后台停放状态。
+    #[must_use]
+    pub const fn is_parked(self) -> bool {
+        matches!(self, Self::Parked)
+    }
+
+    /// 是否处于无头测试环境。
+    #[must_use]
+    pub const fn is_headless(self) -> bool {
+        matches!(self, Self::Headless)
+    }
+
+    /// 破坏性操作或安全审批是否必须弹出或排队确认（仅无头测试可跳过）。
+    #[must_use]
+    pub const fn needs_confirmation(self) -> bool {
+        !self.is_headless()
+    }
+}
+
 impl App {
     /// 当前窗口是否是独立的设置窗口。
     pub(crate) fn is_settings_window(&self) -> bool {
@@ -343,10 +381,23 @@ impl App {
     pub(super) fn give_up_window(&mut self, event_loop: &ActiveEventLoop) {
         if self.link.shared.others() {
             self.window.handle = None;
+            if self.window.presence == Presence::Shown {
+                self.window.presence = Presence::Headless;
+            }
             self.window.hidden = true;
         } else {
             event_loop.exit();
         }
+    }
+
+    /// 返回窗口当前的 [`Presence`]（显示中、停放或无头测试）。
+    pub(crate) fn presence(&self) -> Presence {
+        self.window.presence
+    }
+
+    /// 设置窗口当前的 [`Presence`]。
+    pub(crate) fn set_presence(&mut self, presence: Presence) {
+        self.window.presence = presence;
     }
 
     /// 窗口是否最大化。
@@ -468,18 +519,39 @@ impl App {
         }
     }
 
+    /// 返回左侧工作区栏当前的实际宽度（逻辑像素）；未显示时为 0。
+    ///
+    /// macOS 非全屏时确保能完整容纳红绿灯按钮，避免红绿灯压到侧栏顶栏。
+    pub(crate) fn agents_rail_width(&self) -> f32 {
+        if !self.agents_rail_visible() {
+            return 0.0;
+        }
+        let base = winc_layout::agents::RAIL_W;
+        if cfg!(target_os = "macos") && !self.is_fullscreen() {
+            (self.left_end() + 10.0).max(base)
+        } else {
+            base
+        }
+    }
+
     /// 把窗口左上角的三个控制按钮放进顶栏并垂直居中（见 `crate::macos::TrafficLights`），
     /// 并按它们的实际位置调整右侧按钮的布局。
     ///
     /// 切换窗口外观、修改标题或改变窗口大小后 `AppKit` 会把它们恢复到默认位置，因此需要再次
     /// 摆放。
-    pub(super) fn place_traffic_lights(&self) {
+    pub(in crate::app) fn place_traffic_lights(&self) {
         #[cfg(target_os = "macos")]
-        if let (Some(window), Some(lights)) = (&self.window.handle, &self.link.traffic_lights)
-            && lights.place()
-        {
-            // 每次重绘都会重新计算布局。
-            window.request_redraw();
+        if let (Some(window), Some(lights)) = (&self.window.handle, &self.link.traffic_lights) {
+            let left = if self.agents_rail_visible() {
+                10.0
+            } else {
+                f64::from(winc_theme::TRAFFIC_LIGHT_LEFT)
+            };
+            lights.set_left(left);
+            if lights.place() {
+                // 每次重绘都会重新计算布局。
+                window.request_redraw();
+            }
         }
     }
 
@@ -862,7 +934,7 @@ fn focus_window(window: &Window) {
 
 /// 窗口持续不可见时的预览位图回收状态。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum UnseenReclaim {
+pub(crate) enum UnseenReclaim {
     /// 窗口可见，不计时。
     #[default]
     Visible,
@@ -875,6 +947,7 @@ pub(in crate::app) enum UnseenReclaim {
 /// 系统窗口及其状态：窗口句柄、是否有焦点、是否隐藏、是否由应用绘制窗口按钮、保存的位置。
 pub struct WindowState {
     pub(in crate::app) handle: Option<Arc<Window>>,
+    pub(in crate::app) presence: Presence,
     /// 是否由应用绘制标题栏和窗口按钮（见 `lifecycle::title_bar`）。
     pub(crate) controls: bool,
     /// 顶栏两端窗口按钮的排布：各按钮在哪一端、按什么顺序（见 `WindowControls`）。
@@ -927,7 +1000,7 @@ pub struct WindowState {
     #[cfg(windows)]
     pub(in crate::app) fullscreen_was_maximized: bool,
     /// 窗口是否置顶（见 `App::toggle_always_on_top`）。
-    always_on_top: bool,
+    pub(in crate::app) always_on_top: bool,
     /// 系统窗口四角的圆角半径（系统逻辑像素，不含界面缩放；顺序为左上、右上、右下、左下）。
     ///
     /// 由 `App::sync_window_corners` 更新；没有圆角或无法读取时为 0。
@@ -941,6 +1014,7 @@ impl Default for WindowState {
     fn default() -> Self {
         Self {
             handle: None,
+            presence: Presence::Headless,
             controls: false,
             buttons: WindowControls::default(),
             focused: true,

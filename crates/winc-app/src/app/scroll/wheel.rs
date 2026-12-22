@@ -390,7 +390,7 @@ impl App {
         let follows_refresh = false;
         follows_refresh
             && self.smooth_scrolling()
-            && self.window.handle.is_some()
+            && self.presence().is_shown()
             && self.animations_on()
     }
 

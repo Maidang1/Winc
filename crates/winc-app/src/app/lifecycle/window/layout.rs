@@ -67,16 +67,32 @@ impl App {
             false => (0.0, 0.0),
         };
         let (panel, shown) = (self.panels.sidebar.width, self.sidebar_shown());
-        self.layout = Layout::compute(
-            w,
-            h,
-            panel,
-            shown,
-            rows,
-            self.gutter_width(),
-            status_height,
-            (self.left_end(), self.sidebar_view_count()),
-        );
+        let sidebar_views = self.sidebar_view_count();
+        if self.agents_rail_visible() {
+            let rail_w = self.agents_rail_width();
+            self.layout = Layout::compute(
+                (w - rail_w).max(0.0),
+                h,
+                panel,
+                shown,
+                rows,
+                self.gutter_width(),
+                status_height,
+                ((self.left_end() - rail_w).max(0.0), sidebar_views),
+            );
+            self.layout.shift_right(rail_w);
+        } else {
+            self.layout = Layout::compute(
+                w,
+                h,
+                panel,
+                shown,
+                rows,
+                self.gutter_width(),
+                status_height,
+                (self.left_end(), sidebar_views),
+            );
+        }
         // 缩略图的行高取整到物理像素，行与行之间不出现半个像素的接缝；至少两个物理像素，微缩
         // 字形才有笔画可见。
         self.layout.minimap_row_height = (MINIMAP_ROW * scale).floor().max(2.0) / scale;

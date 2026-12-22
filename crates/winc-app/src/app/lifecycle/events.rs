@@ -15,7 +15,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.handle.is_some() {
+        if !self.presence().is_headless() {
             return;
         }
 
@@ -158,24 +158,29 @@ impl ApplicationHandler<UserEvent> for App {
             }
         };
 
+        let win_proxy = self
+            .link
+            .proxy
+            .as_ref()
+            .map(|proxy| proxy.for_system_window(window.id()));
         #[cfg(target_os = "macos")]
         {
             crate::macos::keep_title_bar_drags(&window);
-            self.ime.context = crate::macos::hook_text_input(&window, self.link.proxy.clone());
+            self.ime.context = crate::macos::hook_text_input(&window, win_proxy.clone());
             crate::macos::expose_selection(&window);
         }
         // 命中测试回调须在窗口显示之前安装。窗口遮蔽期间显示并最大化，第一帧在用户看到窗口之前
         // 画好，提交后解除遮蔽（见 `App::redraw`）。
         #[cfg(windows)]
         {
-            // 系统设置变化时经窗口自己的代理通知应用，没有代理时不通知。
-            let proxy = self.link.proxy.clone();
+            // 系统设置变化时经绑定在物理窗口上的代理通知当前承载槽位，没有代理时不通知。
+            let proxy = win_proxy.clone();
             let theme_changed = Box::new(move |theme| {
                 if let Some(proxy) = &proxy {
                     let _ = proxy.send_event(UserEvent::SystemThemeChanged(theme));
                 }
             });
-            let proxy = self.link.proxy.clone();
+            let proxy = win_proxy.clone();
             let new_file = Box::new(move || {
                 if let Some(proxy) = &proxy {
                     let _ = proxy.send_event(UserEvent::TitleBarNewFile);
@@ -187,7 +192,8 @@ impl ApplicationHandler<UserEvent> for App {
                 theme_changed,
                 new_file,
             );
-            self.input.touch.file_drop = (self.link.proxy.clone())
+            self.input.touch.file_drop = win_proxy
+                .clone()
                 .and_then(|proxy| crate::windows::FileDrop::attach(&window, proxy));
             // 同时把窗口的圆角偏好设为圆角：标题栏由应用绘制时，系统默认不一定绘制圆角。
             self.window.corners_supported = crate::windows::request_round_corners(&window);
@@ -252,6 +258,7 @@ impl ApplicationHandler<UserEvent> for App {
         let renderer = FrameRenderer::unpooled(renderer);
         self.frame.renderer = Some(renderer);
         self.window.handle = Some(window.clone());
+        self.window.presence = window::Presence::Shown;
         // 同步快捷方式的 `System.AppUserModel.ID`，并清理旧版自定义图标残留。
         #[cfg(windows)]
         if let Some(dir) = self.store.state_path.as_deref().and_then(Path::parent) {
@@ -262,7 +269,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.update_ime_area();
         #[cfg(target_os = "macos")]
         {
-            let proxy = self.link.proxy.clone();
+            let proxy = win_proxy.clone();
             self.link.traffic_lights = crate::macos::TrafficLights::new(
                 &window,
                 // 这三个按钮在卡片顶部的顶栏里垂直居中：顶栏上方有 `ISLAND_MARGIN` 的留白，
@@ -294,6 +301,9 @@ impl ApplicationHandler<UserEvent> for App {
         self.restore_terminal_for_window();
         self.restore_aux_for_window();
         self.restore_sidebar_for_window();
+        if self.agents_enabled() {
+            self.ensure_agents_board_tab(false);
+        }
 
         // 开启「保存时格式化」时，启动后在后台预先读取用户 shell 的环境，避免第一次 `⌘S` 时等待；
         // 读取耗时取决于用户 shell 初始化脚本的速度。测量时不读取，避免干扰启动测量。
@@ -724,6 +734,9 @@ impl App {
                 self.poll_lsp_places();
             }
             UserEvent::Lsp(wake) => self.poll_lsp(Some(wake)),
+            UserEvent::Agents => self.poll_agents(),
+            UserEvent::AgentCommandsProbed(items) => self.agent_commands_probed(items),
+            UserEvent::AgentKillConfirmed(ok) => self.kill_agent_confirmed(ok),
             UserEvent::LspTask(task) => self.lsp_task(*task),
             UserEvent::LspInstallChecked(result) => self.lsp_installed(&result),
             UserEvent::ConfigChecked(id, checked) => self.config_checked(id, checked, false),
@@ -1046,7 +1059,7 @@ impl App {
     pub(crate) fn tick(&mut self) -> Option<Instant> {
         let now = Instant::now();
         // 启动时系统交来的文件和目录在首次空闲之前打开，之后才能确定窗口仍然为空。
-        if self.window.handle.is_some() {
+        if self.presence().is_shown() {
             self.open_startup_terminal();
         }
         self.track_navigation();
@@ -1268,6 +1281,7 @@ impl App {
         earliest(&mut wake, self.log_tick(now));
         earliest(&mut wake, self.definition_tick(now));
         earliest(&mut wake, self.lsp_feature_tick(now));
+        earliest(&mut wake, self.agents_tick(now));
 
         if let Some(at) = self.frame.next_frame {
             if now >= at {

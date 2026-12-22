@@ -205,7 +205,7 @@ impl App {
     pub(in crate::app) fn set_locale_choice(&mut self, choice: winc_i18n::LocaleChoice) {
         // 先同步 AppleLanguages，跟随系统时系统语言不再含上次写入的值。
         #[cfg(target_os = "macos")]
-        if self.window.handle.is_some() {
+        if self.presence().is_shown() {
             crate::macos::sync_apple_languages(&choice);
         }
         let changed = self.config.language.as_ref() != Some(&choice);

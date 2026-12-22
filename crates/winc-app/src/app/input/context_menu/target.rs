@@ -29,6 +29,12 @@ pub enum MenuTarget {
     Snippet(std::sync::Arc<crate::app::plugins::SnippetEntry>),
     /// 辅助栏标签栏上的一个辅助标签。
     AuxTab(crate::app::AuxTab),
+    /// Agent 看板或派发树中的一个节点。
+    AgentNode(String),
+    /// 「启动 agent」弹出菜单。
+    AgentLaunch,
+    /// 左侧工作区栏上的一个工作区图标。
+    AgentWorkspace(PathBuf),
     /// 底部面板「搜索」结果列表中的一行。
     SearchDock(usize),
     /// 文件树下方大纲的标题行。

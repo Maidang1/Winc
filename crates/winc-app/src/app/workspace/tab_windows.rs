@@ -9,7 +9,8 @@ use crate::winc::{Handoff, MovingTab, Request, WindowKey};
 /// 临时重命名的文档以及不对应文件的只读标签由所在窗口管理，不能移。
 pub(in crate::app) fn movable(doc: &Document) -> bool {
     !doc.in_provisional()
-        && (doc.path.is_some() || (!doc.terminal && doc.title.is_none() && doc.edits_text()))
+        && !doc.agents
+        && (doc.path.is_some() || (!doc.is_surface() && doc.title.is_none() && doc.edits_text()))
 }
 
 impl App {

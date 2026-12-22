@@ -460,7 +460,7 @@ impl App {
         }
         self.editor
             .active()
-            .filter(|d| !d.terminal && d.title.is_none() && d.edits_text() && d.diff.is_none())
+            .filter(|d| !d.is_surface() && d.title.is_none() && d.edits_text() && d.diff.is_none())
     }
 
     /// 把当前文件查找条的查询和选项直接送到辅助栏的「搜索」标签，列出当前文件的全部匹配。

@@ -27,7 +27,7 @@ impl App {
         let focused = t.tab().map(|tab| tab.id);
         for (at, column) in columns.iter_mut().enumerate() {
             let shells = (t.group_tabs(at).iter().flat_map(|tab| tab.split_order()))
-                .filter(|tab| tab.run.is_none());
+                .filter(|tab| tab.run.is_none() && tab.agent.is_none());
             for tab in shells {
                 if Some(tab.id) == focused {
                     active = Some((at, column.len()));
@@ -41,6 +41,9 @@ impl App {
             }
         }
         for (i, cwd) in t.want.iter().enumerate() {
+            if t.want_attach.get(i).and_then(Option::as_deref).is_some() {
+                continue;
+            }
             let at = t.want_groups.get(i).copied().unwrap_or(t.group_at);
             if let Some(column) = columns.get_mut(at) {
                 column.push(SavedShell {
@@ -207,6 +210,7 @@ impl App {
         t.want = dirs.iter().map(|p| os_bytes(p.as_os_str())).collect();
         t.want_names.clone_from(&session.names);
         t.want_outputs.clone_from(&session.outputs);
+        t.want_attach.clear();
         // 远端目录的 shell 是那台主机上的路径，无法在本机检查；建标签时按那台主机上检测到的
         // shell 确认。
         let saved = session.shells.iter().zip(&dirs);

@@ -580,6 +580,10 @@ pub struct Config {
     pub plugins_enabled: Option<bool>,
     /// 是否启用调试模块，默认为否。调试在终端中运行程序，须同时启用终端模块。
     pub debug_enabled: Option<bool>,
+    /// 是否启用 Agent 看板模块（查看和接管用 `hc` 启动的 agent），默认为否；须同时启用终端模块。
+    pub agents_enabled: Option<bool>,
+    /// Agent 看板中用户自定义的启动命令列表（`agents.commands`）。
+    pub agents_commands: Vec<String>,
     /// 各调试适配器在本机的命令，键是调试配置中 `type` 的值。
     pub debug_adapters: BTreeMap<String, String>,
     /// 插件是否启用，按插件标识保存。项目中的值只在当前项目生效。

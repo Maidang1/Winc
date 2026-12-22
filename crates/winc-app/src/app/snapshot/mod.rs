@@ -18,6 +18,7 @@ use winc_layout::{
     row_actions, theme_tile,
 };
 
+mod agents;
 mod editor;
 #[cfg(unix)]
 mod git;
@@ -121,7 +122,7 @@ fn app_with(path: &Path, dark: bool) -> App {
 }
 
 /// 创建刚启动时的离屏界面：没有打开的目录，没有标签，没有历史记录。
-fn blank_app(dark: bool) -> App {
+pub(in crate::app) fn blank_app(dark: bool) -> App {
     let mut cold = None;
     let mut app = App::for_test_with(Editor::default(), Config::default(), |set| {
         let renderer = Renderer::offscreen_with(SIZE.0, SIZE.1, SCALE, Color::hex(0), set)
@@ -225,6 +226,11 @@ impl Drop for OffscreenRenderer {
             }
         }
     }
+}
+
+/// 测试辅助：为 `app` 创建默认尺寸与缩放比例的离屏渲染器。
+pub(in crate::app) fn offscreen_for_test(app: &App) -> OffscreenRenderer {
+    offscreen(app, SIZE, SCALE)
 }
 
 /// 创建离屏渲染器，逻辑尺寸为 `size`，与应用共用字体。

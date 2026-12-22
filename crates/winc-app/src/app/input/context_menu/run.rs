@@ -234,6 +234,28 @@ impl App {
                     self.run_terminal_command(command, block);
                 }
             }
+            MenuTarget::AgentNode(addr) => match command {
+                MenuCommand::AgentOpen => self.open_agent(&addr),
+                MenuCommand::AgentChanges => {
+                    self.open_agent_changes(&addr);
+                }
+                MenuCommand::AgentCopyAddress => self.set_clipboard(addr, false),
+                MenuCommand::AgentInterrupt => self.interrupt_agent(&addr),
+                MenuCommand::AgentKill => self.ask_kill_agent(&addr),
+                _ => {}
+            },
+            MenuTarget::AgentLaunch => {
+                if let MenuCommand::AgentLaunch(i) = command
+                    && let Some(item) = self.available_agent_commands().get(i).cloned()
+                {
+                    self.launch_agent(&item.command);
+                }
+            }
+            MenuTarget::AgentWorkspace(root) => {
+                if command == MenuCommand::AgentRemoveWorkspace {
+                    self.remove_agents_workspace(&root);
+                }
+            }
             MenuTarget::AuxTab(tab) => match command {
                 MenuCommand::MoveAuxTabs(right) => self.move_aux_tab(tab, right),
                 MenuCommand::MoveOutline(position) => self.set_outline_position(position),

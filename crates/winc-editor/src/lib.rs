@@ -518,7 +518,7 @@ impl Editor {
     }
 
     fn is_output(d: &Document) -> bool {
-        !d.terminal
+        !d.is_surface()
             && d.path.is_none()
             && d.title.is_some()
             && d.reading.is_none()
@@ -566,6 +566,20 @@ impl Editor {
         let index = self.insert_tab(Document::terminal(id, title));
         self.active = Some(index);
         index
+    }
+
+    /// 新建 Agent 看板标签并切换过去，返回标签序号。
+    pub fn new_agents(&mut self, title: &str) -> usize {
+        let id = self.allocate_id();
+        let index = self.insert_tab(Document::agents(id, title));
+        self.active = Some(index);
+        index
+    }
+
+    /// 返回已有 Agent 看板标签的序号；尚未打开时返回 `None`。
+    #[must_use]
+    pub fn agents_index(&self) -> Option<usize> {
+        self.documents.iter().position(|d| d.agents)
     }
 
     /// 把阅读标签 `id` 的内容换成 `reading`，标题不变，不切换标签；返回是否有这个标签。
@@ -664,7 +678,7 @@ impl Editor {
     ) -> usize {
         let existing = self.documents.iter().position(|d| {
             Some(d.id) != except
-                && !d.terminal
+                && !d.is_surface()
                 && d.reading != Some(Reading::Page)
                 && d.path.is_none()
                 && d.title.as_deref() == Some(title)
