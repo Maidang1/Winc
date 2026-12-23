@@ -500,6 +500,34 @@ impl App {
             || self.agents_dispatch_panel_visible()
     }
 
+    /// 当前可见的 agent 视图中是否存在处于 `Working` 状态、需要驱动旋转动画的节点。
+    pub(in crate::app) fn agents_spinning(&self) -> bool {
+        if !self.agents_enabled() || !self.agents_view_visible() || !self.animations_on() {
+            return false;
+        }
+        let hub = self.agents_hub();
+        let hub = hub.borrow();
+        let reg = hub.registry();
+        if self.agents.overview || self.editor.active().is_some_and(|d| d.agents) {
+            return reg
+                .iter()
+                .any(|t| {
+                    winc_agent::tree::is_candidate(t, reg.terminals())
+                        && t.state() == winc_agent::State::Working
+                });
+        }
+        if self.agents_dispatch_panel_visible()
+            && let Some(addr) = self.active_agent_address()
+        {
+            let root = winc_agent::tree::root_address(reg, &addr);
+            return reg.iter().any(|t| {
+                winc_agent::tree::root_address(reg, &t.address) == root
+                    && t.state() == winc_agent::State::Working
+            });
+        }
+        false
+    }
+
     /// 当前激活编辑器终端对应的 agent 地址；非 agent 终端时返回 `None`。
     pub(crate) fn active_agent_address(&self) -> Option<String> {
         let doc = self.editor.active().filter(|d| d.terminal)?;

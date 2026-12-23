@@ -218,7 +218,7 @@ impl App {
             Drag::OutlineDivider { .. } | Drag::CommitDrawerDivider { .. }
         ) || matches!(
             self.pointer.hover,
-            Hover::OutlineDivider | Hover::AgentPanelDivider | Hover::CommitDrawerDivider(_)
+            Hover::OutlineDivider | Hover::CommitDrawerDivider(_)
         ) {
             CursorIcon::RowResize
         } else if let Some(axis) = self.pane_divider_axis() {
@@ -277,23 +277,26 @@ impl App {
             } else {
                 CursorIcon::ColResize
             }
-        } else if matches!(
-            self.pointer.drag,
-            Drag::Splitter { .. }
-                | Drag::LogDivider { .. }
-                | Drag::LogBranches { .. }
-                | Drag::DiffFiles { .. }
-                | Drag::LogColumn { .. }
-                | Drag::LogRefsColumn { .. }
-        ) || matches!(
-            self.pointer.hover,
-            Hover::Splitter
-                | Hover::Log(crate::app::git::log::LogTarget::Divider)
-                | Hover::Log(crate::app::git::log::LogTarget::BranchesEdge)
-                | Hover::Log(crate::app::git::log::LogTarget::AuthorEdge)
-                | Hover::Log(crate::app::git::log::LogTarget::RefsEdge)
-                | Hover::Diff(crate::app::DiffTarget::FilesEdge | crate::app::DiffTarget::Split)
-        ) {
+        } else if self.agents.panel_resizing.is_some()
+            || matches!(
+                self.pointer.drag,
+                Drag::Splitter { .. }
+                    | Drag::LogDivider { .. }
+                    | Drag::LogBranches { .. }
+                    | Drag::DiffFiles { .. }
+                    | Drag::LogColumn { .. }
+                    | Drag::LogRefsColumn { .. }
+            )
+            || matches!(
+                self.pointer.hover,
+                Hover::Splitter
+                    | Hover::AgentPanelDivider
+                    | Hover::Log(crate::app::git::log::LogTarget::Divider)
+                    | Hover::Log(crate::app::git::log::LogTarget::BranchesEdge)
+                    | Hover::Log(crate::app::git::log::LogTarget::AuthorEdge)
+                    | Hover::Log(crate::app::git::log::LogTarget::RefsEdge)
+                    | Hover::Diff(crate::app::DiffTarget::FilesEdge | crate::app::DiffTarget::Split)
+            ) {
             CursorIcon::ColResize
         } else if matches!(
             self.pointer.hover,
@@ -315,6 +318,14 @@ impl App {
                 )
         ) || matches!(target, Target::BlameOpen(_))
             || matches!(target, Target::InlineBlame(_)) && self.command_held()
+            || matches!(
+                target,
+                Target::Agent(idx)
+                    if !matches!(
+                        self.hits.agents.get(idx).map(|(_, t)| t),
+                        Some(crate::app::agents::AgentTarget::QueryField)
+                    )
+            )
             || self.terminal.link.is_some()
             || self.pointer.link.is_some()
             || self.page_link_hovered()
@@ -331,7 +342,17 @@ impl App {
         } else if self.picture_pannable() && matches!(target, Target::Picture) {
             // 图片超出预览区域时可以按住拖动。
             CursorIcon::Grab
-        } else if in_text || in_field {
+        } else if in_text
+            || in_field
+            || matches!(
+                target,
+                Target::Agent(idx)
+                    if matches!(
+                        self.hits.agents.get(idx).map(|(_, t)| t),
+                        Some(crate::app::agents::AgentTarget::QueryField)
+                    )
+            )
+        {
             CursorIcon::Text
         } else {
             CursorIcon::Default

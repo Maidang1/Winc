@@ -670,6 +670,7 @@ impl App {
             || self.http_animating()
             || self.plugin_buttons_spinning()
             || self.plugin_settings_animating()
+            || self.agents_spinning()
             || ((self.git.branch.running.is_some()
                 || self.git.branch.finished.is_some()
                 || self.commit_refreshing()

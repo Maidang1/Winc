@@ -289,3 +289,133 @@ fn agents_empty_states_render_light_and_dark() {
         let _ = std::fs::remove_dir_all(&root_dir);
     }
 }
+
+fn attach_agent_tab(app: &mut App, address: &str, tab_id: u16) -> winc_editor::DocumentId {
+    let idx = app.editor.new_terminal(address);
+    let doc_id = app.editor.documents[idx].id;
+    let mut tab = crate::app::terminal::TermTab::new(
+        tab_id,
+        winc_pty::protocol::Size {
+            cols: 80,
+            rows: 24,
+            width: 0,
+            height: 0,
+        },
+    );
+    tab.agent = Some(address.into());
+    let mut group = crate::app::terminal::groups::TermGroup::empty(1.0);
+    group.editor = Some(doc_id);
+    group.shown = true;
+    app.terminal.groups.push(group);
+    app.terminal.groups.last_mut().unwrap().tabs.push(tab);
+    doc_id
+}
+
+fn setup_active_dispatch_app() -> App {
+    let mut app = blank_app(true);
+    enable_agents(&mut app);
+    app.layout.editor = Rect::new(260.0, 40.0, 960.0, 740.0);
+
+    let doc_id = attach_agent_tab(&mut app, "t66", 1);
+    app.terminal.group_at = 0;
+    app.terminal.tabs = std::mem::take(&mut app.terminal.groups[0].tabs);
+    let idx = app.editor.index_of(doc_id).unwrap();
+    app.activate_tab(idx);
+
+    let terms = vec![
+        mk_term("t66", None, "/repo", "working", 100, true),
+        mk_term("t67", Some("t66"), "/repo", "done", 200, true),
+    ];
+    app.agents_hub().borrow_mut().replace_for_test(terms, 1);
+    app.agents_hub()
+        .borrow_mut()
+        .set_state_for_test(ConnectionState::Ready);
+    app
+}
+
+fn hit_center(app: &App, pred: impl Fn(&AgentTarget) -> bool) -> (f32, f32) {
+    let (rect, _) = app
+        .hits
+        .agents
+        .iter()
+        .find(|(_, t)| pred(t))
+        .expect("expected agent hit rect");
+    (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+}
+
+#[test]
+fn dispatch_tree_panel_hit_testing_scroll_and_hop_click() {
+    use winit::event::MouseButton;
+
+    // 场景一：目标 agent 尚未打开标签，点击派发树节点应关闭旧标签并排队 attach 新目标。
+    let mut app = setup_active_dispatch_app();
+    paint(&mut app);
+
+    let area = app.editor_terminal_area();
+    let (tx, ty) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+    assert!(app.terminal_contains(tx, ty));
+    assert_eq!(app.target_at(tx, ty), crate::app::input::mouse::Target::Terminal);
+
+    let (hx, hy) = hit_center(&app, |t| matches!(t, AgentTarget::HopNode(a) if a == "t67"));
+    assert!(
+        !app.terminal_contains(hx, hy),
+        "dispatch tree node must not be swallowed by terminal_contains"
+    );
+    let hop_target = app.target_at(hx, hy);
+    match hop_target {
+        crate::app::input::mouse::Target::Agent(idx) => {
+            assert_eq!(
+                app.hits.agents[idx].1,
+                AgentTarget::HopNode("t67".into())
+            );
+        }
+        other => panic!("expected Target::Agent(HopNode(t67)), got {other:?}"),
+    }
+    assert_eq!(
+        app.scroll_target_at(hx, hy),
+        crate::app::scroll::ScrollTarget::AgentsTreePanel
+    );
+
+    let (cx, cy) = hit_center(&app, |t| matches!(t, AgentTarget::PanelClose));
+    assert!(!app.terminal_contains(cx, cy));
+    match app.target_at(cx, cy) {
+        crate::app::input::mouse::Target::Agent(idx) => {
+            assert_eq!(app.hits.agents[idx].1, AgentTarget::PanelClose);
+        }
+        other => panic!("expected Target::Agent(PanelClose), got {other:?}"),
+    }
+
+    let (dx, dy) = hit_center(&app, |t| matches!(t, AgentTarget::PanelDivider));
+    assert!(!app.terminal_contains(dx, dy));
+    assert_eq!(
+        app.target_at(dx, dy),
+        crate::app::input::mouse::Target::AgentPanelDivider
+    );
+
+    // 模拟真实鼠标移动、按下、松开点击 t67。
+    app.on_mouse_move(hx, hy);
+    app.on_mouse_down(MouseButton::Left);
+    app.on_mouse_up(MouseButton::Left);
+    assert!(
+        app.terminal
+            .want_attach
+            .iter()
+            .any(|a| a.as_deref() == Some("t67")),
+        "clicking HopNode(t67) must queue hc attach for t67"
+    );
+    assert!(
+        app.find_agent_document("t66").is_none(),
+        "hop_agent should close the previous t66 tab"
+    );
+
+    // 场景二：目标 agent 已有打开的标签，点击派发树节点应直接切到该标签。
+    let mut app = setup_active_dispatch_app();
+    attach_agent_tab(&mut app, "t67", 2);
+    paint(&mut app);
+
+    let (hx, hy) = hit_center(&app, |t| matches!(t, AgentTarget::HopNode(a) if a == "t67"));
+    app.on_mouse_move(hx, hy);
+    app.on_mouse_down(MouseButton::Left);
+    app.on_mouse_up(MouseButton::Left);
+    assert_eq!(app.active_agent_address().as_deref(), Some("t67"));
+}

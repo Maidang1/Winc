@@ -253,11 +253,12 @@ pub(crate) fn draw_tree_icon(
     frame.stroke(&strokes, sw, color, clip);
 }
 
-/// 绘制与设计稿 `mark(s)` 一致的状态图标（圆弧 / 琥珀感叹号 / 对勾 / 叉号 / 空心圈 / 横杠）。
+/// 绘制与设计稿 `mark(s)` 一致的状态图标（旋转圆弧 / 琥珀感叹号 / 对勾 / 叉号 / 空心圈 / 横杠）。
 pub(crate) fn draw_status_mark(
     frame: &mut Frame<'_>,
     state: State,
     center: (f32, f32),
+    turn: f32,
     colors: AgentColors,
     clip: Rect,
 ) {
@@ -265,14 +266,7 @@ pub(crate) fn draw_status_mark(
     let color = colors.state_color(state);
     match state {
         State::Working => {
-            let arc = [cpui_render::Stroke::Arc(
-                cx,
-                cy,
-                4.8,
-                -std::f32::consts::FRAC_PI_2,
-                std::f32::consts::PI,
-            )];
-            frame.stroke(&arc, 1.6, color, clip);
+            crate::icons::spinner(frame, (cx, cy), 4.8, turn, color, clip);
         }
         State::Blocked(_) => {
             let dot = Rect::new(cx - 6.0, cy - 6.0, 12.0, 12.0);
