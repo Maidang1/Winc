@@ -153,6 +153,8 @@ pub(crate) fn draw_node_card(
         let status_label = format!("{word}{elapsed_text}");
         let status_color = if state.needs_attention() {
             colors.state_color(state)
+        } else if matches!(state, State::Working | State::Done) {
+            colors.muted
         } else {
             colors.soft
         };
@@ -161,7 +163,12 @@ pub(crate) fn draw_node_card(
         let mark_cx = status_x - 9.0;
         let mark_cy = row1_y + app.fonts.ui * 0.50;
         if mark_cx > text_x + 12.0 {
-            draw_status_mark(frame, state, (mark_cx, mark_cy), colors, clip);
+            let spin_turn = if cfg!(test) || !app.animations_on() {
+                0.0
+            } else {
+                crate::icons::spin_turn()
+            };
+            draw_status_mark(frame, state, (mark_cx, mark_cy), spin_turn, colors, clip);
         }
         frame.text(
             small_font,

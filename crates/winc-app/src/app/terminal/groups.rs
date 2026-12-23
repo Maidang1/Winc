@@ -499,6 +499,7 @@ impl App {
                 return Some(at);
             }
         }
+        let focused_doc = self.editor.active().map(|doc| doc.id);
         self.terminal
             .groups
             .iter()
@@ -506,7 +507,14 @@ impl App {
             .find_map(|(at, group)| {
                 let document = group.editor.filter(|_| group.shown)?;
                 self.editor_terminal_pane(document)
-                    .filter(|pane| pane.editor.contains(x, y))
+                    .filter(|pane| {
+                        let area = if focused_doc == Some(document) {
+                            self.editor_terminal_area()
+                        } else {
+                            pane.editor
+                        };
+                        area.contains(x, y)
+                    })
                     .map(|_| at)
             })
     }

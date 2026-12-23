@@ -693,6 +693,7 @@ impl App {
             || (self.disk.loads.bar).is_some_and(|b| b.clock.is_some())
             || self.http_finishing()
             || self.plugin_settings_animating()
+            || self.agents_spinning()
             || (self.git.branch.finished.is_some() && self.commit_shown())
     }
 }

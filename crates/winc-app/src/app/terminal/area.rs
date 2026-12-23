@@ -405,6 +405,7 @@ impl App {
             shown: true,
             ..TermGroup::empty(1.0)
         });
+        self.sync_terminal_editor_titles();
         self.place_terminal_editor_document(document, drop);
         self.tidy_terminal_groups();
         self.activate_editor_terminal();

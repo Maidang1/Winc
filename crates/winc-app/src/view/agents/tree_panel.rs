@@ -116,8 +116,9 @@ pub(in crate::view) fn draw_dispatch_panel(
             scale,
         };
         draw_node_card(app, frame, colors, rect, node, term, now, style, None, chrome.body);
-        if rect.intersect(chrome.body).w > 0.0 && rect.intersect(chrome.body).h > 0.0 {
-            app.hits.agents.push((rect, target));
+        let visible = rect.intersect(chrome.body);
+        if visible.w > 0.0 && visible.h > 0.0 {
+            app.hits.agents.push((visible, target));
         }
     }
 
