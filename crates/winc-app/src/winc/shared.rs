@@ -201,7 +201,7 @@ type PluginFsOp = (
 );
 
 #[derive(Default)]
-struct PendingPluginFs(RefCell<Vec<PluginFsOp>>);
+pub(super) struct PendingPluginFs(pub(super) RefCell<Vec<PluginFsOp>>);
 
 impl std::fmt::Debug for PendingPluginFs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

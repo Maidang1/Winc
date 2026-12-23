@@ -502,6 +502,11 @@ impl Action {
             GoToSource => "zhuandaoyuandaima zdydm",
             ToggleReadOnly => "qiehuanzhidu qhzd",
             ToggleReadOnlyAll => "qiehuanquanbuzhidu qhqbzd",
+            ShowAgents => "xianshiagentkanban xsagentkb kanban kb",
+            ShowAllWorkspaces => "xianshisuoyougongzuoqu xssygzq",
+            NextWaitingAgent => "tiaodaoxiayigedengnichulideagent tdxygdncldeagent",
+            NewAgent => "qidongagent qdagent",
+            ToggleDispatchTree => "qiehuanpaifashumianban qhpfsmb paifashu pfs",
         }
     }
 }
