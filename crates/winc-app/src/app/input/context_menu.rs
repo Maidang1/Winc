@@ -149,6 +149,26 @@ pub enum MenuCommand {
     AgentLaunch(usize),
     /// 从左侧工作区栏移除工作区。
     AgentRemoveWorkspace,
+    /// 在 HC 远端机器上新建持久终端。
+    HcMachineNewTerminal,
+    /// 在 HC 远端机器上启动 `claude`。
+    HcMachineLaunchClaude,
+    /// 在 HC 远端机器上启动 `codex`。
+    HcMachineLaunchCodex,
+    /// 在 HC 远端机器上运行自定义命令/目录。
+    HcMachineRunCustom,
+    /// 打开该 HC 远端机器的终端列表面板。
+    HcMachineOpenPicker,
+    /// 立即重连 HC 远端机器。
+    HcMachineConnect,
+    /// 在终端中交互登录 HC 远端机器。
+    HcMachineLogin,
+    /// 在终端中更新远端 `hc`。
+    HcMachineUpdate,
+    /// 重命名 HC 远端机器。
+    HcMachineRename,
+    /// 移除 HC 远端机器（其上终端保持运行）。
+    HcMachineRemove,
     /// 插件工具栏「更多」菜单中的按钮，参数为打开菜单时记下的按钮标识的序号。
     PluginButton(usize),
     /// 把代码片段复制到用户片段文件（`false`）或项目片段文件（`true`）以便修改。

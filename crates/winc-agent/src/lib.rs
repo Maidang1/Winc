@@ -16,7 +16,84 @@ pub use client::{
 };
 pub use protocol::{Event, HelloResult, Message, ReadOutput, RpcError, RunParams};
 pub use registry::Registry;
-pub use tree::{Counts, Forest, Node, SeenKey, SeenMap, TreeOptions};
+pub use tree::{Counts, Forest, Node, SeenKey, SeenMap, TreeOptions, machine_of};
+
+/// 远端 `hc` 机器的连接状态。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MachineState {
+    /// 正在建立连接。
+    Connecting,
+    /// 已连接，可收发事件与启动终端。
+    Connected,
+    /// 需要重新登录（口令或验证码）。
+    NeedsLogin,
+    /// 暂时不可达。
+    Unreachable,
+    /// 未知或未来新增的状态。
+    Unknown(String),
+}
+
+impl MachineState {
+    /// 从协议字符串解析远端机器状态。
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "connecting" => Self::Connecting,
+            "connected" => Self::Connected,
+            "needs_login" => Self::NeedsLogin,
+            "unreachable" => Self::Unreachable,
+            other => Self::Unknown(other.to_owned()),
+        }
+    }
+
+    /// 是否处于已连接状态。
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        matches!(self, Self::Connected)
+    }
+}
+
+/// 一台已添加到 `hc` 的远端机器记录（`machine.list` / `machine.add`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Machine {
+    /// 本机为该远端机器起的名称（即 `machine/t7` 中的 `machine`）。
+    pub name: String,
+    /// 连接目标（SSH target 或 `--via` 命令）。
+    pub target: String,
+    /// 远端主机自报的 hostname。
+    pub host: String,
+    /// 远端 core 的永久 ID。
+    pub id: String,
+    /// 当前连接状态。
+    pub state: MachineState,
+    /// 远端 `hc` 版本号。
+    pub version: String,
+    /// 是否通过 `--via` 自定义命令连接。
+    pub via: bool,
+    /// 是否为临时沙盒机器。
+    pub temporary: bool,
+    /// 远端 `hc` 会话名；`None` 表示默认会话。
+    pub session: Option<String>,
+    /// 未连接时的原因说明。
+    pub why: Option<String>,
+    /// 自何时起未连接（毫秒时间戳）。
+    pub since_ms: Option<u64>,
+}
+
+/// 添加远端机器的参数（`machine.add`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineAddParams {
+    /// SSH 目标（例如 `vps`、`user@10.0.0.7`、`user@10.0.0.7:2222`）。
+    pub target: Option<String>,
+    /// 本地别名；使用 `via` 时必填。
+    pub name: Option<String>,
+    /// 自定义传输命令（`--via`）。
+    pub via: Option<String>,
+    /// 远端 `hc` 会话名。
+    pub session: Option<String>,
+    /// 是否标记为临时机器。
+    pub temporary: bool,
+}
 
 /// 一个由 `hc` 托管的终端记录。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +129,12 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    /// 若该终端位于远端机器上（地址形如 `machine/t7`），返回机器名。
+    #[must_use]
+    pub fn machine(&self) -> Option<&str> {
+        tree::machine_of(&self.address)
+    }
+
     /// 根据存活状态和上报记录归类终端当前的 [`State`]。
     #[must_use]
     pub fn state(&self) -> State {

@@ -1091,14 +1091,16 @@ impl App {
     fn on_key_picker(&mut self, event: &KeyEvent, base: &str, cmd: bool) {
         let ctrl = cfg!(target_os = "macos") && self.pointer.modifiers.control_key();
         // 浏览远端目录时 `⇥` 进入选中的目录，输入为空时 `⌫` 回到上级。
-        if self.remote_picker_key(&event.logical_key) {
+        if self.remote_picker_key(&event.logical_key)
+            || self.hc_machines_picker_key(&event.logical_key)
+        {
             return;
         }
 
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
-                // 选择远端目录时先回到上一步（主机面板），再按一次才关闭。
-                if !self.remote_picker_back() {
+                // 选择远端目录或 HC 机器详情时先回到上一步（列表），再按一次才关闭。
+                if !self.remote_picker_back() && !self.hc_machines_picker_back() {
                     self.close_picker();
                 }
                 return;

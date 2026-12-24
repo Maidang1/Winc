@@ -250,6 +250,8 @@ pub(crate) struct TerminalPanel {
     pub want_shells: Vec<Option<String>>,
     /// `want` 里各标签要通过 `hc attach` 连接的 agent 地址，和 `want` 一一对应。
     pub want_attach: Vec<Option<String>>,
+    /// `want` 里各标签要直接运行的交互式 `hc` 命令 `(标题, 参数)`，和 `want` 一一对应。
+    pub want_hc_cmd: Vec<Option<(String, Vec<String>)>>,
     /// `want` 里各标签上次保存最近输出的文件名（恢复现场时），和 `want` 一一对应：建标签时先
     /// 写回其中的输出，沿用文件名；空的或数量不足的部分新起一个。
     want_outputs: Vec<String>,
@@ -639,6 +641,7 @@ impl App {
         t.want_names.clear();
         t.want_shells.clear();
         t.want_attach.clear();
+        t.want_hc_cmd.clear();
         t.want_outputs.clear();
         t.want_into.clear();
         t.want_editor.clear();

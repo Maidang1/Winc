@@ -61,23 +61,37 @@ pub struct Counts {
     pub done: usize,
 }
 
-/// 第一版只展示本机终端；地址含 `/` 表示其他机器上的终端。
+/// 若地址形如 `machine/t7`，返回远端机器名；本机地址返回 `None`。
 #[must_use]
-pub fn is_local(address: &str) -> bool {
-    !address.contains('/')
+pub fn machine_of(address: &str) -> Option<&str> {
+    address
+        .split_once('/')
+        .map(|(m, _)| m)
+        .filter(|m| !m.is_empty())
 }
 
-/// 判断一个终端是否应该出现在看板中。
+/// 判断地址是否属于本机终端（不含 `/`）。
+#[must_use]
+pub fn is_local(address: &str) -> bool {
+    machine_of(address).is_none()
+}
+
+/// 判断一个终端是否应该出现在看板或总览中。
+///
+/// 本机终端仅展示已上报状态、已知 agent 或存在父子关系的节点；远端机器终端只要仍在运行
+/// （含持久 SSH shell）即纳入展示，已结束的普通远端 shell 在退出后收起。
 #[must_use]
 pub fn is_candidate(term: &Terminal, all: &BTreeMap<String, Terminal>) -> bool {
-    if !is_local(&term.address) {
-        return false;
-    }
     if term.reported || describe::is_known_agent(term) || term.parent.is_some() {
         return true;
     }
-    all.values()
-        .any(|other| is_local(&other.address) && other.parent.as_deref() == Some(&term.address))
+    if !is_local(&term.address) && term.live {
+        return true;
+    }
+    let machine = machine_of(&term.address);
+    all.values().any(|other| {
+        machine_of(&other.address) == machine && other.parent.as_deref() == Some(&term.address)
+    })
 }
 
 /// 从整个注册表构建派发树森林。
@@ -345,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn filters_candidates_and_ignores_remote() {
+    fn filters_candidates_and_keeps_live_remote_terminals() {
         let mut reg = Registry::new();
         let plain_shell = term("t1", None, 1);
         let mut known_fg = term("t2", None, 2);
@@ -356,16 +370,40 @@ mod tests {
         });
         let parent_shell = term("t3", None, 3);
         let child = term("t4", Some("t3"), 4);
-        let remote = with_status(term("cage/t9", None, 5), "claude", "working", 50, 0);
+        let remote_agent = with_status(term("cage/t9", None, 5), "claude", "working", 50, 0);
+        let remote_live_shell = term("vps/t1", None, 6);
+        let remote_child = term("vps/t2", Some("vps/t1"), 7);
+        let mut remote_done_shell = term("vps/t3", None, 8);
+        remote_done_shell.live = false;
 
-        reg.replace(vec![plain_shell, known_fg, parent_shell, child, remote], 1);
+        assert_eq!(machine_of("t1"), None);
+        assert_eq!(machine_of("cage/t9"), Some("cage"));
+        assert!(is_local("t1"));
+        assert!(!is_local("cage/t9"));
+
+        reg.replace(
+            vec![
+                plain_shell,
+                known_fg,
+                parent_shell,
+                child,
+                remote_agent,
+                remote_live_shell,
+                remote_child,
+                remote_done_shell,
+            ],
+            1,
+        );
         let forest = build(&reg, &opts(&SeenMap::new(), false));
         let addrs: Vec<&str> = forest.nodes.iter().map(|n| n.address.as_str()).collect();
         assert!(!addrs.contains(&"t1"));
-        assert!(!addrs.contains(&"cage/t9"));
+        assert!(!addrs.contains(&"vps/t3"));
         assert!(addrs.contains(&"t2"));
         assert!(addrs.contains(&"t3"));
         assert!(addrs.contains(&"t4"));
+        assert!(addrs.contains(&"cage/t9"));
+        assert!(addrs.contains(&"vps/t1"));
+        assert!(addrs.contains(&"vps/t2"));
     }
 
     #[test]

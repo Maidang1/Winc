@@ -810,6 +810,9 @@ impl App {
                 self.open_agent_launch_menu(at);
             }
             ToggleDispatchTree => self.toggle_dispatch_tree(),
+            HcMachines => self.open_hc_machines_picker(),
+            HcMachineAdd => self.open_hc_machine_add_dialog(None),
+            HcMachineTerminal => self.open_hc_machine_terminal_picker(),
             SendHttpRequest => return self.send_http_request(None),
             ClearTerminal => self.clear_terminal(),
             TerminalCopy => self.terminal_copy(false),

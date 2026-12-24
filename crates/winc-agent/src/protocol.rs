@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use winc_config::Json;
 
-use crate::{Foreground, Kind, Status, Terminal};
+use crate::{Foreground, Kind, Machine, MachineAddParams, MachineState, Status, Terminal};
 
 /// 看板和终端操作所需的最小 `hc` RPC 方法集合。
 pub const REQUIRED_METHODS: &[&str] = &[
@@ -35,6 +35,12 @@ impl HelloResult {
             .iter()
             .all(|needed| self.methods.iter().any(|m| m == needed))
     }
+
+    /// 服务端是否支持远端机器列表与管理（`machine.list`）。
+    #[must_use]
+    pub fn supports_machines(&self) -> bool {
+        self.methods.iter().any(|m| m == "machine.list")
+    }
 }
 
 /// JSON-RPC 错误对象。
@@ -61,10 +67,12 @@ impl std::fmt::Display for RpcError {
 /// 启动新 agent 终端的参数（`terminal.run`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunParams {
-    /// 程序及参数。
+    /// 程序及参数；为空时使用目标机器的默认 shell。
     pub argv: Vec<String>,
-    /// 工作目录。
-    pub cwd: PathBuf,
+    /// 工作目录；`None` 时由 `hc` 默认（远端为其主目录）。
+    pub cwd: Option<PathBuf>,
+    /// 远端机器名称（`--on`）；`None` 表示在本机运行。
+    pub on: Option<String>,
     /// 初始终端尺寸 `(cols, rows)`。
     pub size: Option<(u16, u16)>,
     /// 可选名称（1–32 个小写字母、数字、`-`、`_`）。
@@ -214,9 +222,14 @@ pub fn encode_terminal_run(id: u64, params: &RunParams) -> String {
             "argv",
             Json::Array(params.argv.iter().cloned().map(Json::String).collect()),
         ),
-        ("cwd", Json::String(params.cwd.to_string_lossy().into_owned())),
         ("no_parent", Json::Bool(true)),
     ];
+    if let Some(cwd) = params.cwd.as_ref().filter(|p| !p.as_os_str().is_empty()) {
+        fields.push(("cwd", Json::String(cwd.to_string_lossy().into_owned())));
+    }
+    if let Some(on) = params.on.as_deref().filter(|s| !s.is_empty()) {
+        fields.push(("on", Json::String(on.to_owned())));
+    }
     if let Some((cols, rows)) = params.size {
         fields.push((
             "size",
@@ -230,6 +243,71 @@ pub fn encode_terminal_run(id: u64, params: &RunParams) -> String {
         fields.push(("name", Json::String(name.to_owned())));
     }
     request_line(id, "terminal.run", Json::object(fields))
+}
+
+/// 编码 `machine.list` 请求。
+#[must_use]
+pub fn encode_machine_list(id: u64) -> String {
+    request_line(
+        id,
+        "machine.list",
+        Json::object(std::iter::empty::<(&str, Json)>()),
+    )
+}
+
+/// 编码 `machine.add` 请求。
+#[must_use]
+pub fn encode_machine_add(id: u64, params: &MachineAddParams) -> String {
+    let mut fields = Vec::new();
+    if let Some(target) = params.target.as_deref().filter(|s| !s.is_empty()) {
+        fields.push(("target", Json::String(target.to_owned())));
+    }
+    if let Some(name) = params.name.as_deref().filter(|s| !s.is_empty()) {
+        fields.push(("name", Json::String(name.to_owned())));
+    }
+    if let Some(via) = params.via.as_deref().filter(|s| !s.is_empty()) {
+        fields.push(("via", Json::String(via.to_owned())));
+    }
+    if let Some(session) = params.session.as_deref().filter(|s| !s.is_empty()) {
+        fields.push(("session", Json::String(session.to_owned())));
+    }
+    if params.temporary {
+        fields.push(("temporary", Json::Bool(true)));
+    }
+    request_line(id, "machine.add", Json::object(fields))
+}
+
+/// 编码 `machine.connect` 请求。
+#[must_use]
+pub fn encode_machine_connect(id: u64, machine: &str) -> String {
+    request_line(
+        id,
+        "machine.connect",
+        Json::object([("machine", Json::String(machine.to_owned()))]),
+    )
+}
+
+/// 编码 `machine.rename` 请求。
+#[must_use]
+pub fn encode_machine_rename(id: u64, machine: &str, new_name: &str) -> String {
+    request_line(
+        id,
+        "machine.rename",
+        Json::object([
+            ("machine", Json::String(machine.to_owned())),
+            ("new_name", Json::String(new_name.to_owned())),
+        ]),
+    )
+}
+
+/// 编码 `machine.rm` 请求。
+#[must_use]
+pub fn encode_machine_rm(id: u64, machine: &str) -> String {
+    request_line(
+        id,
+        "machine.rm",
+        Json::object([("machine", Json::String(machine.to_owned()))]),
+    )
 }
 
 /// 编码 `terminal.read` 请求。
@@ -449,6 +527,73 @@ pub fn decode_read_result(value: &Json) -> Option<ReadOutput> {
     })
 }
 
+/// 解码单个远端机器记录（兼容 `MachineView` 与不含 `state` 的 `Machine`）。
+#[must_use]
+pub fn decode_machine(value: &Json) -> Option<Machine> {
+    let obj = value.as_object()?;
+    let name = obj.get("name").and_then(Json::as_str)?.to_owned();
+    let target = obj
+        .get("target")
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let host = obj
+        .get("host")
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let id = obj
+        .get("id")
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let state = obj
+        .get("state")
+        .and_then(Json::as_str)
+        .map_or(MachineState::Connected, MachineState::parse);
+    let version = obj
+        .get("version")
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let via = obj.get("via").and_then(Json::as_bool).unwrap_or(false);
+    let temporary = obj
+        .get("temporary")
+        .and_then(Json::as_bool)
+        .unwrap_or(false);
+    let session = obj
+        .get("session")
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let why = obj
+        .get("why")
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let since_ms = obj.get("since_ms").and_then(as_u64);
+    Some(Machine {
+        name,
+        target,
+        host,
+        id,
+        state,
+        version,
+        via,
+        temporary,
+        session,
+        why,
+        since_ms,
+    })
+}
+
+/// 解码 `machine.list` 的 `result`。
+#[must_use]
+pub fn decode_machine_list(value: &Json) -> Option<Vec<Machine>> {
+    let items = value.as_object()?.get("machines")?.as_array()?;
+    Some(items.iter().filter_map(decode_machine).collect())
+}
+
 fn decode_terminal_list(value: Option<&Json>) -> Vec<Terminal> {
     value
         .and_then(Json::as_array)
@@ -611,7 +756,8 @@ mod tests {
             7,
             &RunParams {
                 argv: vec!["claude".into(), "fix bug".into()],
-                cwd: PathBuf::from("/tmp/repo"),
+                cwd: Some(PathBuf::from("/tmp/repo")),
+                on: None,
                 size: Some((120, 40)),
                 name: Some("worker".into()),
             },
@@ -621,6 +767,7 @@ mod tests {
         let params = parsed.get("params").unwrap();
         assert_eq!(params.get("no_parent").and_then(Json::as_bool), Some(true));
         assert_eq!(params.get("name").and_then(Json::as_str), Some("worker"));
+        assert!(params.get("on").is_none());
         assert_eq!(
             params.get("size").and_then(|s| s.get("cols")).and_then(as_u64),
             Some(120)
@@ -629,6 +776,80 @@ mod tests {
             params.get("size").and_then(|s| s.get("rows")).and_then(as_u64),
             Some(40)
         );
+
+        let remote_run = encode_terminal_run(
+            8,
+            &RunParams {
+                argv: Vec::new(),
+                cwd: None,
+                on: Some("10.36.30.35".into()),
+                size: Some((100, 30)),
+                name: None,
+            },
+        );
+        let rparsed = Json::parse(&remote_run).unwrap();
+        let rparams = rparsed.get("params").unwrap();
+        assert_eq!(rparams.get("on").and_then(Json::as_str), Some("10.36.30.35"));
+        assert!(rparams.get("cwd").is_none());
+        assert_eq!(rparams.get("no_parent").and_then(Json::as_bool), Some(true));
+        assert_eq!(rparams.get("argv").and_then(Json::as_array).map(<[_]>::len), Some(0));
+    }
+
+    #[test]
+    fn encodes_and_decodes_machine_rpcs() {
+        let list = Json::parse(&encode_machine_list(1)).unwrap();
+        assert_eq!(list.get("method").and_then(Json::as_str), Some("machine.list"));
+
+        let add = Json::parse(&encode_machine_add(
+            2,
+            &MachineAddParams {
+                target: Some("liuwei.felix@10.36.30.35".into()),
+                name: Some("devbox".into()),
+                via: None,
+                session: Some("work".into()),
+                temporary: true,
+            },
+        ))
+        .unwrap();
+        assert_eq!(add.get("method").and_then(Json::as_str), Some("machine.add"));
+        let ap = add.get("params").unwrap();
+        assert_eq!(ap.get("target").and_then(Json::as_str), Some("liuwei.felix@10.36.30.35"));
+        assert_eq!(ap.get("name").and_then(Json::as_str), Some("devbox"));
+        assert_eq!(ap.get("session").and_then(Json::as_str), Some("work"));
+        assert_eq!(ap.get("temporary").and_then(Json::as_bool), Some(true));
+        assert!(ap.get("via").is_none());
+
+        let conn = Json::parse(&encode_machine_connect(3, "cage")).unwrap();
+        assert_eq!(conn.get("method").and_then(Json::as_str), Some("machine.connect"));
+        assert_eq!(conn.get("params").and_then(|p| p.get("machine")).and_then(Json::as_str), Some("cage"));
+
+        let ren = Json::parse(&encode_machine_rename(4, "old", "new")).unwrap();
+        assert_eq!(ren.get("method").and_then(Json::as_str), Some("machine.rename"));
+        assert_eq!(ren.get("params").and_then(|p| p.get("new_name")).and_then(Json::as_str), Some("new"));
+
+        let rm = Json::parse(&encode_machine_rm(5, "cage")).unwrap();
+        assert_eq!(rm.get("method").and_then(Json::as_str), Some("machine.rm"));
+
+        // 真实 hc 0.1.23 machine.list 响应（含 via=true 与 via=false）。
+        let sample = r#"{"machines":[{"host":"lima-claude-cage-workspace-2c85e","id":"7b5beedf2a16f0e7fb5e0251794cebb2","keeps_running_after_logout":true,"logout_linger_user":"cage","name":"cage","session":null,"state":"connected","target":"ssh -a -T -F /tmp/ssh.config lima-box","temporary":false,"version":"0.1.23","via":true},{"host":"n36-030-035","id":"17b5d914f1e5bc7ac5723c378f9820bf","keeps_running_after_logout":false,"logout_linger_user":"liuwei.felix","name":"10.36.30.35","session":null,"state":"needs_login","target":"liuwei.felix@10.36.30.35","temporary":false,"version":"0.1.23","via":false,"why":"password required","since_ms":12345}]}"#;
+        let machines = decode_machine_list(&Json::parse(sample).unwrap()).unwrap();
+        assert_eq!(machines.len(), 2);
+        assert_eq!(machines[0].name, "cage");
+        assert!(machines[0].via);
+        assert_eq!(machines[0].state, MachineState::Connected);
+        assert_eq!(machines[1].name, "10.36.30.35");
+        assert!(!machines[1].via);
+        assert_eq!(machines[1].state, MachineState::NeedsLogin);
+        assert_eq!(machines[1].why.as_deref(), Some("password required"));
+        assert_eq!(machines[1].since_ms, Some(12345));
+
+        // machine.add / machine.rename 返回不含 state 时默认 Connected。
+        let added = decode_machine(
+            &Json::parse(r#"{"name":"vps","target":"can@vps","id":"abc","host":"vps-host","version":"0.1.23"}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(added.state, MachineState::Connected);
+        assert_eq!(added.host, "vps-host");
     }
 
     #[test]

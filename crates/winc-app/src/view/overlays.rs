@@ -171,6 +171,8 @@ fn draw_picker_card(app: &mut App, frame: &mut Frame<'_>) {
         } else if app_mut.overlays.picker.remote().is_some() {
             // 目录阶段在右端显示正在浏览的主机。
             app_mut.remote_picker_host().unwrap_or_default().to_owned()
+        } else if app_mut.overlays.picker.hc_machines().is_some() {
+            app_mut.hc_machines_picker_hint()
         } else if app_mut.overlays.picker.vim_list().is_some()
             || app_mut.overlays.picker.tab_windows.is_some()
         {
@@ -258,6 +260,15 @@ fn draw_picker_card(app: &mut App, frame: &mut Frame<'_>) {
         } else {
             t!("workspace-picker-remote-hosts-placeholder")
         }
+    } else if let Some(list) = app.overlays.picker.hc_machines() {
+        match list.stage {
+            crate::app::agents::machines::HcMachineStage::Machines => {
+                t!("agents-hc-picker-placeholder")
+            }
+            crate::app::agents::machines::HcMachineStage::Machine(_) => {
+                t!("agents-hc-machine-placeholder")
+            }
+        }
     } else if let Some(list) = app.overlays.picker.vim_list() {
         match list.kind {
             winc_vim::Listing::Registers => t!("workspace-picker-vim-registers"),
@@ -298,6 +309,10 @@ fn draw_picker_card(app: &mut App, frame: &mut Frame<'_>) {
     }
     if app.overlays.picker.remote().is_some() {
         app.hits.picker_parts = draw_remote_rows(app, frame, &parts);
+        return;
+    }
+    if app.overlays.picker.hc_machines().is_some() {
+        draw_hc_machine_rows(app, frame, &parts);
         return;
     }
     if app.overlays.picker.vim_list().is_some() || app.overlays.picker.tab_windows.is_some() {
@@ -597,6 +612,87 @@ fn draw_name_rows(app: &App, frame: &mut Frame<'_>, parts: &PickerParts) {
         if room > 20.0 && !detail.is_empty() {
             let text = ellipsize(frame, detail, app.fonts.ui_small, room);
             ui_text_small(frame, app, x + 12.0, row, &text, p.text_dim, clip);
+        }
+    }
+}
+
+/// 绘制 HC 远端机器与终端列表。
+fn draw_hc_machine_rows(app: &App, frame: &mut Frame<'_>, parts: &PickerParts) {
+    use crate::app::agents::machines::{HcMachineRowKind, HcMachineTone};
+
+    let p = &*app.palette;
+    let list = parts.list;
+    let Some(shown) = app.overlays.picker.hc_machines() else {
+        return;
+    };
+    let hits = &app.overlays.picker.hits;
+    if hits.is_empty() {
+        let row = Rect::new(list.x, list.y, list.w, list.h.min(PICKER_ROW));
+        ui_text(
+            frame,
+            app,
+            list.x + PICKER_TEXT_X,
+            row,
+            t!("agents-hc-picker-empty"),
+            p.text_dim,
+            list,
+        );
+        return;
+    }
+    let scroll = drawn_scroll(app.overlays.picker.scroll);
+    let tone_color = |tone: HcMachineTone| match tone {
+        HcMachineTone::Ok => p.git_added,
+        HcMachineTone::Accent => p.accent,
+        HcMachineTone::Warn => p.warning,
+        HcMachineTone::Err => p.error,
+        HcMachineTone::Muted => p.text_dim,
+    };
+    for i in parts.visible(scroll, hits.len()) {
+        let Some(item) = shown.rows.get(hits[i]) else {
+            continue;
+        };
+        let row = parts.row(i, scroll);
+        let clip = row.intersect(list);
+        draw_pick_row(app, frame, row, i, clip);
+        let icon_center = (row.x + PICKER_ICON_X + icons::FILE_WIDTH / 2.0, row.y + row.h / 2.0);
+        match (&item.kind, &item.status) {
+            (HcMachineRowKind::Machine(_), Some((_, tone))) => {
+                frame.rect_clipped(
+                    Rect::new(icon_center.0 - 3.5, icon_center.1 - 3.5, 7.0, 7.0),
+                    3.5,
+                    tone_color(*tone),
+                    clip,
+                );
+            }
+            (HcMachineRowKind::AddMachine(_), _) => {
+                icons::plus(frame, icon_center, 10.0, p.text_muted, clip);
+            }
+            (HcMachineRowKind::RefreshMachines, _) => {
+                icons::refresh(frame, icon_center, p.text_muted, clip);
+            }
+            (HcMachineRowKind::Terminal(_), _)
+            | (HcMachineRowKind::NewShell(_), _)
+            | (HcMachineRowKind::RunCustom(_), _) => {
+                icons::terminal(frame, icon_center, p.text_muted, clip);
+            }
+            _ => {
+                crate::view::agents::draw_server_icon(frame, icon_center, 13.0, p.text_dim, clip);
+            }
+        }
+        let mut right_edge = row.right() - 14.0;
+        if let Some((status_text, tone)) = &item.status {
+            let sw = frame.measure(Font::ui(app.fonts.ui_small), status_text);
+            let sx = (right_edge - sw).max(row.x + PICKER_TEXT_X + 60.0);
+            ui_text_small(frame, app, sx, row, status_text, tone_color(*tone), clip);
+            right_edge = sx - 12.0;
+        }
+        let label_room = (right_edge - (row.x + PICKER_TEXT_X)).max(0.0);
+        let label = ellipsize(frame, &item.label, app.fonts.ui, label_room);
+        let x = ui_text(frame, app, row.x + PICKER_TEXT_X, row, &label, p.text, clip);
+        let detail_room = (right_edge - x - 12.0).max(0.0);
+        if detail_room > 24.0 && !item.detail.is_empty() {
+            let detail = ellipsize(frame, &item.detail, app.fonts.ui_small, detail_room);
+            ui_text_small(frame, app, x + 12.0, row, &detail, p.text_dim, clip);
         }
     }
 }

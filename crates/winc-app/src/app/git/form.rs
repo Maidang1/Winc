@@ -61,6 +61,12 @@ pub(crate) enum FormKind {
     Rebase(Box<RebaseForm>),
     /// 连接远端主机：主机、端口，见 [`crate::app::remote`]。
     Connect,
+    /// 添加 `hc` 远端主机（HC SSH）。
+    HcMachineAdd,
+    /// 重命名 `hc` 远端主机。
+    HcMachineRename(String),
+    /// 在指定 `hc` 远端主机上运行命令或打开持久 shell。
+    HcMachineRun(String),
     /// 把这台远端主机上的端口转发到本机：远端的端口、本机的端口。
     ForwardPort(winc_backend::Target),
     /// 推送或拉取：远程、分支、会送出或带来的提交；推送可一并推送标签，拉取可选变基。
@@ -160,6 +166,9 @@ impl FormKind {
             FormKind::Remote { editing } => Some(QuestionView::remote(editing.as_deref())),
             FormKind::Tag { at } => Some(QuestionView::new_tag(at)),
             FormKind::Connect => Some(QuestionView::connect()),
+            FormKind::HcMachineAdd => Some(QuestionView::hc_machine_add()),
+            FormKind::HcMachineRename(name) => Some(QuestionView::hc_machine_rename(name)),
+            FormKind::HcMachineRun(machine) => Some(QuestionView::hc_machine_run(machine)),
             FormKind::ForwardPort(target) => {
                 Some(QuestionView::forward_port(&target.display_name()))
             }
@@ -631,6 +640,15 @@ impl App {
             }
             FormKind::Tag { .. } => self.tag_plan(dialog.name.text()),
             FormKind::Connect => self.connect_plan(dialog),
+            FormKind::HcMachineAdd => self.hc_machine_add_plan(
+                dialog.name.text(),
+                dialog.second.text(),
+                dialog.third.text(),
+            ),
+            FormKind::HcMachineRename(current) => {
+                self.hc_machine_rename_plan(current, dialog.name.text())
+            }
+            FormKind::HcMachineRun(_) => self.hc_machine_run_plan(),
             FormKind::ForwardPort(_) => self.forward_port_plan(dialog),
             FormKind::Transfer(form) => self.transfer_plan(dialog, form),
             FormKind::GoToRevision | FormKind::CompareRevision { .. } => {
@@ -915,6 +933,20 @@ impl App {
             self.submit_connect();
             return;
         }
+        if matches!(dialog.kind, FormKind::HcMachineAdd) {
+            self.submit_hc_machine_add();
+            return;
+        }
+        if let FormKind::HcMachineRename(current) = &dialog.kind {
+            let current = current.clone();
+            self.submit_hc_machine_rename(current);
+            return;
+        }
+        if let FormKind::HcMachineRun(machine) = &dialog.kind {
+            let machine = machine.clone();
+            self.submit_hc_machine_run(machine);
+            return;
+        }
         if matches!(dialog.kind, FormKind::PluginGit(_)) {
             self.submit_plugin_git();
             return;
@@ -975,6 +1007,9 @@ impl App {
             }
             FormKind::Question(..)
             | FormKind::Connect
+            | FormKind::HcMachineAdd
+            | FormKind::HcMachineRename(_)
+            | FormKind::HcMachineRun(_)
             | FormKind::PluginGit(_)
             | FormKind::NewPlugin { .. }
             | FormKind::ForwardPort(_)

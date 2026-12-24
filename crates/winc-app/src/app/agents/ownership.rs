@@ -98,6 +98,9 @@ pub(crate) fn resolve_owner_canon(
     common_dirs: &HashMap<PathBuf, Option<PathBuf>>,
     sticky: &mut HashMap<(String, u64), PathBuf>,
 ) -> Option<PathBuf> {
+    if winc_agent::machine_of(root_addr).is_some() {
+        return None;
+    }
     let key = (root_addr.to_owned(), created_ms);
 
     if let Some(prev) = sticky.get(&key) {
@@ -195,5 +198,24 @@ mod tests {
             resolve_owner("t2", 2, Path::new("/wt/feature"), &workspaces, &common_dirs, &mut sticky2),
             Some(ws_inner)
         );
+    }
+
+    #[test]
+    fn remote_terminal_never_matches_local_workspace() {
+        let workspaces = vec![PathBuf::from("/repos/app")];
+        let common_dirs = HashMap::new();
+        let mut sticky = HashMap::new();
+        assert_eq!(
+            resolve_owner(
+                "cage/t9",
+                1,
+                Path::new("/repos/app"),
+                &workspaces,
+                &common_dirs,
+                &mut sticky
+            ),
+            None
+        );
+        assert!(sticky.is_empty());
     }
 }

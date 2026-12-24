@@ -547,6 +547,12 @@ pub enum Action {
     NewAgent,
     /// 切换 agent 终端右侧的派发树面板。
     ToggleDispatchTree,
+    /// 管理 `hc` 远端机器（HC SSH）。
+    HcMachines,
+    /// 添加 `hc` 远端机器（HC SSH）。
+    HcMachineAdd,
+    /// 在 `hc` 远端机器上新建持久终端。
+    HcMachineTerminal,
     /// 发送 `.http` 文件中光标所在的请求（见 `App::send_http_request`）。
     SendHttpRequest,
     ClearTerminal,

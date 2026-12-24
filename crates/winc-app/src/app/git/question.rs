@@ -211,6 +211,75 @@ impl QuestionView {
         }
     }
 
+    /// 返回「添加 HC 远端主机」对话框内容：目标、名称、`--via` 命令，以及交互终端选项。
+    pub(crate) fn hc_machine_add() -> QuestionView {
+        let input = |label, placeholder| QuestionInput { label, placeholder };
+        QuestionView {
+            title: t!("agents-hc-add-title").to_owned(),
+            message: None,
+            message_lines: 0,
+            values: Vec::new(),
+            inputs: vec![
+                input(
+                    t!("agents-hc-add-target-label"),
+                    t!("agents-hc-add-target-placeholder"),
+                ),
+                input(
+                    t!("agents-hc-add-name-label"),
+                    t!("agents-hc-add-name-placeholder"),
+                ),
+                input(
+                    t!("agents-hc-add-via-label"),
+                    t!("agents-hc-add-via-placeholder"),
+                ),
+            ],
+            confirm: t!("agents-hc-add-button"),
+            remember: t!("agents-hc-add-interactive"),
+        }
+    }
+
+    /// 返回「重命名 HC 远端主机」对话框内容。
+    pub(crate) fn hc_machine_rename(current: &str) -> QuestionView {
+        QuestionView {
+            title: t!("agents-hc-rename-title").to_owned(),
+            message: None,
+            message_lines: 0,
+            values: vec![QuestionValue {
+                label: t!("agents-hc-rename-current"),
+                text: current.to_owned(),
+                mono: false,
+            }],
+            inputs: vec![QuestionInput {
+                label: t!("agents-hc-rename-new"),
+                placeholder: "",
+            }],
+            confirm: t!("agents-hc-rename-button"),
+            remember: "",
+        }
+    }
+
+    /// 返回「在 HC 远端主机运行」对话框内容：命令（可留空）与远端目录（可留空）。
+    pub(crate) fn hc_machine_run(machine: &str) -> QuestionView {
+        QuestionView {
+            title: t!("agents-hc-run-title", machine = machine),
+            message: None,
+            message_lines: 0,
+            values: Vec::new(),
+            inputs: vec![
+                QuestionInput {
+                    label: t!("agents-hc-run-cmd"),
+                    placeholder: t!("agents-hc-run-cmd-placeholder"),
+                },
+                QuestionInput {
+                    label: t!("agents-hc-run-cwd"),
+                    placeholder: t!("agents-hc-run-cwd-placeholder"),
+                },
+            ],
+            confirm: t!("agents-hc-run-button"),
+            remember: "",
+        }
+    }
+
     /// 返回 `prompt` 对应的对话框内容；`origin` 是提出请求的远端主机，排在只读信息的第一行。
     ///
     /// 远端主机上的命令提出的请求，答复会发到那台主机；提示的文字也由它给出，可以写成任何
@@ -456,9 +525,14 @@ impl App {
 
     /// 当前的询问对话框是否提供「记住密码」。
     pub(in crate::app) fn question_remembers(&self) -> bool {
-        let asking = (self.overlays.form_dialog.as_ref())
-            .is_some_and(|dialog| matches!(dialog.kind, FormKind::Question(..)));
-        asking && self.git.branch.remember.is_some()
+        if let Some(dialog) = self.overlays.form_dialog.as_ref() {
+            if matches!(dialog.kind, FormKind::HcMachineAdd) {
+                return true;
+            }
+            let asking = matches!(dialog.kind, FormKind::Question(..));
+            return asking && self.git.branch.remember.is_some();
+        }
+        false
     }
 
     /// 提交询问对话框。

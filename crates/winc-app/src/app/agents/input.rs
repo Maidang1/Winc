@@ -140,6 +140,21 @@ impl App {
             AgentTarget::OpenAgent { root, address } => {
                 self.open_or_switch_agent(root, &address);
             }
+            AgentTarget::HcMachines => {
+                self.open_hc_machines_picker();
+            }
+            AgentTarget::HcMachineAdd => {
+                self.open_hc_machine_add_dialog(None);
+            }
+            AgentTarget::Machine(name) => {
+                self.open_hc_machine_detail_picker(name);
+            }
+            AgentTarget::MachineNewTerminal(name) => {
+                self.launch_on_hc_machine(&name, "", None);
+            }
+            AgentTarget::MachineLogin(name) => {
+                self.login_hc_machine(&name);
+            }
         }
     }
 
@@ -344,6 +359,11 @@ impl App {
                 AgentTarget::Workspace(root) if rect.intersect(rail).contains(x, y) => {
                     Some(MenuTarget::AgentWorkspace(root.clone()))
                 }
+                AgentTarget::Machine(name)
+                    if overview || rect.intersect(rail).contains(x, y) =>
+                {
+                    Some(MenuTarget::AgentMachine(name.clone()))
+                }
                 _ => None,
             }
         })
@@ -361,9 +381,10 @@ impl App {
             .registry()
             .get(addr)
             .is_some_and(|t| t.live);
+        let local = winc_agent::tree::is_local(addr);
         vec![
             MenuEntry::Item(MenuCommand::AgentOpen, true),
-            MenuEntry::Item(MenuCommand::AgentChanges, true),
+            MenuEntry::Item(MenuCommand::AgentChanges, local),
             MenuEntry::Item(MenuCommand::AgentCopyAddress, true),
             MenuEntry::Separator,
             MenuEntry::Item(MenuCommand::AgentInterrupt, live),

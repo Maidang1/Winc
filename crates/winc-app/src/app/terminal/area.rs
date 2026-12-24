@@ -336,6 +336,8 @@ impl App {
         t.want_shells.push(shell);
         t.want_attach.resize(t.want.len(), None);
         t.want_attach.push(None);
+        t.want_hc_cmd.resize(t.want.len(), None);
+        t.want_hc_cmd.push(None);
         t.want_into.resize(t.want.len(), None);
         t.want_into.push(None);
         t.want_editor.resize(t.want.len(), None);
@@ -364,6 +366,46 @@ impl App {
         t.want_shells.push(None);
         t.want_attach.resize(t.want.len(), None);
         t.want_attach.push(Some(address));
+        t.want_hc_cmd.resize(t.want.len(), None);
+        t.want_hc_cmd.push(None);
+        t.want_into.resize(t.want.len(), None);
+        t.want_into.push(None);
+        t.want_editor.resize(t.want.len(), None);
+        t.want_editor.push(Some((drop, size)));
+        t.want_groups.resize(t.want.len(), t.group_at);
+        t.want_groups.push(group);
+        t.want.push(Vec::new());
+        t.want_active = None;
+        self.start_terminal();
+        self.relayout();
+        self.request_redraw();
+    }
+
+    /// 在当前编辑器窗格打开执行交互式 `hc` 命令（如 `machine add --install` / `login` / `update`）的终端标签。
+    pub(in crate::app) fn new_editor_hc_command_terminal(
+        &mut self,
+        title: String,
+        args: Vec<String>,
+    ) {
+        if !self.terminal_enabled() {
+            return;
+        }
+        if self.terminal.crashed {
+            self.restart_terminal_tab();
+        }
+        let drop = TabDrop::Into {
+            pane: self.editor.panes.focused,
+            at: None,
+        };
+        let group = self.ensure_terminal_panel_group();
+        let size = self.editor_terminal_size();
+        let t = &mut self.terminal;
+        t.want_shells.resize(t.want.len(), None);
+        t.want_shells.push(None);
+        t.want_attach.resize(t.want.len(), None);
+        t.want_attach.push(None);
+        t.want_hc_cmd.resize(t.want.len(), None);
+        t.want_hc_cmd.push(Some((title, args)));
         t.want_into.resize(t.want.len(), None);
         t.want_into.push(None);
         t.want_editor.resize(t.want.len(), None);

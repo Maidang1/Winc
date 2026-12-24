@@ -22,7 +22,10 @@ pub(in crate::view) fn draw_board(app: &mut App, frame: &mut Frame<'_>) {
         let hub = app.agents_hub();
         let hub = hub.borrow();
         let reg = hub.registry();
-        let counts = winc_agent::tree::counts(reg, |_| true);
+        let has_local_root = app.editor.root().is_some();
+        let counts = winc_agent::tree::counts(reg, |t| {
+            !has_local_root || winc_agent::tree::is_local(&t.address)
+        });
         (hub.state().clone(), counts)
     };
     let forest = app.agents_board_forest();

@@ -737,6 +737,7 @@ impl App {
             UserEvent::Agents => self.poll_agents(),
             UserEvent::AgentCommandsProbed(items) => self.agent_commands_probed(items),
             UserEvent::AgentKillConfirmed(ok) => self.kill_agent_confirmed(ok),
+            UserEvent::HcMachineRemoveConfirmed(ok) => self.remove_hc_machine_confirmed(ok),
             UserEvent::LspTask(task) => self.lsp_task(*task),
             UserEvent::LspInstallChecked(result) => self.lsp_installed(&result),
             UserEvent::ConfigChecked(id, checked) => self.config_checked(id, checked, false),

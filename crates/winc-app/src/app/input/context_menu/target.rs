@@ -35,6 +35,8 @@ pub enum MenuTarget {
     AgentLaunch,
     /// 左侧工作区栏上的一个工作区图标。
     AgentWorkspace(PathBuf),
+    /// 左侧工作区栏或总览上的一个 HC 远端机器。
+    AgentMachine(String),
     /// 底部面板「搜索」结果列表中的一行。
     SearchDock(usize),
     /// 文件树下方大纲的标题行。

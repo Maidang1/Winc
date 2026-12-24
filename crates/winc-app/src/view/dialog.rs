@@ -161,6 +161,9 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>, layout: &DialogLayout) {
         | FormKind::Remote { .. }
         | FormKind::Tag { .. }
         | FormKind::Connect
+        | FormKind::HcMachineAdd
+        | FormKind::HcMachineRename(_)
+        | FormKind::HcMachineRun(_)
         | FormKind::ForwardPort(_)
         | FormKind::GoToRevision
         | FormKind::CompareRevision { .. }

@@ -604,6 +604,7 @@ impl App {
             PickerMode::Python(_) => return self.python_picker_refresh(),
             PickerMode::Notices => return self.notice_history_refresh(),
             PickerMode::Remote(_) => return self.remote_picker_refresh(),
+            PickerMode::HcMachines(_) => return self.hc_machines_picker_refresh(),
             PickerMode::Vim(_) => return self.vim_list_refresh(),
             PickerMode::Plugin(_) => return self.code_pick_refresh(),
             PickerMode::Text if self.picker_lists_workspace_symbols() => {
@@ -926,6 +927,7 @@ impl App {
             PickerMode::Python(_) => return self.python_picker_accept(),
             PickerMode::Notices => return self.notice_history_accept(),
             PickerMode::Remote(_) => return self.remote_picker_accept(),
+            PickerMode::HcMachines(_) => return self.hc_machines_picker_accept(),
             PickerMode::Vim(_) => return self.vim_list_accept(),
             PickerMode::Plugin(_) => return self.code_pick_accept(),
             PickerMode::Text if self.picker_lists_commands() => return self.palette_accept(),
@@ -1084,6 +1086,8 @@ pub(in crate::app) enum PickerMode {
     Notices,
     /// 远端主机和目录。
     Remote(crate::app::remote::picker::RemoteList),
+    /// HC 远端机器与终端。
+    HcMachines(crate::app::agents::machines::HcMachineList),
     /// Vim 列表。
     Vim(crate::app::vim::VimList),
     /// 插件选项。
@@ -1153,6 +1157,24 @@ impl Picker {
     /// 是否列出 WSL 发行版。
     pub(crate) fn wsl_distros(&self) -> bool {
         matches!(self.mode, PickerMode::WslDistros)
+    }
+    /// 当前列出的 HC 远端机器列表。
+    pub(crate) fn hc_machines(&self) -> Option<&crate::app::agents::machines::HcMachineList> {
+        if let PickerMode::HcMachines(value) = &self.mode {
+            Some(value)
+        } else {
+            None
+        }
+    }
+    /// 可修改的 HC 远端机器列表。
+    pub(in crate::app) fn hc_machines_mut(
+        &mut self,
+    ) -> Option<&mut crate::app::agents::machines::HcMachineList> {
+        if let PickerMode::HcMachines(value) = &mut self.mode {
+            Some(value)
+        } else {
+            None
+        }
     }
     /// 是否列出代码片段。
     pub(crate) fn snippets(&self) -> bool {
