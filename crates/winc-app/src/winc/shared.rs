@@ -46,6 +46,13 @@ pub enum Request {
         /// 目标工作区根目录。
         root: PathBuf,
     },
+    /// 在同一宿主窗口中切换到远端工作区或远端主机槽位（与本机工作区槽位隔离标签）。
+    SwitchRemoteScope {
+        /// 发起切换的窗口或工作区编号。
+        from: WindowKey,
+        /// 目标远端范围（`RemoteWorkspace` 或 `Machine`）。
+        scope: crate::app::agents::AgentScope,
+    },
     /// 关闭承载多个停放工作区的宿主窗口，先逐个确认再统一关闭。
     CloseHostWindow(WindowKey),
     /// 打开或聚焦全局单例的独立「设置」窗口。
@@ -58,10 +65,12 @@ pub enum Request {
     InEditor(EditorRequest),
     /// 「打开」面板选中了不在本窗口目录中的文件，按 [`super::Winc::window_for`] 另选窗口打开它。
     OpenOutside(PathBuf),
-    /// 打开或切到指定工作区窗口中的 agent `address`。
+    /// 打开或切到指定工作区窗口或远端槽位中的 agent `address`。
     OpenAgent {
-        /// 目标工作区根目录；`None` 表示任意编辑器窗口。
+        /// 目标工作区根目录；`None` 表示任意编辑器窗口（配合 `remote_scope` 切到对应远端槽位）。
         root: Option<PathBuf>,
+        /// 目标远端槽位范围（`RemoteWorkspace` 或 `Machine`）。
+        remote_scope: Option<crate::app::agents::AgentScope>,
         /// 目标 agent 终端地址。
         address: String,
     },

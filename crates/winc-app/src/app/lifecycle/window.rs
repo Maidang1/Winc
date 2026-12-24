@@ -531,7 +531,7 @@ impl App {
         }
         let base = winc_layout::agents::RAIL_W;
         if cfg!(target_os = "macos") && !self.is_fullscreen() {
-            (self.left_end() + 2.0).max(base)
+            (self.left_end() + 4.0).max(base)
         } else {
             base
         }
@@ -546,7 +546,7 @@ impl App {
         #[cfg(target_os = "macos")]
         if let (Some(window), Some(lights)) = (&self.window.handle, &self.link.traffic_lights) {
             let left = if self.agents_rail_visible() {
-                8.0
+                10.0
             } else {
                 f64::from(winc_theme::TRAFFIC_LIGHT_LEFT)
             };

@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use winc_agent::{Registry, Terminal};
 use winc_editor::git::WorktreeDiffSummary;
 use winc_i18n::t;
-use winc_layout::SidebarView;
 
 use super::ownership;
 use crate::app::{App, NoticeKind, UserEvent};
@@ -39,24 +38,6 @@ impl ChangesBadge {
     /// 是否没有任何改动。
     pub(crate) fn is_empty(&self) -> bool {
         self.added == 0 && self.deleted == 0 && self.untracked == 0
-    }
-
-    /// 格式化紧凑徽章文案，例如 `+12 -3`、`+12 -3 · 含已提交`。
-    pub(crate) fn label(&self) -> String {
-        let mut s = format!("+{} -{}", self.added, self.deleted);
-        if self.untracked > 0 {
-            s.push(' ');
-            s.push_str(&t!("agents-changes-untracked", count = self.untracked));
-        }
-        if self.includes_committed {
-            s.push_str(" · ");
-            s.push_str(t!("agents-changes-committed"));
-        }
-        if self.shared {
-            s.push_str(" · ");
-            s.push_str(t!("agents-changes-shared"));
-        }
-        s
     }
 }
 
@@ -253,66 +234,8 @@ pub(crate) fn worktree_counts(reg: &Registry, cache: &ChangesCache) -> HashMap<P
     counts
 }
 
-/// 返回单个节点卡片应显示的改动徽章；若多个 agent 共用同一工作树则返回 `None`（改为在标题显示）。
-pub(crate) fn node_badge(
-    term: &Terminal,
-    cache: &ChangesCache,
-    counts: &HashMap<PathBuf, usize>,
-) -> Option<ChangesBadge> {
-    if !winc_agent::tree::is_local(&term.address) {
-        return None;
-    }
-    let wt = worktree_of(term, cache);
-    if counts.get(&wt).copied().unwrap_or(0) != 1 {
-        return None;
-    }
-    let summary = cache.get(&wt)?;
-    let badge = ChangesBadge {
-        worktree: wt,
-        added: summary.added,
-        deleted: summary.deleted,
-        untracked: summary.untracked,
-        includes_committed: summary.includes_committed,
-        shared: false,
-    };
-    (!badge.is_empty()).then_some(badge)
-}
-
-/// 返回某个工作树列表（如同一工作区标题下）中需要显示「共用目录」徽章的工作树集合。
-pub(crate) fn shared_header_badges(
-    terms: &[&Terminal],
-    cache: &ChangesCache,
-    counts: &HashMap<PathBuf, usize>,
-) -> Vec<ChangesBadge> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for term in terms {
-        if !winc_agent::tree::is_local(&term.address) {
-            continue;
-        }
-        let wt = worktree_of(term, cache);
-        if counts.get(&wt).copied().unwrap_or(0) <= 1 || !seen.insert(wt.clone()) {
-            continue;
-        }
-        if let Some(summary) = cache.get(&wt) {
-            let badge = ChangesBadge {
-                worktree: wt,
-                added: summary.added,
-                deleted: summary.deleted,
-                untracked: summary.untracked,
-                includes_committed: summary.includes_committed,
-                shared: true,
-            };
-            if !badge.is_empty() {
-                out.push(badge);
-            }
-        }
-    }
-    out
-}
-
 impl App {
-    /// 当看板或总览可见时，对当前展示的候选 agent 所在工作树请求一次节流后的改动行数刷新。
+    /// 当看板或总览可见时，对当前展示的候选 agent 所在工作树（及当前仓库根）请求节流后的改动行数刷新。
     pub(crate) fn refresh_visible_agent_changes(&mut self) {
         if !self.agents_enabled() || !self.agents_view_visible() || self.frame.bench.silent() {
             return;
@@ -322,7 +245,7 @@ impl App {
         let now = Instant::now();
         let hub = self.agents_hub();
         let mut hub = hub.borrow_mut();
-        let dirs: Vec<PathBuf> = hub
+        let mut dirs: Vec<PathBuf> = hub
             .registry()
             .iter()
             .filter(|t| {
@@ -335,6 +258,9 @@ impl App {
                     .map_or_else(|| t.cwd.clone(), |f| f.cwd.clone())
             })
             .collect();
+        if let Some(root) = self.git.root.clone() {
+            dirs.push(root);
+        }
         for dir in dirs {
             hub.changes.request(dir, git.clone(), proxy.clone(), now);
         }
@@ -358,7 +284,154 @@ impl App {
         self.open_worktree_changes(&wt);
     }
 
-    /// 打开指定工作树的改动：与当前窗口仓库相同时切到「提交」视图；否则打开差异标签而不切换目录。
+    /// 计算当前活动 agent（或当前工作区仓库）对应的改动统计徽章。
+    ///
+    /// 远端 agent 暂不支持本地 Git diff，返回 `None`。即使多个 agent 共用同一目录也照常返回
+    /// 该目录的改动统计，供顶栏「改动 +X -Y」与「并排」按钮使用。
+    pub(crate) fn active_agent_changes_badge(&self) -> Option<ChangesBadge> {
+        let hub = self.agents_hub();
+        let hub = hub.borrow();
+        let reg = hub.registry();
+        let wt = if let Some(addr) = self
+            .active_agent_address()
+            .or_else(|| self.agents.current_address.clone())
+        {
+            if !winc_agent::tree::is_local(&addr) {
+                return None;
+            }
+            if let Some(term) = reg.get(&addr) {
+                worktree_of(term, &hub.changes)
+            } else {
+                ownership::canonical(self.git.root.as_deref()?)
+            }
+        } else {
+            ownership::canonical(self.git.root.as_deref()?)
+        };
+        let summary = hub.changes.get(&wt)?;
+        let counts = worktree_counts(reg, &hub.changes);
+        let shared = counts.get(&wt).copied().unwrap_or(0) > 1;
+        let badge = ChangesBadge {
+            worktree: wt,
+            added: summary.added,
+            deleted: summary.deleted,
+            untracked: summary.untracked,
+            includes_committed: summary.includes_committed,
+            shared,
+        };
+        (!badge.is_empty()).then_some(badge)
+    }
+
+    /// 返回指定本机工作区根目录的改动统计徽章（供侧栏「所有工作区」分组标题使用）。
+    pub(crate) fn workspace_changes_badge(&self, root: &Path) -> Option<ChangesBadge> {
+        let hub = self.agents_hub();
+        let hub = hub.borrow();
+        let wt = ownership::canonical(root);
+        let summary = hub.changes.get(&wt)?;
+        let badge = ChangesBadge {
+            worktree: wt,
+            added: summary.added,
+            deleted: summary.deleted,
+            untracked: summary.untracked,
+            includes_committed: summary.includes_committed,
+            shared: false,
+        };
+        (!badge.is_empty()).then_some(badge)
+    }
+
+    /// 当前是否处于「终端与改动并排显示」模式。
+    pub(crate) fn agents_side_by_side_active(&self) -> bool {
+        self.editor.panes.is_split() && self.combined_tab().is_some()
+    }
+
+    /// 在主编辑区打开当前 agent / 工作区的合并差异标签（不切换侧栏到提交视图）。
+    pub(crate) fn open_current_changes_tab(&mut self) {
+        let Some(badge) = self.active_agent_changes_badge() else {
+            self.notify(NoticeKind::Info, t!("agents-changes-empty"));
+            return;
+        };
+        let wt_canon = ownership::canonical(&badge.worktree);
+        let same_repo = self
+            .git
+            .root
+            .as_deref()
+            .is_some_and(|r| ownership::canonical(r) == wt_canon);
+        if same_repo {
+            self.open_combined(None);
+        } else {
+            let cached = self
+                .agents_hub()
+                .borrow()
+                .changes
+                .get(&wt_canon)
+                .cloned();
+            if let Some(summary) = cached {
+                if summary.files.is_empty() {
+                    self.notify(NoticeKind::Info, t!("agents-changes-empty"));
+                    return;
+                }
+                self.open_worktree_diff_tab(
+                    summary.root,
+                    summary.base_ref,
+                    summary.includes_committed,
+                    summary.files,
+                );
+            } else {
+                self.refresh_visible_agent_changes();
+                self.notify(NoticeKind::Info, t!("agents-changes-empty"));
+            }
+        }
+    }
+
+    /// 切换「终端与改动并排显示」：开启时收起派发树并左右分栏，关闭时恢复开启前的派发树状态。
+    pub(crate) fn toggle_agent_side_by_side(&mut self) {
+        if !self.agents_side_by_side_active() {
+            if self.active_agent_changes_badge().is_none() {
+                return;
+            }
+            self.agents.panel_open_before_side = Some(self.agents.panel_open);
+            self.agents.panel_open = false;
+
+            let left_pane = self.editor.panes.focused;
+            let agent_doc = self
+                .active_agent_address()
+                .and_then(|a| self.find_agent_document(&a))
+                .or_else(|| self.find_any_agent_document().map(|(_, doc, _)| doc));
+            if let Some(doc_id) = agent_doc
+                && let Some(idx) = self.editor.index_of(doc_id)
+            {
+                self.activate_tab(idx);
+            }
+            self.in_side_pane(|app| app.open_current_changes_tab());
+            if let Some(comb_id) = self.combined_tab().map(|t| t.doc) {
+                self.editor.remove_from_pane(left_pane, comb_id);
+            }
+            self.focus_pane(left_pane);
+            self.relayout();
+            self.sync_terminal();
+            self.request_redraw();
+        } else {
+            self.unsplit_editor();
+            let agent_doc = self
+                .agents
+                .current_address
+                .as_deref()
+                .and_then(|a| self.find_agent_document(a))
+                .or_else(|| self.find_any_agent_document().map(|(_, doc, _)| doc));
+            if let Some(doc_id) = agent_doc
+                && let Some(idx) = self.editor.index_of(doc_id)
+            {
+                self.activate_tab(idx);
+            }
+            if let Some(prev) = self.agents.panel_open_before_side.take() {
+                self.agents.panel_open = prev;
+            }
+            self.relayout();
+            self.sync_terminal();
+            self.request_redraw();
+        }
+    }
+
+    /// 打开指定工作树的改动：与当前窗口仓库相同时打开合并差异标签；否则打开独立工作树差异标签。
     pub(crate) fn open_worktree_changes(&mut self, worktree: &Path) {
         let wt_canon = ownership::canonical(worktree);
         let same_repo = self
@@ -367,10 +440,7 @@ impl App {
             .as_deref()
             .is_some_and(|r| ownership::canonical(r) == wt_canon);
         if same_repo {
-            self.agents.overview = false;
-            self.set_sidebar(true);
-            self.set_sidebar_view(SidebarView::Commit);
-            self.request_redraw();
+            self.open_combined(None);
             return;
         }
 
@@ -389,7 +459,6 @@ impl App {
             self.notify(NoticeKind::Info, t!("agents-changes-empty"));
             return;
         }
-        self.agents.overview = false;
         self.open_worktree_diff_tab(
             summary.root,
             summary.base_ref,
@@ -457,49 +526,54 @@ mod tests {
     }
 
     #[test]
-    fn attribution_assigns_single_agent_to_node_and_shared_to_header() {
-        let mut cache = ChangesCache::default();
+    fn active_and_workspace_badges_mark_shared_dirs() {
+        let mut app = snapshot::blank_app(false);
+        app.config.terminal_enabled = Some(true);
+        app.config.agents_enabled = Some(true);
+        app.agents.connected = true;
+        app.agents.launch_probed = true;
         let solo = PathBuf::from("/wt/solo");
         let shared = PathBuf::from("/wt/shared");
-        for (p, added) in [(&solo, 10), (&shared, 25)] {
-            cache.insert_for_test(
-                p,
-                WorktreeDiffSummary {
-                    root: p.clone(),
-                    added,
-                    deleted: 2,
-                    untracked: 0,
-                    includes_committed: false,
-                    base_ref: "HEAD".into(),
-                    files: Vec::new(),
-                },
+        {
+            let hub = app.agents_hub();
+            let mut hub = hub.borrow_mut();
+            for (p, added) in [(&solo, 10), (&shared, 25)] {
+                hub.changes.insert_for_test(
+                    p,
+                    WorktreeDiffSummary {
+                        root: ownership::canonical(p),
+                        added,
+                        deleted: 2,
+                        untracked: 0,
+                        includes_committed: false,
+                        base_ref: "HEAD".into(),
+                        files: Vec::new(),
+                    },
+                );
+            }
+            hub.replace_for_test(
+                vec![
+                    sample_term("t1", "/wt/solo"),
+                    sample_term("t2", "/wt/shared"),
+                    sample_term("t3", "/wt/shared"),
+                ],
+                1,
             );
         }
 
-        let mut reg = Registry::new();
-        reg.replace(
-            vec![
-                sample_term("t1", "/wt/solo"),
-                sample_term("t2", "/wt/shared"),
-                sample_term("t3", "/wt/shared"),
-            ],
-            1,
-        );
-        let counts = worktree_counts(&reg, &cache);
-        let t1 = reg.get("t1").unwrap();
-        let t2 = reg.get("t2").unwrap();
-        let t3 = reg.get("t3").unwrap();
-
-        let b1 = node_badge(t1, &cache, &counts).expect("solo node gets badge");
+        app.agents.current_address = Some("t1".into());
+        let b1 = app.active_agent_changes_badge().expect("solo badge");
         assert_eq!(b1.added, 10);
         assert!(!b1.shared);
-        assert!(node_badge(t2, &cache, &counts).is_none());
-        assert!(node_badge(t3, &cache, &counts).is_none());
 
-        let headers = shared_header_badges(&[t1, t2, t3], &cache, &counts);
-        assert_eq!(headers.len(), 1);
-        assert!(headers[0].shared);
-        assert_eq!(headers[0].added, 25);
+        app.agents.current_address = Some("t2".into());
+        let b2 = app.active_agent_changes_badge().expect("shared badge");
+        assert_eq!(b2.added, 25);
+        assert!(b2.shared);
+
+        let ws_badge = app.workspace_changes_badge(&shared).expect("workspace badge");
+        assert_eq!(ws_badge.added, 25);
+        assert!(!ws_badge.shared);
     }
 
     #[test]
@@ -547,34 +621,42 @@ mod tests {
 
     #[test]
     fn remote_terminals_skip_local_worktree_counts_and_badges() {
-        let mut cache = ChangesCache::default();
+        let mut app = snapshot::blank_app(false);
+        app.config.terminal_enabled = Some(true);
+        app.config.agents_enabled = Some(true);
+        app.agents.connected = true;
+        app.agents.launch_probed = true;
         let dir = PathBuf::from("/wt/shared");
-        cache.insert_for_test(
-            &dir,
-            WorktreeDiffSummary {
-                root: dir.clone(),
-                added: 9,
-                deleted: 1,
-                untracked: 0,
-                includes_committed: false,
-                base_ref: "HEAD".into(),
-                files: Vec::new(),
-            },
-        );
-        let mut reg = Registry::new();
-        reg.replace(
-            vec![
-                sample_term("t1", "/wt/shared"),
-                sample_term("vps/t2", "/wt/shared"),
-            ],
-            1,
-        );
-        let counts = worktree_counts(&reg, &cache);
-        let local = reg.get("t1").unwrap();
-        let remote = reg.get("vps/t2").unwrap();
+        let counts = {
+            let hub = app.agents_hub();
+            let mut hub = hub.borrow_mut();
+            hub.changes.insert_for_test(
+                &dir,
+                WorktreeDiffSummary {
+                    root: ownership::canonical(&dir),
+                    added: 9,
+                    deleted: 1,
+                    untracked: 0,
+                    includes_committed: false,
+                    base_ref: "HEAD".into(),
+                    files: Vec::new(),
+                },
+            );
+            hub.replace_for_test(
+                vec![
+                    sample_term("t1", "/wt/shared"),
+                    sample_term("vps/t2", "/wt/shared"),
+                ],
+                1,
+            );
+            worktree_counts(hub.registry(), &hub.changes)
+        };
         assert_eq!(counts.values().copied().sum::<usize>(), 1);
-        assert!(node_badge(local, &cache, &counts).is_some());
-        assert!(node_badge(remote, &cache, &counts).is_none());
-        assert!(shared_header_badges(&[remote], &cache, &counts).is_empty());
+
+        app.agents.current_address = Some("t1".into());
+        assert!(app.active_agent_changes_badge().is_some());
+
+        app.agents.current_address = Some("vps/t2".into());
+        assert!(app.active_agent_changes_badge().is_none());
     }
 }

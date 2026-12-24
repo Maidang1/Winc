@@ -690,10 +690,8 @@ pub enum Scrollbar {
     Debug(DebugPane),
     /// 问题面板的列表。
     Problems,
-    /// Agent 看板的竖直滚动条。
-    AgentsBoard,
-    /// Agent 看板的水平滚动条。
-    AgentsBoardHorizontal,
+    /// 侧栏 Agent 列表的竖直滚动条。
+    AgentsSidebar,
     /// 派发树面板的竖直滚动条。
     AgentsTreePanel,
 }

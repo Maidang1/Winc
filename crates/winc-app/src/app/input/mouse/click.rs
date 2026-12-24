@@ -646,7 +646,8 @@ impl App {
                 | Scrollbar::GitPanel
                 | Scrollbar::LogBranches
                 | Scrollbar::Debug(_)
-                | Scrollbar::Problems),
+                | Scrollbar::Problems
+                | Scrollbar::AgentsSidebar),
                 grab,
             ) => {
                 self.grab_scrollbar(bar, grab);
@@ -665,6 +666,10 @@ impl App {
             }
             Target::TreeFilter => {
                 self.set_focus(Focus::TreeFilter);
+                self.click_field(x, y);
+            }
+            Target::AgentQuery => {
+                self.set_focus(Focus::AgentQuery);
                 self.click_field(x, y);
             }
             Target::Search => self.click_search(x, y),

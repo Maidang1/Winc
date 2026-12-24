@@ -114,11 +114,17 @@ impl Winc {
             .windows
             .iter()
             .find(|s| s.key == host_key)
-            .and_then(|s| s.app.editor.root())
-            .is_some_and(|cur| crate::app::agents::ownership::canonical(cur) == target_canon);
+            .is_some_and(|s| {
+                s.app.agents.slot_scope.is_none()
+                    && s.app
+                        .editor
+                        .root()
+                        .is_some_and(|cur| crate::app::agents::ownership::canonical(cur) == target_canon)
+            });
         if same_host {
             if let Some(app) = self.by_key(host_key) {
-                app.agents.overview = false;
+                app.agents.active_remote = None;
+                app.agents.scope = crate::app::agents::AgentScope::CurrentWorkspace;
                 app.request_redraw();
             }
             self.activate(host_key);
@@ -129,7 +135,8 @@ impl Winc {
             let on_same_host = self.host_of(existing) == Some(host_key);
             self.ensure_shown(existing);
             if let Some(app) = self.by_key(existing) {
-                app.agents.overview = false;
+                app.agents.active_remote = None;
+                app.agents.scope = crate::app::agents::AgentScope::CurrentWorkspace;
                 if !on_same_host {
                     app.raise();
                 }
@@ -145,18 +152,84 @@ impl Winc {
         }
         if let Some(app) = self.by_key(new_key) {
             app.init_after_lazy_attach();
-            app.agents.overview = false;
+            app.agents.active_remote = None;
+            app.agents.scope = crate::app::agents::AgentScope::CurrentWorkspace;
             app.request_redraw();
         }
         Some(new_key)
     }
 
-    /// 懒加载创建一个停放在 `host_key` 名下的工作区槽位（不创建新系统窗口）。
-    fn create_parked_workspace(
+    /// 在 `from_key` 所属宿主窗口中切换到远端范围槽位（`RemoteWorkspace` 或 `Machine`）。
+    pub(super) fn switch_remote_scope_in(
         &mut self,
-        host_key: WindowKey,
-        root: PathBuf,
+        from_key: WindowKey,
+        scope: crate::app::agents::AgentScope,
     ) -> Option<WindowKey> {
+        if !matches!(
+            scope,
+            crate::app::agents::AgentScope::RemoteWorkspace(_)
+                | crate::app::agents::AgentScope::Machine(_)
+        ) {
+            return None;
+        }
+        let host_key = self.host_of(from_key)?;
+        if self
+            .windows
+            .iter()
+            .find(|s| s.key == host_key)
+            .is_some_and(|s| s.app.agents.slot_scope.as_ref() == Some(&scope))
+        {
+            if let Some(app) = self.by_key(host_key) {
+                if let crate::app::agents::AgentScope::RemoteWorkspace(ref ws) = scope {
+                    app.state
+                        .agents
+                        .remember_hc_workspace(&ws.machine, &ws.path);
+                }
+                app.apply_remote_scope(scope);
+                app.request_redraw();
+            }
+            self.activate(host_key);
+            return Some(host_key);
+        }
+
+        if let Some(existing) = self
+            .windows
+            .iter()
+            .find(|s| s.app.agents.slot_scope.as_ref() == Some(&scope))
+            .map(|s| s.key)
+        {
+            let on_same_host = self.host_of(existing) == Some(host_key);
+            self.ensure_shown(existing);
+            if let Some(app) = self.by_key(existing) {
+                if let crate::app::agents::AgentScope::RemoteWorkspace(ref ws) = scope {
+                    app.state
+                        .agents
+                        .remember_hc_workspace(&ws.machine, &ws.path);
+                }
+                app.apply_remote_scope(scope);
+                if !on_same_host {
+                    app.raise();
+                }
+                app.request_redraw();
+            }
+            self.activate(existing);
+            return Some(existing);
+        }
+
+        let new_key = self.create_parked_remote_slot(host_key, scope.clone())?;
+        if !self.switch_workspace_slot(host_key, new_key) {
+            return None;
+        }
+        if let Some(app) = self.by_key(new_key) {
+            app.init_after_lazy_attach();
+            app.apply_remote_scope(scope);
+            app.request_redraw();
+        }
+        Some(new_key)
+    }
+
+    /// 创建停放在 `host_key` 名下的空白 `App` 槽位（共享配置、主题与字体）。
+    fn create_parked_app(&mut self, host_key: WindowKey) -> Option<(WindowKey, App)> {
         let template = self.template.clone()?;
         let (config, fonts) = self
             .windows
@@ -197,7 +270,38 @@ impl Winc {
         app.store.state_path = template.state_path;
         app.backup.root = template.backup_root;
         app.set_presence(WindowPresence::Parked);
+        Some((key, app))
+    }
+
+    /// 懒加载创建一个停放在 `host_key` 名下的本机工作区槽位（不创建新系统窗口）。
+    fn create_parked_workspace(
+        &mut self,
+        host_key: WindowKey,
+        root: PathBuf,
+    ) -> Option<WindowKey> {
+        let (key, mut app) = self.create_parked_app(host_key)?;
         app.open_folder_now(&root);
+        self.add_with_place(key, app, Place::Parked { host: host_key });
+        Some(key)
+    }
+
+    /// 懒加载创建一个停放在 `host_key` 名下的远端工作区/主机槽位（不创建新系统窗口）。
+    fn create_parked_remote_slot(
+        &mut self,
+        host_key: WindowKey,
+        scope: crate::app::agents::AgentScope,
+    ) -> Option<WindowKey> {
+        let (key, mut app) = self.create_parked_app(host_key)?;
+        if let crate::app::agents::AgentScope::RemoteWorkspace(ref ws) = scope {
+            app.state
+                .agents
+                .remember_hc_workspace(&ws.machine, &ws.path);
+            app.agents.active_remote = Some(ws.clone());
+        } else {
+            app.agents.active_remote = None;
+        }
+        app.agents.slot_scope = Some(scope.clone());
+        app.agents.scope = scope;
         self.add_with_place(key, app, Place::Parked { host: host_key });
         Some(key)
     }
@@ -565,6 +669,66 @@ mod tests {
         assert!(
             !saved.others.iter().any(|p| p == dir_b.path()),
             "停放工作区不应写入 State::others，应在首次切换时懒加载"
+        );
+    }
+
+    #[test]
+    fn switch_remote_scope_isolates_tabs_from_local_workspace() {
+        let dir_a = tempfile::tempdir().expect("创建临时目录 A");
+        let state_dir = tempfile::tempdir().expect("创建状态目录");
+        let template = super::super::Template {
+            config_path: None,
+            state_path: Some(state_dir.path().join("state.toml")),
+            backup_root: None,
+            themes: std::sync::Arc::new(winc_theme::Themes::built_in()),
+        };
+        let mut winc = Winc::new(None, Some(template));
+
+        let mut app_a = test_app();
+        app_a.open_folder_now(dir_a.path());
+        app_a.new_dirty_file_for_test("local only");
+        app_a.set_presence(Presence::Shown);
+        app_a.install_offscreen_for_test();
+        let a = winc.add_detached(app_a);
+
+        let scope = crate::app::agents::AgentScope::Machine("cage".into());
+        let r = winc
+            .switch_remote_scope_in(a, scope.clone())
+            .expect("should create remote scope slot");
+        assert_ne!(a, r);
+        assert_eq!(winc.place_of(a), Some(Place::Parked { host: r }));
+        assert_eq!(winc.place_of(r), Some(Place::Shown));
+        assert_eq!(winc.app(r).agents.slot_scope.as_ref(), Some(&scope));
+        assert!(winc.app(r).is_remote_window());
+        assert!(!winc.app(r).is_blank());
+        assert!(
+            winc.app(r).editor.documents.is_empty(),
+            "remote slot must not inherit local workspace tabs"
+        );
+        assert_eq!(
+            winc.app(a)
+                .editor
+                .active()
+                .and_then(|d| d.text().rope())
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("local only")
+        );
+
+        let back = winc
+            .switch_workspace_in(r, dir_a.path().to_path_buf())
+            .expect("should switch back to local workspace slot");
+        assert_eq!(back, a);
+        assert_eq!(winc.place_of(a), Some(Place::Shown));
+        assert_eq!(winc.place_of(r), Some(Place::Parked { host: a }));
+        assert_eq!(
+            winc.app(a)
+                .editor
+                .active()
+                .and_then(|d| d.text().rope())
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("local only")
         );
     }
 }

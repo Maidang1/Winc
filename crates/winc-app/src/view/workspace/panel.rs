@@ -39,6 +39,10 @@ pub(super) fn draw_view_tabs(app: &App, frame: &mut Frame<'_>) {
     let p = &*app.palette;
     let clip = app.layout.sidebar;
     let tabs = app.sidebar_tabs();
+    if app.agents_enabled() {
+        draw_agent_mode_tabs(app, frame, tabs, clip);
+        return;
+    }
     let (Some(first), Some(last)) = (tabs.clone().next(), tabs.clone().last()) else {
         return;
     };
@@ -95,6 +99,9 @@ pub(super) fn draw_view_tabs(app: &App, frame: &mut Frame<'_>) {
             (color, VIEW_ICON, clip)
         };
         match view {
+            SidebarView::Agents => {
+                crate::view::agents::draw_tree_icon(frame, center(rect), 14.0, color, clip)
+            }
             SidebarView::Files => icons::files(frame, center(rect), scale, color, clip),
             SidebarView::Search => icons::search(frame, center(rect), scale, color, clip),
             SidebarView::Commit => icons::git(frame, center(rect), scale, color, clip),
@@ -109,6 +116,95 @@ pub(super) fn draw_view_tabs(app: &App, frame: &mut Frame<'_>) {
         };
         if changed {
             draw_change_dot(frame, p, rect, base, clip);
+        }
+    }
+}
+
+/// 启用 Agent 模块时绘制原型 `.modes` 平坦顶栏：`[Agent] [文件] ... [搜索] [Git]`。
+fn draw_agent_mode_tabs(
+    app: &App,
+    frame: &mut Frame<'_>,
+    tabs: std::vec::IntoIter<(Rect, SidebarView)>,
+    clip: Rect,
+) {
+    let p = &*app.palette;
+    let colors = crate::view::agents::AgentColors::of(p);
+    let font = Font::ui(app.fonts.ui);
+    let ascent = app.metrics.ui.ascent;
+    for (rect, view) in tabs {
+        if rect.w <= 1.0 {
+            continue;
+        }
+        let on = app.panels.sidebar.view == view;
+        let hovered = app.pointer.hover == Hover::ViewTab(view);
+        if on {
+            frame.rect_clipped(rect, 6.0, colors.selected, clip);
+        } else if hovered {
+            frame.rect_clipped(rect, 6.0, colors.hover, clip);
+        }
+        let color = if on || hovered { p.text } else { p.text_muted };
+        let share = app.view_tab_share(view);
+        let seg_clip = if share < 1.0 { rect.intersect(clip) } else { clip };
+        match view {
+            SidebarView::Agents => {
+                let text = t!("agents-sidebar-title");
+                let tw = frame.measure(font, text);
+                let total = 14.0 + 6.0 + tw;
+                let sx = rect.x + (rect.w - total) / 2.0;
+                crate::view::agents::draw_tree_icon(
+                    frame,
+                    (sx + 7.0, rect.y + rect.h / 2.0),
+                    14.0,
+                    color,
+                    seg_clip,
+                );
+                frame.text(
+                    font,
+                    (sx + 20.0, rect.y + (rect.h + ascent * 0.72) / 2.0),
+                    text,
+                    color,
+                    seg_clip,
+                );
+            }
+            SidebarView::Files => {
+                let text = t!("agents-sidebar-files");
+                let tw = frame.measure(font, text);
+                let total = 14.0 + 6.0 + tw;
+                let sx = rect.x + (rect.w - total) / 2.0;
+                icons::folder(
+                    frame,
+                    (sx, rect.y + (rect.h - 12.0) / 2.0),
+                    false,
+                    color,
+                    seg_clip,
+                );
+                frame.text(
+                    font,
+                    (sx + 20.0, rect.y + (rect.h + ascent * 0.72) / 2.0),
+                    text,
+                    color,
+                    seg_clip,
+                );
+            }
+            SidebarView::Search => {
+                icons::magnifier(frame, center(rect), color, seg_clip);
+            }
+            SidebarView::Commit => {
+                icons::git(frame, center(rect), 0.96, color, seg_clip);
+                if share >= 1.0 && app.commit_count_text().is_some() {
+                    let ring = if on {
+                        colors.selected
+                    } else if hovered {
+                        over(p.sidebar_bg, colors.hover)
+                    } else {
+                        p.sidebar_bg
+                    };
+                    draw_change_dot(frame, p, rect, ring, seg_clip);
+                }
+            }
+            SidebarView::Plugin(id) => {
+                app.draw_plugin_view_icon(frame, id, center(rect), color, seg_clip);
+            }
         }
     }
 }

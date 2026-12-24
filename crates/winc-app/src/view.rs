@@ -75,9 +75,6 @@ const STALE_ALPHA: f32 = 0.45;
 /// 侧栏收起时其矩形位于窗口之外。
 pub(crate) fn base(app: &App) -> [(Rect, Color); 3] {
     let (l, p) = (&app.layout, &*app.palette);
-    if app.agents.overview && app.agents_enabled() {
-        return [(Rect::default(), p.editor_bg); 3];
-    }
     let content = app.panes.card.unwrap_or(l.editor);
     [
         (l.sidebar, p.sidebar_bg),
@@ -258,10 +255,6 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>) {
         }
 
         app.begin_scrollbars();
-    }
-
-    if agents::draw_overview_if_open(app, frame, partial) {
-        return;
     }
 
     if layout.sidebar.right() > layout.rail.right() && (!partial || frame.damaged(layout.sidebar)) {

@@ -530,6 +530,7 @@ impl App {
         // 点击切换按钮：已在该页时也把焦点交给它（文件树或搜索输入框）。
         if let Some(view) = self.sidebar_tab_at(x, y) {
             match view {
+                SidebarView::Agents => self.show_agents_sidebar(),
                 SidebarView::Files => self.show_files(),
                 SidebarView::Search => self.show_global_search(false, None),
                 SidebarView::Commit => self.show_commit(),
@@ -652,6 +653,14 @@ impl App {
             (self.terminal.find.as_ref()).map(|f| (Focus::TerminalFind, true, &f.field));
         let tree_filter = (self.panels.tree.filter.as_ref())
             .map(|f| (Focus::TreeFilter, self.layout.tree_filter.w > 0.0, f));
+        let agent_query = (
+            Focus::AgentQuery,
+            self.agents_enabled()
+                && self.panels.sidebar.visible
+                && self.panels.sidebar.view == SidebarView::Agents
+                && self.agents.query_rect.w > 0.0,
+            &self.agents.query,
+        );
         let shown = self.panel_shown();
         let g = &self.panels.global;
         let panel = [
@@ -673,6 +682,7 @@ impl App {
             .chain(rename)
             .chain(terminal_find)
             .chain(tree_filter)
+            .chain(std::iter::once(agent_query))
             .chain(panel)
             .find(|(_, shown, f)| *shown && f.view.area.contains(x, y))
             .map(|(focus, ..)| focus)

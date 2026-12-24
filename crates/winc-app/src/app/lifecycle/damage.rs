@@ -91,7 +91,8 @@ impl App {
             | Focus::GlobalExclude
             | Focus::CommitMessage
             | Focus::TabRename
-            | Focus::TreeFilter => true,
+            | Focus::TreeFilter
+            | Focus::AgentQuery => true,
             _ => false,
         }
     }

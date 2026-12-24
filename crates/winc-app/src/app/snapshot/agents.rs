@@ -1,12 +1,13 @@
-//! Agent 看板、派发树面板、总览与空态的离屏截图测试（明暗两套主题）。
+//! 侧栏 Agent 列表、紧凑派发树面板、顶栏状态/改动/并排与 HC 远程主机的离屏测试（明暗两套主题）。
 
 use std::path::PathBuf;
 
 use winc_agent::{ConnectionState, Status, Terminal};
 use winc_editor::git::WorktreeDiffSummary;
+use winc_layout::SidebarView;
 
 use super::*;
-use crate::app::agents::AgentTarget;
+use crate::app::agents::{AgentScope, AgentTarget};
 
 fn mk_term(
     addr: &str,
@@ -43,251 +44,8 @@ fn mk_term(
 fn enable_agents(app: &mut App) {
     app.config.terminal_enabled = Some(true);
     app.config.agents_enabled = Some(true);
-}
-
-#[test]
-fn agents_board_renders_dispatch_forest_light_and_dark() {
-    let mut shots = Vec::new();
-    for dark in [false, true] {
-        let mut app = blank_app(dark);
-        enable_agents(&mut app);
-        let root_dir = sample_folder(if dark { "agents-board-dark" } else { "agents-board-light" });
-        app.open_folder_now(&root_dir);
-        app.show_agents_board();
-
-        let solo_dir = root_dir.join("solo");
-        let _ = std::fs::create_dir_all(&solo_dir);
-        let terms = vec![
-            mk_term("t1", None, root_dir.to_str().unwrap(), "working", 100, false),
-            mk_term("t2", Some("t1"), solo_dir.to_str().unwrap(), "blocked", 200, true),
-            mk_term("t3", Some("t1"), root_dir.to_str().unwrap(), "working", 300, true),
-        ];
-        app.agents_hub().borrow_mut().replace_for_test(terms, 1);
-        app.agents_hub().borrow_mut().changes.insert_for_test(
-            &solo_dir,
-            WorktreeDiffSummary {
-                root: crate::app::agents::ownership::canonical(&solo_dir),
-                added: 12,
-                deleted: 3,
-                untracked: 0,
-                includes_committed: false,
-                base_ref: "HEAD".into(),
-                files: Vec::new(),
-            },
-        );
-        app.agents_hub()
-            .borrow_mut()
-            .set_state_for_test(ConnectionState::Ready);
-
-        paint(&mut app);
-        let nodes = app
-            .hits
-            .agents
-            .iter()
-            .filter(|(_, t)| matches!(t, AgentTarget::Node(_)))
-            .count();
-        let changes = app
-            .hits
-            .agents
-            .iter()
-            .filter(|(_, t)| matches!(t, AgentTarget::Changes(_)))
-            .count();
-        assert_eq!(nodes, 3, "dark={dark} should render ghost root + 2 children");
-        assert_eq!(changes, 1, "dark={dark} should show solo diff badge hit");
-        shots.push(app.frame.renderer.as_ref().unwrap().snapshot().unwrap().pixels.clone());
-        let _ = std::fs::remove_dir_all(&root_dir);
-    }
-    assert_ne!(shots[0], shots[1], "light and dark board snapshots must differ");
-}
-
-#[test]
-fn agents_dispatch_tree_panel_renders_beside_terminal_light_and_dark() {
-    for dark in [false, true] {
-        let mut app = blank_app(dark);
-        enable_agents(&mut app);
-        app.layout.editor = Rect::new(260.0, 40.0, 960.0, 740.0);
-
-        let idx = app.editor.new_terminal("t1");
-        let doc_id = app.editor.documents[idx].id;
-        app.activate_tab(idx);
-        let mut tab = crate::app::terminal::TermTab::new(
-            1,
-            winc_pty::protocol::Size {
-                cols: 80,
-                rows: 24,
-                width: 0,
-                height: 0,
-            },
-        );
-        tab.agent = Some("t1".into());
-        let mut group = crate::app::terminal::groups::TermGroup::empty(1.0);
-        group.editor = Some(doc_id);
-        group.shown = true;
-        app.terminal.groups.push(group);
-        app.terminal.group_at = 0;
-        app.terminal.tabs.push(tab);
-
-        let terms = vec![
-            mk_term("t1", None, "/repo", "working", 100, true),
-            mk_term("t2", Some("t1"), "/repo", "done", 200, true),
-        ];
-        app.agents_hub().borrow_mut().replace_for_test(terms, 1);
-        app.agents_hub()
-            .borrow_mut()
-            .set_state_for_test(ConnectionState::Ready);
-
-        paint(&mut app);
-        let hops = app
-            .hits
-            .agents
-            .iter()
-            .filter(|(_, t)| matches!(t, AgentTarget::HopNode(_)))
-            .count();
-        let has_close = app
-            .hits
-            .agents
-            .iter()
-            .any(|(_, t)| matches!(t, AgentTarget::PanelClose));
-        let has_divider = app
-            .hits
-            .agents
-            .iter()
-            .any(|(_, t)| matches!(t, AgentTarget::PanelDivider));
-        assert!(hops >= 1, "dark={dark} dispatch panel must render nodes");
-        assert!(has_close && has_divider, "dark={dark} panel chrome hits missing");
-        assert!(app.agents.panel_area.w > 0.0 && app.agents.panel_area.w < app.layout.editor.w);
-
-        // 回归断言：派发树面板宽度与信息栏高度只能扣减一次，终端网格不得被二次裁剪。
-        let area = app.editor_terminal_area();
-        let expected_w =
-            app.layout.editor.w - app.agents.panel_width - winc_layout::agents::PANEL_DIVIDER_W;
-        assert!(
-            (area.w - expected_w).abs() < 1.0,
-            "dark={dark} area.w={} expected={expected_w}",
-            area.w
-        );
-        assert!(
-            (area.y - (app.layout.editor.y + winc_layout::agents::TERM_HEADER_H)).abs() < 1.0,
-            "dark={dark} area.y={} expected={}",
-            area.y,
-            app.layout.editor.y + winc_layout::agents::TERM_HEADER_H
-        );
-        let grid = app.terminal_grid();
-        assert!(
-            grid.w > area.w - 40.0,
-            "dark={dark} terminal grid clipped: grid.w={} area.w={}",
-            grid.w,
-            area.w
-        );
-    }
-}
-
-#[test]
-fn agents_overview_renders_10_workspaces_and_18_agents_light_and_dark() {
-    let mut shots = Vec::new();
-    for dark in [false, true] {
-        let mut app = blank_app(dark);
-        enable_agents(&mut app);
-        let mut workspaces = Vec::new();
-        let mut terms = Vec::new();
-        for i in 0..10 {
-            let ws = PathBuf::from(format!("/ws/project-{i}"));
-            app.state.remember_workspace(&ws);
-            workspaces.push(ws);
-        }
-        let states = ["blocked", "error", "working", "done"];
-        for i in 0..18 {
-            let ws = &workspaces[i % 10];
-            let addr = format!("t{}", i + 1);
-            terms.push(mk_term(
-                &addr,
-                None,
-                ws.to_str().unwrap(),
-                states[i % states.len()],
-                100 + i as u64,
-                true,
-            ));
-        }
-        app.agents_hub().borrow_mut().replace_for_test(terms, 1);
-        app.agents_hub()
-            .borrow_mut()
-            .set_state_for_test(ConnectionState::Ready);
-        app.agents.overview = true;
-        app.relayout();
-
-        paint(&mut app);
-        let rail_hits = app
-            .hits
-            .agents
-            .iter()
-            .filter(|(_, t)| matches!(t, AgentTarget::Workspace(_)))
-            .count();
-        let open_hits = app
-            .hits
-            .agents
-            .iter()
-            .filter(|(_, t)| matches!(t, AgentTarget::OpenAgent { .. }))
-            .count();
-        assert!(rail_hits >= 10, "dark={dark} expected >=10 workspace hits, got {rail_hits}");
-        assert!(open_hits >= 1, "dark={dark} expected visible agent hits in overview");
-        assert_ne!(
-            app.target_at(400.0, 200.0),
-            crate::app::input::mouse::Target::Blocked
-        );
-        shots.push(app.frame.renderer.as_ref().unwrap().snapshot().unwrap().pixels.clone());
-    }
-    assert_ne!(shots[0], shots[1], "light and dark overview snapshots must differ");
-}
-
-#[test]
-fn agents_empty_states_render_light_and_dark() {
-    for dark in [false, true] {
-        let root_dir = sample_folder(if dark { "agents-empty-dark" } else { "agents-empty-light" });
-        for state in [
-            ConnectionState::Missing,
-            ConnectionState::Incompatible { version: "0.0.1".into() },
-            ConnectionState::Ready,
-        ] {
-            let mut app = blank_app(dark);
-            enable_agents(&mut app);
-            app.open_folder_now(&root_dir);
-            app.show_agents_board();
-            app.agents_hub().borrow_mut().set_state_for_test(state.clone());
-            paint(&mut app);
-            match state {
-                ConnectionState::Missing | ConnectionState::Incompatible { .. } => {
-                    assert!(app
-                        .hits
-                        .agents
-                        .iter()
-                        .any(|(_, t)| matches!(t, AgentTarget::Recheck)));
-                }
-                ConnectionState::Ready => {}
-                _ => {}
-            }
-        }
-
-        // 全部看过的空态。
-        let mut app = blank_app(dark);
-        enable_agents(&mut app);
-        app.open_folder_now(&root_dir);
-        app.show_agents_board();
-        let mut done = mk_term("t9", None, root_dir.to_str().unwrap(), "done", 100, true);
-        done.turn = 2;
-        app.agents.seen.insert(("t9".into(), 100), 2);
-        app.agents_hub().borrow_mut().replace_for_test(vec![done], 1);
-        app.agents_hub()
-            .borrow_mut()
-            .set_state_for_test(ConnectionState::Ready);
-        paint(&mut app);
-        assert!(app
-            .hits
-            .agents
-            .iter()
-            .any(|(_, t)| matches!(t, AgentTarget::ShowSeen)));
-
-        let _ = std::fs::remove_dir_all(&root_dir);
-    }
+    app.agents.connected = true;
+    app.agents.launch_probed = true;
 }
 
 fn attach_agent_tab(app: &mut App, address: &str, tab_id: u16) -> winc_editor::DocumentId {
@@ -311,8 +69,8 @@ fn attach_agent_tab(app: &mut App, address: &str, tab_id: u16) -> winc_editor::D
     doc_id
 }
 
-fn setup_active_dispatch_app() -> App {
-    let mut app = blank_app(true);
+fn setup_active_dispatch_app(dark: bool) -> App {
+    let mut app = blank_app(dark);
     enable_agents(&mut app);
     app.layout.editor = Rect::new(260.0, 40.0, 960.0, 740.0);
 
@@ -325,6 +83,7 @@ fn setup_active_dispatch_app() -> App {
     let terms = vec![
         mk_term("t66", None, "/repo", "working", 100, true),
         mk_term("t67", Some("t66"), "/repo", "done", 200, true),
+        mk_term("t68", Some("t66"), "/repo", "blocked", 300, true),
     ];
     app.agents_hub().borrow_mut().replace_for_test(terms, 1);
     app.agents_hub()
@@ -344,11 +103,147 @@ fn hit_center(app: &App, pred: impl Fn(&AgentTarget) -> bool) -> (f32, f32) {
 }
 
 #[test]
+fn agents_sidebar_renders_waiting_banner_roots_and_exited_fold_light_and_dark() {
+    let mut shots = Vec::new();
+    for dark in [false, true] {
+        let mut app = blank_app(dark);
+        enable_agents(&mut app);
+        let root_dir = sample_folder(if dark {
+            "agents-sidebar-dark"
+        } else {
+            "agents-sidebar-light"
+        });
+        app.open_folder_now(&root_dir);
+        app.show_agents_sidebar();
+        app.relayout();
+
+        let terms = vec![
+            mk_term("t1", None, root_dir.to_str().unwrap(), "working", 100, true),
+            mk_term("t2", Some("t1"), root_dir.to_str().unwrap(), "blocked", 200, true),
+            mk_term("t3", None, root_dir.to_str().unwrap(), "done", 300, false),
+        ];
+        app.agents_hub().borrow_mut().replace_for_test(terms, 1);
+        app.agents_hub()
+            .borrow_mut()
+            .set_state_for_test(ConnectionState::Ready);
+
+        paint(&mut app);
+        assert!(
+            app.hits
+                .agents
+                .iter()
+                .any(|(_, t)| matches!(t, AgentTarget::JumpWaiting)),
+            "dark={dark} should show waiting jump banner"
+        );
+        assert!(
+            app.hits
+                .agents
+                .iter()
+                .any(|(_, t)| matches!(t, AgentTarget::ToggleExited(_))),
+            "dark={dark} should show exited fold button"
+        );
+        assert!(
+            app.hits
+                .agents
+                .iter()
+                .any(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "t1")),
+            "dark={dark} should show live root agent t1"
+        );
+        assert!(
+            !app.hits
+                .agents
+                .iter()
+                .any(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "t3")),
+            "dark={dark} exited root t3 must be folded initially"
+        );
+
+        // 展开「已退出 1」后应显示 t3。
+        let (fx, fy) = hit_center(&app, |t| matches!(t, AgentTarget::ToggleExited(_)));
+        app.on_mouse_move(fx, fy);
+        app.on_mouse_down(winit::event::MouseButton::Left);
+        app.on_mouse_up(winit::event::MouseButton::Left);
+        paint(&mut app);
+        assert!(
+            app.hits
+                .agents
+                .iter()
+                .any(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "t3")),
+            "dark={dark} expanded exited fold must show t3"
+        );
+
+        // 点击筛选框应命中 Target::AgentQuery。
+        let q = app.agents.query_rect;
+        assert_eq!(
+            app.target_at(q.x + 12.0, q.y + q.h / 2.0),
+            crate::app::input::mouse::Target::AgentQuery
+        );
+
+        // 切换到「所有工作区」分组范围也应正常渲染。
+        app.show_all_workspaces_sidebar();
+        paint(&mut app);
+        assert_eq!(app.agents.scope, AgentScope::All);
+
+        shots.push(
+            app.frame
+                .renderer
+                .as_ref()
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .pixels
+                .clone(),
+        );
+        let _ = std::fs::remove_dir_all(&root_dir);
+    }
+    assert_ne!(shots[0], shots[1], "light and dark sidebar snapshots must differ");
+}
+
+#[test]
+fn agents_dispatch_tree_panel_renders_compact_beside_terminal_light_and_dark() {
+    for dark in [false, true] {
+        let mut app = setup_active_dispatch_app(dark);
+        paint(&mut app);
+        let hops = app
+            .hits
+            .agents
+            .iter()
+            .filter(|(_, t)| matches!(t, AgentTarget::HopNode(_)))
+            .count();
+        assert_eq!(hops, 3, "dark={dark} compact dispatch panel must render all 3 nodes");
+        assert!(app
+            .hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::PanelClose)));
+        assert!(app
+            .hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::PanelDivider)));
+
+        // 无 42px 信息栏，仅扣减一次右侧派发树面板宽度。
+        let area = app.editor_terminal_area();
+        let expected_w =
+            app.layout.editor.w - app.agents.panel_width - winc_layout::agents::PANEL_DIVIDER_W;
+        assert!(
+            (area.w - expected_w).abs() < 1.0,
+            "dark={dark} area.w={} expected={expected_w}",
+            area.w
+        );
+        assert!(
+            (area.y - app.layout.editor.y).abs() < 1.0,
+            "dark={dark} area.y={} expected={}",
+            area.y,
+            app.layout.editor.y
+        );
+    }
+}
+
+#[test]
 fn dispatch_tree_panel_hit_testing_scroll_and_hop_click() {
     use winit::event::MouseButton;
 
-    // 场景一：目标 agent 尚未打开标签，点击派发树节点应关闭旧标签并排队 attach 新目标。
-    let mut app = setup_active_dispatch_app();
+    let mut app = setup_active_dispatch_app(true);
     paint(&mut app);
 
     let area = app.editor_terminal_area();
@@ -357,17 +252,10 @@ fn dispatch_tree_panel_hit_testing_scroll_and_hop_click() {
     assert_eq!(app.target_at(tx, ty), crate::app::input::mouse::Target::Terminal);
 
     let (hx, hy) = hit_center(&app, |t| matches!(t, AgentTarget::HopNode(a) if a == "t67"));
-    assert!(
-        !app.terminal_contains(hx, hy),
-        "dispatch tree node must not be swallowed by terminal_contains"
-    );
-    let hop_target = app.target_at(hx, hy);
-    match hop_target {
+    assert!(!app.terminal_contains(hx, hy));
+    match app.target_at(hx, hy) {
         crate::app::input::mouse::Target::Agent(idx) => {
-            assert_eq!(
-                app.hits.agents[idx].1,
-                AgentTarget::HopNode("t67".into())
-            );
+            assert_eq!(app.hits.agents[idx].1, AgentTarget::HopNode("t67".into()));
         }
         other => panic!("expected Target::Agent(HopNode(t67)), got {other:?}"),
     }
@@ -377,7 +265,6 @@ fn dispatch_tree_panel_hit_testing_scroll_and_hop_click() {
     );
 
     let (cx, cy) = hit_center(&app, |t| matches!(t, AgentTarget::PanelClose));
-    assert!(!app.terminal_contains(cx, cy));
     match app.target_at(cx, cy) {
         crate::app::input::mouse::Target::Agent(idx) => {
             assert_eq!(app.hits.agents[idx].1, AgentTarget::PanelClose);
@@ -386,13 +273,11 @@ fn dispatch_tree_panel_hit_testing_scroll_and_hop_click() {
     }
 
     let (dx, dy) = hit_center(&app, |t| matches!(t, AgentTarget::PanelDivider));
-    assert!(!app.terminal_contains(dx, dy));
     assert_eq!(
         app.target_at(dx, dy),
         crate::app::input::mouse::Target::AgentPanelDivider
     );
 
-    // 模拟真实鼠标移动、按下、松开点击 t67。
     app.on_mouse_move(hx, hy);
     app.on_mouse_down(MouseButton::Left);
     app.on_mouse_up(MouseButton::Left);
@@ -404,57 +289,108 @@ fn dispatch_tree_panel_hit_testing_scroll_and_hop_click() {
         "clicking HopNode(t67) must queue hc attach for t67"
     );
     assert!(
-        app.find_agent_document("t66").is_none(),
-        "hop_agent should close the previous t66 tab"
+        app.find_agent_document("t66").is_some(),
+        "opening t67 must keep t66 in its own tab"
     );
+    assert!(
+        app.hits.tabs.iter().any(|h| h.close.w > 0.0),
+        "agent tabs must expose a clickable close button"
+    );
+}
 
-    // 场景二：目标 agent 已有打开的标签，点击派发树节点应直接切到该标签。
-    let mut app = setup_active_dispatch_app();
-    attach_agent_tab(&mut app, "t67", 2);
+#[test]
+fn top_bar_agent_controls_bypass_titlebar_drag() {
+    let mut app = blank_app(true);
+    enable_agents(&mut app);
+    let root_dir = sample_folder("agents-topbar-hits");
+    app.open_folder_now(&root_dir);
+    app.git.root = Some(root_dir.clone());
+    app.show_agents_sidebar();
+
+    let doc_id = attach_agent_tab(&mut app, "t1", 1);
+    app.terminal.group_at = 0;
+    app.terminal.tabs = std::mem::take(&mut app.terminal.groups[0].tabs);
+    let idx = app.editor.index_of(doc_id).unwrap();
+    app.activate_tab(idx);
+    app.agents.panel_open = false;
+
+    let terms = vec![
+        mk_term("t1", None, root_dir.to_str().unwrap(), "working", 100, true),
+        mk_term("t2", Some("t1"), root_dir.to_str().unwrap(), "blocked", 200, true),
+    ];
+    app.agents_hub().borrow_mut().replace_for_test(terms, 1);
+    app.agents_hub().borrow_mut().changes.insert_for_test(
+        &root_dir,
+        WorktreeDiffSummary {
+            root: crate::app::agents::ownership::canonical(&root_dir),
+            added: 12,
+            deleted: 3,
+            untracked: 0,
+            includes_committed: false,
+            base_ref: "HEAD".into(),
+            files: Vec::new(),
+        },
+    );
+    app.relayout();
     paint(&mut app);
 
-    let (hx, hy) = hit_center(&app, |t| matches!(t, AgentTarget::HopNode(a) if a == "t67"));
-    app.on_mouse_move(hx, hy);
-    app.on_mouse_down(MouseButton::Left);
-    app.on_mouse_up(MouseButton::Left);
-    assert_eq!(app.active_agent_address().as_deref(), Some("t67"));
+    for target_pred in [
+        (|t: &AgentTarget| matches!(t, AgentTarget::ChangesTab)) as fn(&AgentTarget) -> bool,
+        |t: &AgentTarget| matches!(t, AgentTarget::ToggleSideBySide),
+        |t: &AgentTarget| matches!(t, AgentTarget::PanelToggle),
+    ] {
+        let (bx, by) = hit_center(&app, target_pred);
+        match app.target_at(bx, by) {
+            crate::app::input::mouse::Target::Agent(_) => {}
+            other => panic!("top-bar button must not be swallowed by TitleBar, got {other:?}"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root_dir);
 }
 
 #[test]
 fn agent_editor_terminal_size_matches_active_tab_area() {
     let mut app = blank_app(true);
     enable_agents(&mut app);
-    app.layout.editor = Rect::new(260.0, 40.0, 960.0, 740.0);
+    app.show_agents_sidebar();
     app.agents.panel_open = true;
+    app.relayout();
 
-    let terms = vec![mk_term("t66", None, "/repo", "working", 100, true)];
-    app.agents_hub().borrow_mut().replace_for_test(terms, 1);
+    // 1. 单节点：派发树不展开，终端占满宽度。
     app.agents_hub()
         .borrow_mut()
-        .set_state_for_test(ConnectionState::Ready);
-
-    // 仍在看板标签页上时计算打开 t66 的预期网格大小。
-    app.show_agents_board();
-    let predicted = app.agent_editor_terminal_size("t66");
-
-    // 真正激活 t66 终端标签页后的实际网格大小应完全一致（避免二次 SIGWINCH Resize）。
-    let doc_id = attach_agent_tab(&mut app, "t66", 1);
+        .replace_for_test(vec![mk_term("solo", None, "/repo", "working", 100, true)], 1);
+    let predicted_solo = app.agent_editor_terminal_size("solo");
+    let solo_doc = attach_agent_tab(&mut app, "solo", 1);
     app.terminal.group_at = 0;
     app.terminal.tabs = std::mem::take(&mut app.terminal.groups[0].tabs);
-    let idx = app.editor.index_of(doc_id).unwrap();
+    let idx = app.editor.index_of(solo_doc).unwrap();
     app.activate_tab(idx);
+    app.relayout();
+    assert!(!app.agents_dispatch_panel_visible());
+    assert_eq!(predicted_solo, app.editor_terminal_size());
+
+    // 2. 多节点：派发树展开，预测与实际尺寸一致（无 TERM_HEADER_H 偏差）。
+    app.agents_hub().borrow_mut().replace_for_test(
+        vec![
+            mk_term("t66", None, "/repo", "working", 100, true),
+            mk_term("t67", Some("t66"), "/repo", "done", 200, true),
+        ],
+        2,
+    );
+    let predicted_tree = app.agent_editor_terminal_size("t66");
+    let tree_doc = attach_agent_tab(&mut app, "t66", 2);
+    let tidx = app.editor.index_of(tree_doc).unwrap();
+    app.activate_tab(tidx);
+    app.relayout();
     assert!(app.agents_dispatch_panel_visible());
-    let actual = app.editor_terminal_size();
-    assert_eq!(predicted, actual);
+    assert_eq!(predicted_tree, app.editor_terminal_size());
 }
 
 #[test]
-fn agent_views_hide_status_bar_breadcrumbs() {
+fn agent_terminal_hides_status_bar_breadcrumbs() {
     let mut app = blank_app(true);
     enable_agents(&mut app);
-    app.show_agents_board();
-    assert!(app.crumbs().is_empty(), "agent board must hide status crumb");
-
     let doc_id = attach_agent_tab(&mut app, "t66", 1);
     app.terminal.group_at = 0;
     app.terminal.tabs = std::mem::take(&mut app.terminal.groups[0].tabs);
@@ -464,13 +400,10 @@ fn agent_views_hide_status_bar_breadcrumbs() {
         app.crumbs().is_empty(),
         "agent terminal must hide status crumb"
     );
-
-    app.agents.overview = true;
-    assert!(app.crumbs().is_empty(), "overview must hide status crumb");
 }
 
 #[test]
-fn hc_remote_machines_render_in_rail_overview_and_picker() {
+fn hc_remote_machines_render_in_rail_sidebar_and_picker() {
     use winc_agent::{Machine, MachineState};
 
     for dark in [false, true] {
@@ -521,8 +454,8 @@ fn hc_remote_machines_render_in_rail_overview_and_picker() {
             .borrow_mut()
             .set_state_for_test(ConnectionState::Ready);
 
-        // 总览中应同时出现本机泳道、远端机器入口与「+ HC 主机」按钮。
-        app.agents.overview = true;
+        app.show_all_workspaces_sidebar();
+        app.relayout();
         paint(&mut app);
         assert!(app
             .hits
@@ -533,53 +466,280 @@ fn hc_remote_machines_render_in_rail_overview_and_picker() {
             .hits
             .agents
             .iter()
-            .any(|(_, t)| matches!(t, AgentTarget::HcMachineAdd)));
-        assert!(app
-            .hits
-            .agents
-            .iter()
             .any(|(_, t)| matches!(t, AgentTarget::Machine(n) if n == "cage")));
-        assert!(app
-            .hits
-            .agents
-            .iter()
-            .any(|(_, t)| matches!(t, AgentTarget::MachineLogin(n) if n == "10.36.30.35")));
         assert!(app
             .hits
             .agents
             .iter()
             .any(|(_, t)| matches!(t, AgentTarget::OpenAgent { root: None, address } if address == "cage/t9")));
 
-        // 打开 HC 远程主机面板并绘制（避免测试启动真实 hc 进程）。
-        app.agents.connected = true;
-        app.open_hc_machines_picker();
-        paint(&mut app);
-        app.close_picker();
-
-        // 验证 3 输入框 + 复选框的添加远端主机对话框在明暗主题下均能正常绘制。
-        app.open_hc_machine_add_dialog(Some("u@vps".into()));
-        paint(&mut app);
-        app.close_form_dialog();
-
-        // 添加并激活 HC 远端工作区：验证左栏、远端看板与总览泳道。
+        // 切到远端工作区时侧栏保持展开并切到 Agent 视图。
         let hc_ws = winc_config::HcWorkspace {
             machine: "cage".into(),
             path: "/home/cage".into(),
         };
         app.activate_hc_workspace(hc_ws.clone());
         paint(&mut app);
+        assert!(app.panels.sidebar.visible);
+        assert_eq!(app.panels.sidebar.view, SidebarView::Agents);
+        assert_eq!(app.agents.scope, AgentScope::RemoteWorkspace(hc_ws.clone()));
         assert!(app
             .hits
             .agents
             .iter()
             .any(|(_, t)| matches!(t, AgentTarget::HcWorkspace(w) if w == &hc_ws)));
-        app.agents.overview = true;
+
+        // 打开 HC 远程主机面板和添加主机对话框。
+        app.agents.connected = true;
+        app.open_hc_machines_picker();
         paint(&mut app);
-        assert!(app
-            .hits
-            .agents
-            .iter()
-            .any(|(_, t)| matches!(t, AgentTarget::HcWorkspace(w) if w == &hc_ws)));
+        app.close_picker();
+
+        app.open_hc_machine_add_dialog(Some("u@vps".into()));
+        paint(&mut app);
+        app.close_form_dialog();
+
         let _ = std::fs::remove_dir_all(&root_dir);
     }
+}
+
+#[test]
+fn side_by_side_shows_collapsed_dispatch_tree_button_on_right_pane() {
+    let mut app = blank_app(true);
+    enable_agents(&mut app);
+    let root_dir = sample_folder("agents-side-by-side-tree-btn");
+    app.open_folder_now(&root_dir);
+    app.git.root = Some(root_dir.clone());
+    app.show_agents_sidebar();
+
+    let doc_id = attach_agent_tab(&mut app, "t1", 1);
+    app.terminal.group_at = 0;
+    app.terminal.tabs = std::mem::take(&mut app.terminal.groups[0].tabs);
+    let idx = app.editor.index_of(doc_id).unwrap();
+    app.activate_tab(idx);
+    app.agents.panel_open = true;
+
+    let mut t1 = mk_term("t1", None, root_dir.to_str().unwrap(), "working", 100, true);
+    let mut t2 = mk_term("t2", Some("t1"), root_dir.to_str().unwrap(), "blocked", 200, true);
+    t1.cwd = root_dir.clone();
+    t2.cwd = root_dir.clone();
+    app.agents_hub()
+        .borrow_mut()
+        .replace_for_test(vec![t1, t2], 1);
+    app.agents_hub().borrow_mut().changes.insert_for_test(
+        &root_dir,
+        WorktreeDiffSummary {
+            root: crate::app::agents::ownership::canonical(&root_dir),
+            added: 8,
+            deleted: 2,
+            untracked: 0,
+            includes_committed: false,
+            base_ref: "HEAD".into(),
+            files: vec![winc_editor::git::WorktreeChangedFile {
+                path: root_dir.join("src/main.rs"),
+                change: winc_editor::git::Change::Modified,
+                added: 8,
+                deleted: 2,
+            }],
+        },
+    );
+    app.relayout();
+    app.toggle_agent_side_by_side();
+    assert!(app.agents_side_by_side_active());
+    assert!(!app.agents.panel_open);
+
+    // 焦点在左侧 agent 窗格时：顶栏应同时出现「并排」与折叠后的「派发树」。
+    paint(&mut app);
+    assert!(
+        app.hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::ToggleSideBySide)),
+        "left-focused side-by-side must show ToggleSideBySide"
+    );
+    assert!(
+        app.hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::PanelToggle)),
+        "left-focused side-by-side must show PanelToggle"
+    );
+
+    // 焦点切到右侧改动窗格时：顶栏仍应同时出现「并排」与折叠后的「派发树」。
+    let right_pane = app
+        .editor
+        .panes
+        .others
+        .first()
+        .map(|p| p.id)
+        .expect("side-by-side must have a second pane");
+    app.focus_pane(right_pane);
+    app.relayout();
+    paint(&mut app);
+    assert!(
+        app.hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::ToggleSideBySide)),
+        "right-focused side-by-side must show ToggleSideBySide"
+    );
+    assert!(
+        app.hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::PanelToggle)),
+        "right-focused side-by-side must show PanelToggle"
+    );
+
+    let _ = std::fs::remove_dir_all(&root_dir);
+}
+
+#[test]
+fn all_workspaces_sidebar_groups_hc_workspaces_and_live_remote_shells() {
+    use winc_agent::{Machine, MachineState};
+
+    let mut app = blank_app(true);
+    enable_agents(&mut app);
+    let root_dir = sample_folder("agents-all-hc-ws");
+    app.open_folder_now(&root_dir);
+    let hc_ws = winc_config::HcWorkspace {
+        machine: "cage".into(),
+        path: "/home/cage/proj".into(),
+    };
+    app.state
+        .agents
+        .remember_hc_workspace(&hc_ws.machine, &hc_ws.path);
+    app.agents_hub().borrow_mut().set_machines_for_test(vec![Machine {
+        name: "cage".into(),
+        target: "ssh cage".into(),
+        host: "lima-cage".into(),
+        id: "m1".into(),
+        state: MachineState::Connected,
+        version: "0.1.23".into(),
+        via: true,
+        temporary: false,
+        session: None,
+        why: None,
+        since_ms: None,
+    }]);
+    let mut shell = mk_term("cage/t9", None, "/home/cage", "running", 200, true);
+    shell.reported = false;
+    shell.argv = vec!["zsh".into()];
+    shell.status = None;
+    let in_ws = mk_term("cage/t10", None, "/home/cage/proj", "working", 300, true);
+    app.agents_hub()
+        .borrow_mut()
+        .replace_for_test(vec![shell, in_ws], 1);
+    app.agents_hub()
+        .borrow_mut()
+        .set_state_for_test(ConnectionState::Ready);
+
+    app.show_all_workspaces_sidebar();
+    app.relayout();
+    paint(&mut app);
+
+    assert!(
+        app.hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "cage/t10")),
+        "All scope must include agent under pinned HC workspace"
+    );
+    assert!(
+        app.hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "cage/t9")),
+        "All scope must include live remote shell consistent with Machine scope"
+    );
+    let _ = std::fs::remove_dir_all(&root_dir);
+}
+
+#[test]
+fn sidebar_scroll_clamps_before_first_paint_on_filter_or_fold() {
+    let mut app = blank_app(true);
+    enable_agents(&mut app);
+    let root_dir = sample_folder("agents-scroll-clamp");
+    app.open_folder_now(&root_dir);
+    app.show_agents_sidebar();
+    app.agents_hub().borrow_mut().replace_for_test(
+        vec![mk_term(
+            "t1",
+            None,
+            root_dir.to_str().unwrap(),
+            "working",
+            100,
+            true,
+        )],
+        1,
+    );
+    app.agents_hub()
+        .borrow_mut()
+        .set_state_for_test(ConnectionState::Ready);
+    app.agents.sidebar_scroll = 5000.0;
+    app.relayout();
+    paint(&mut app);
+
+    assert_eq!(app.agents.sidebar_scroll, 0.0);
+    let row = app
+        .hits
+        .agents
+        .iter()
+        .find(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "t1"))
+        .map(|(r, _)| *r)
+        .expect("t1 row must be rendered in the very first frame after clamp");
+    assert!(
+        row.h > 0.0 && row.y >= app.agents.sidebar_area.y,
+        "clamped row rect {row:?} must lie inside sidebar_area {:?}",
+        app.agents.sidebar_area
+    );
+    let _ = std::fs::remove_dir_all(&root_dir);
+}
+
+#[test]
+fn virtual_changes_pill_triggers_tab_overflow_before_colliding() {
+    let mut app = blank_app(true);
+    enable_agents(&mut app);
+    let root_dir = sample_folder("agents-pill-overflow");
+    app.open_folder_now(&root_dir);
+    app.git.root = Some(root_dir.clone());
+    app.show_agents_sidebar();
+    app.agents_hub().borrow_mut().changes.insert_for_test(
+        &root_dir,
+        WorktreeDiffSummary {
+            root: crate::app::agents::ownership::canonical(&root_dir),
+            added: 2308,
+            deleted: 3885,
+            untracked: 0,
+            includes_committed: false,
+            base_ref: "HEAD".into(),
+            files: Vec::new(),
+        },
+    );
+    for i in 0..8 {
+        let idx = app.editor.new_untitled();
+        app.editor.documents[idx].title = Some(format!("long_tab_name_{i}.rs"));
+    }
+    app.relayout();
+    // 缩小标签栏宽度到刚好塞得下所有普通标签，但塞不下虚拟「改动」胶囊 + 新建按钮。
+    let saved_w = app.layout.tabs.w;
+    app.layout.tabs.w = 640.0;
+    paint(&mut app);
+    let plain_content = app.tabs.content - 100.0;
+    if plain_content + 32.0 > app.layout.tabs.w {
+        app.layout.tabs.w = saved_w;
+    }
+    app.layout.tabs.w = (app.tabs.content - 60.0).max(200.0);
+    paint(&mut app);
+    assert!(
+        app.tabs.list.is_some(),
+        "virtual changes pill must trigger overflow when combined width exceeds tab bar"
+    );
+    assert!(
+        app.tabs.new_tab.right() <= app.layout.tabs.right() + 0.5,
+        "new tab button {:?} must not overflow tab bar {:?}",
+        app.tabs.new_tab,
+        app.layout.tabs
+    );
+    let _ = std::fs::remove_dir_all(&root_dir);
 }

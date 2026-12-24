@@ -28,11 +28,134 @@ impl App {
     }
 }
 
-/// 绘制顶栏：底色与编辑区相同，与下方的代码区之间不绘制分隔线。
-///
-/// 标签为胶囊形状，一直排到顶栏右端；右端不放按钮。
+/// 绘制顶栏：底色与编辑区相同；启用 Agent 模块时下方画一条 1px 分隔线并呈现单槽位状态与右侧操作按钮。
 pub(in crate::view) fn draw_top_bar(app: &mut App, frame: &mut Frame<'_>) {
+    if app.agents_enabled() {
+        let bar = app.layout.top_bar;
+        if bar.w > 0.0 && bar.h > 0.0 {
+            frame.rect_clipped(
+                Rect::new(bar.x, bar.bottom() - 1.0, bar.w, 1.0),
+                0.0,
+                app.palette.border,
+                bar,
+            );
+        }
+    }
     draw_tabs(app, frame);
+    if app.agents_enabled() {
+        draw_agent_top_controls(app, frame);
+    }
+}
+
+/// 在主区顶栏右侧绘制「并排」与（派发树收起时）「派发树」按钮。
+fn draw_agent_top_controls(app: &mut App, frame: &mut Frame<'_>) {
+    use crate::app::agents::AgentTarget;
+    let bar = app.layout.top_bar;
+    if bar.w <= 0.0 || bar.h <= 0.0 {
+        return;
+    }
+    let card_right = app.editor_card().right();
+    if (bar.right() - card_right).abs() > 2.0 {
+        return;
+    }
+    let p = app.palette.clone();
+    let colors = crate::view::agents::AgentColors::of(&p);
+    let font = Font::ui(app.fonts.ui_small);
+    let s_ascent = crate::view::agents::small_ascent(app);
+    let h = 26.0;
+    let y = (bar.y + (bar.h - h) / 2.0).round();
+    let mut right = bar.right() - 10.0;
+
+    // 1. 「并排」按钮（有改动或已处于并排时显示）。
+    let show_side =
+        app.active_agent_changes_badge().is_some() || app.agents_side_by_side_active();
+    if show_side {
+        let label = t!("agents-side-by-side");
+        let w = (frame.measure(font, label) + 38.0).round();
+        let rect = Rect::new(right - w, y, w, h);
+        let target = AgentTarget::ToggleSideBySide;
+        let active = app.agents_side_by_side_active();
+        let hovered = app.pointer.hover == Hover::Agent(target.key());
+        let bg = if active {
+            colors.selected
+        } else if hovered {
+            colors.hover
+        } else {
+            colors.bg
+        };
+        frame.rect_clipped(rect, 6.0, bg, bar);
+        crate::view::agents::draw_rounded_border(frame, rect, 6.0, colors.edge, bar);
+        let fg = if active || hovered {
+            colors.text
+        } else {
+            colors.muted
+        };
+        crate::view::agents::draw_split_icon(
+            frame,
+            (rect.x + 15.0, rect.y + rect.h / 2.0),
+            13.5,
+            fg,
+            bar,
+        );
+        frame.text(
+            font,
+            (rect.x + 27.0, rect.y + (rect.h + s_ascent * 0.72) / 2.0),
+            label,
+            fg,
+            bar,
+        );
+        app.hits.agents.push((rect.intersect(bar), target));
+        right = rect.x - 6.0;
+    }
+
+    // 2. 派发树收起时的展开按钮（仅当当前可见派发树节点数 > 1）。
+    if let Some((total, need, ..)) = app.visible_agent_tree_stats()
+        && total > 1
+        && !app.any_agent_dispatch_panel_visible()
+    {
+        let num = if need > 0 { need } else { total }.to_string();
+        let num_w = frame.measure(font, &num);
+        let w = if need > 0 {
+            num_w + 46.0
+        } else {
+            num_w + 34.0
+        }
+        .round();
+        let rect = Rect::new(right - w, y, w, h);
+        let target = AgentTarget::PanelToggle;
+        let hovered = app.pointer.hover == Hover::Agent(target.key());
+        frame.rect_clipped(
+            rect,
+            6.0,
+            if hovered { colors.hover } else { colors.bg },
+            bar,
+        );
+        crate::view::agents::draw_rounded_border(frame, rect, 6.0, colors.edge, bar);
+        crate::view::agents::draw_tree_icon(
+            frame,
+            (rect.x + 14.0, rect.y + rect.h / 2.0),
+            13.5,
+            if hovered { colors.text } else { colors.muted },
+            bar,
+        );
+        let base_y = rect.y + (rect.h + s_ascent * 0.72) / 2.0;
+        if need > 0 {
+            let spin = 0.0;
+            crate::view::agents::draw_status_mark(
+                frame,
+                winc_agent::State::Blocked(None),
+                (rect.x + 30.0, rect.y + rect.h / 2.0),
+                11.5,
+                spin,
+                colors,
+                bar,
+            );
+            frame.text(font, (rect.x + 39.0, base_y), &num, colors.warn, bar);
+        } else {
+            frame.text(font, (rect.x + 26.0, base_y), &num, colors.soft, bar);
+        }
+        app.hits.agents.push((rect.intersect(bar), target));
+    }
 }
 
 /// 绘制顶栏两端的窗口按钮（最小化、最大化或还原、关闭），由应用绘制标题栏时才有。
@@ -179,6 +302,49 @@ fn tab_labels(app: &App, frame: &mut Frame<'_>) -> Vec<TabLabel> {
                     (folder, width)
                 });
 
+            let is_agent_doc =
+                app.agents_enabled() && doc.terminal && app.agent_address_for_doc(doc.id).is_some();
+            let is_combined_doc =
+                app.agents_enabled() && app.combined_tab().is_some_and(|t| t.doc == doc.id);
+            if is_agent_doc {
+                let addr = app.agent_address_for_doc(doc.id).unwrap();
+                let st = app
+                    .agents_hub()
+                    .borrow()
+                    .registry()
+                    .get(addr)
+                    .map(winc_agent::Terminal::state)
+                    .unwrap_or(winc_agent::State::Idle);
+                let word = crate::view::agents::state_word(st);
+                let status_w = 12.0 + 4.0 + frame.measure(Font::ui(app.fonts.ui_small), word);
+                let raw_name_w = frame.measure(Font::ui(app.fonts.ui), name).min(240.0);
+                let width = (10.0 + 15.0 + 7.0 + raw_name_w + 8.0 + status_w + TAB_TAIL)
+                    .ceil()
+                    .min(widest);
+                let room = (width - (10.0 + 15.0 + 7.0 + 8.0 + status_w + TAB_TAIL)).max(24.0);
+                let shown = ellipsize(frame, name, app.fonts.ui, room).into_owned();
+                return TabLabel {
+                    width,
+                    elided: shown != name,
+                    name: shown,
+                    folder: None,
+                };
+            }
+            if is_combined_doc {
+                let label = t!("agents-changes-tab");
+                let lw = frame.measure(Font::ui(app.fonts.ui), label);
+                let badge_w = app
+                    .active_agent_changes_badge()
+                    .map_or(0.0, |b| 6.0 + crate::view::agents::measure_diff_nums(app, frame, &b));
+                let width = (10.0 + lw + badge_w + TAB_TAIL).ceil().min(widest);
+                return TabLabel {
+                    width,
+                    name: label.to_owned(),
+                    folder: None,
+                    elided: false,
+                };
+            }
+
             let mut name_width = frame.measure(Font::ui(app.fonts.ui), name);
             if let Some((_, field)) = app.tabs.rename.as_ref().filter(|(id, _)| *id == doc.id) {
                 let edit_w = frame.measure(Font::ui(app.fonts.ui), field.text()) + 16.0;
@@ -321,7 +487,26 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
         }))
         .collect();
     let content = offsets[labels.len()];
-    let overflow = content + BUTTON > area.w;
+    let show_changes_pill = app.agents_enabled()
+        && !app.editor.panes.is_split()
+        && app
+            .combined_tab()
+            .is_none_or(|t| !app.editor.tabs().iter().any(|d| d.id == t.doc));
+    let virtual_changes = if show_changes_pill
+        && let Some(badge) = app.active_agent_changes_badge()
+    {
+        let label = t!("agents-changes-tab");
+        let font = Font::ui(app.fonts.ui);
+        let lw = frame.measure(font, label);
+        let bw = crate::view::agents::measure_diff_nums(app, frame, &badge);
+        let pill_w = (10.0 + lw + 6.0 + bw + 10.0).ceil();
+        Some((badge, pill_w))
+    } else {
+        None
+    };
+    let virtual_w = virtual_changes.as_ref().map_or(0.0, |(_, w)| *w + TAB_GAP);
+    let total_content = content + virtual_w;
+    let overflow = total_content + BUTTON > area.w;
     // 放不下时最右端显示「⌄」，点击后列出全部标签，使滚出可见范围的标签也能直接切换；
     // 新建按钮位于其左侧。
     let list = overflow.then(|| Rect::new(area.right() - BUTTON, button_y, BUTTON, BUTTON));
@@ -351,7 +536,7 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
     let new_tab = if overflow {
         Rect::new(view.right() + 6.0, button_y, BUTTON, BUTTON)
     } else {
-        Rect::new(area.x + content + trailing, button_y, BUTTON, BUTTON)
+        Rect::new(area.x + total_content + trailing, button_y, BUTTON, BUTTON)
     };
 
     let tabs = &mut app.tabs;
@@ -359,7 +544,7 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
     tabs.view = view;
     tabs.new_tab = new_tab;
     tabs.list = list;
-    tabs.content = content;
+    tabs.content = total_content;
 
     // 当前标签或可见宽度改变后（右端按钮展开、收起，窗口缩放），将该标签滚动到可见范围内，
     // 并在两侧留出渐隐区域的宽度。刚打开的标签在展开期间逐帧跟随其右边缘，展开完成后才记为
@@ -560,6 +745,34 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
         }
     }
 
+    // 未打开合并差异标签时，在主窗格标签栏后显示可点击的「改动 +X −Y」胶囊标签。
+    if let Some((badge, pill_w)) = virtual_changes {
+        let colors = crate::view::agents::AgentColors::of(p);
+        let label = t!("agents-changes-tab");
+        let pill_x = view.x - scroll + content + trailing;
+        let pill = Rect::new(pill_x, top, pill_w, TAB_HEIGHT);
+        let visible = pill.intersect(view);
+        if visible.w > 0.0 {
+            let target = crate::app::agents::AgentTarget::ChangesTab;
+            let hovered = app.pointer.hover == Hover::Agent(target.key());
+            if hovered {
+                frame.rect_clipped(pill, 7.0, colors.hover, view);
+            }
+            let tx = ui_text(
+                frame,
+                app,
+                pill.x + 10.0,
+                pill,
+                label,
+                if hovered { p.text } else { p.text_muted },
+                view,
+            );
+            let sbase = ui_baseline(app, pill, app.fonts.ui_small);
+            crate::view::agents::draw_diff_nums(app, frame, colors, tx + 6.0, sbase, &badge, view);
+            app.hits.agents.push((visible, target));
+        }
+    }
+
     draw_button(
         frame,
         p,
@@ -698,6 +911,101 @@ fn draw_tab(
     // 不在前台的窗格的当前标签：底色同样一半深，文字淡一些，看得出哪个窗格在前台。
     let behind = active && app.panes.drawing_background;
 
+    // 启用 Agent 模块时，Agent 终端标签与「改动」标签使用紧凑样式并保留独立关闭按钮。
+    let is_agent_tab =
+        app.agents_enabled() && doc.terminal && app.agent_address_for_doc(doc.id).is_some();
+    let is_combined_tab =
+        app.agents_enabled() && app.combined_tab().is_some_and(|t| t.doc == doc.id);
+    if is_agent_tab || is_combined_tab {
+        let colors = crate::view::agents::AgentColors::of(p);
+        let mark_colors = if active && !behind {
+            colors.on_selected()
+        } else {
+            colors
+        };
+        if marked || behind {
+            frame.rect_clipped(tab, 7.0, colors.selected.alpha(0.5), view);
+        } else if active {
+            frame.rect_clipped(tab, 7.0, colors.selected, view);
+        } else if hovered {
+            frame.rect_clipped(tab, 7.0, colors.hover, view);
+        }
+        let plain = if (active && !behind) || marked {
+            p.text
+        } else {
+            p.text_muted
+        };
+        let close = tab_close(tab);
+        if is_agent_tab {
+            let addr = app.agent_address_for_doc(doc.id).unwrap();
+            let (kind, state) = app
+                .agents_hub()
+                .borrow()
+                .registry()
+                .get(addr)
+                .map_or((None, winc_agent::State::Idle), |t| {
+                    (winc_agent::describe::icon_kind(t), t.state())
+                });
+            let icon_rect = Rect::new(tab.x + 10.0, (tab.y + (tab.h - 15.0) / 2.0).round(), 15.0, 15.0);
+            crate::view::agents::draw_icon(frame, kind, icon_rect, app.metrics.scale, p.text_muted, view);
+            let word = crate::view::agents::state_word(state);
+            let status_color = mark_colors.state_color(state);
+            let word_w = frame.measure(Font::ui(app.fonts.ui_small), word);
+            let status_right = close.x - 6.0;
+            let status_x = status_right - word_w;
+            let mark_cx = status_x - 10.0;
+            let text_x = icon_rect.right() + 7.0;
+            let name_clip = view.intersect(Rect::new(text_x, tab.y, (mark_cx - 10.0 - text_x).max(0.0), tab.h));
+            ui_text(frame, app, text_x, tab, &label.name, plain, name_clip);
+            let spin = if cfg!(test) || !app.animations_on() {
+                0.0
+            } else {
+                crate::icons::spin_turn()
+            };
+            crate::view::agents::draw_status_mark(
+                frame,
+                state,
+                (mark_cx, tab.y + tab.h / 2.0),
+                12.0,
+                spin,
+                mark_colors,
+                view,
+            );
+            label_small_inline(frame, app, status_x, tab, word, status_color, view);
+        } else {
+            let tx = ui_text(frame, app, tab.x + 10.0, tab, &label.name, plain, view);
+            if let Some(badge) = app.active_agent_changes_badge() {
+                let sbase = ui_baseline(app, tab, app.fonts.ui_small);
+                crate::view::agents::draw_diff_nums(app, frame, colors, tx + 6.0, sbase, &badge, view);
+            }
+        }
+        if doc.is_pinned() {
+            let on = app.pointer.hover == Hover::Tab(index, true);
+            if on {
+                frame.rect_clipped(close, close.h / 2.0, p.hover, view);
+            }
+            let color = if on { p.text_muted } else { p.text_dim };
+            icons::pin(frame, center(close), color, view);
+        } else if hovered || active {
+            let on = app.pointer.hover == Hover::Tab(index, true);
+            if active && !behind {
+                if on {
+                    frame.rect_clipped(close, close.h / 2.0, p.hover, view);
+                }
+                let color = if on { p.text } else { p.text_muted };
+                icons::close(frame, center(close), 6.5, color, view);
+            } else {
+                draw_tab_close(frame, p, close, on, view);
+            }
+        }
+        return TabHit {
+            index,
+            tab,
+            close,
+            elided: label.elided,
+        };
+    }
+
     // 当前的是一块带细边的底（颜色由主题定：带一点强调色，其余是凸起的一块灰），悬停只铺浅色。
     if marked || behind {
         frame.rect_clipped(tab, RADIUS_TAB, p.tab_fill.alpha(p.tab_fill.a * 0.5), view);
@@ -815,6 +1123,18 @@ fn draw_tab(
         close,
         elided: label.elided,
     }
+}
+
+fn label_small_inline(
+    frame: &mut Frame<'_>,
+    app: &App,
+    x: f32,
+    row: Rect,
+    text: &str,
+    color: Color,
+    clip: Rect,
+) -> f32 {
+    ui_text_small(frame, app, x, row, text, color, clip)
 }
 
 /// 标签和标签页切换列表中文件名的颜色：文件有 Git 状态时用该状态的颜色（与文件树相同），否则

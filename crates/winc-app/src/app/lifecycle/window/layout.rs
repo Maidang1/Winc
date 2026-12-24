@@ -93,6 +93,11 @@ impl App {
                 status_height,
                 ((self.left_end() - rail_w).max(0.0), sidebar_views),
             );
+            // Noel 列表中侧栏模式栏不再放折叠按钮，标签直接从卡片左边 TAB_INSET 开始。
+            self.layout.sidebar_button = Rect::default();
+            let tabs_x = self.layout.top_bar.x + TAB_INSET;
+            self.layout.tabs.x = tabs_x;
+            self.layout.tabs.w = (self.layout.top_bar.right() - 8.0 - tabs_x).max(0.0);
             self.layout.shift_right(rail_w);
         } else {
             self.layout = Layout::compute(
@@ -155,10 +160,10 @@ impl App {
         self.place_sections();
         self.place_outline();
         self.place_tree_filter();
-        // 搜索和插件页面有自己的内容，不能命中工作区文件树原来的区域。
+        // Agent、搜索和插件页面有自己的内容，不能命中工作区文件树原来的区域。
         if matches!(
             self.panels.sidebar.view,
-            SidebarView::Search | SidebarView::Plugin(_)
+            SidebarView::Agents | SidebarView::Search | SidebarView::Plugin(_)
         ) {
             let tree = self.layout.tree;
             self.layout.tree = Rect::new(tree.x, tree.y, 0.0, 0.0);
@@ -176,6 +181,7 @@ impl App {
     pub(in crate::app) fn place_editor_parts(&mut self) {
         self.select_document_pane();
         self.prepare_preview();
+        self.place_agent_top_controls();
         self.place_terminal_return();
         self.place_toolbar_capsule();
         self.place_plugin_buttons();
@@ -187,10 +193,48 @@ impl App {
         self.place_minimap();
     }
 
-    /// 当前标签是终端或日志时，在标签栏右端留出「移至面板」按钮；终端自己的标签栏不绘制。
+    /// 启用 Agent 模块且当前窗格顶栏贴着编辑区右边缘时，在标签栏右端预留「并排」与折叠后「派发树」按钮宽度。
+    fn place_agent_top_controls(&mut self) {
+        self.agents.top_bar_controls_w = 0.0;
+        if !self.agents_enabled() {
+            return;
+        }
+        let card_right = self.editor_card().right();
+        if (self.layout.top_bar.right() - card_right).abs() > 2.0 {
+            return;
+        }
+        let mut reserved = 0.0_f32;
+        let has_changes =
+            self.active_agent_changes_badge().is_some() || self.agents_side_by_side_active();
+        if has_changes {
+            let side_w = if winc_i18n::t!("agents-side-by-side").is_ascii() {
+                116.0
+            } else {
+                72.0
+            };
+            reserved += side_w + 6.0;
+        }
+        if let Some((total, need, ..)) = self.visible_agent_tree_stats()
+            && total > 1
+            && !self.any_agent_dispatch_panel_visible()
+        {
+            let digits = if need > 0 { need } else { total };
+            let extra = if digits >= 10 { 8.0 } else { 0.0 };
+            reserved += 44.0 + extra + 6.0;
+        }
+        if reserved > 0.0 && self.layout.tabs.w > reserved + TAB_WIDTH_MIN {
+            self.agents.top_bar_controls_w = reserved;
+            self.layout.tabs.w = (self.layout.tabs.w - reserved).max(0.0);
+        }
+    }
+
+    /// 当前标签是终端或日志时，在标签栏右端留出「移至面板」按钮；Agent 终端不显示此按钮。
     fn place_terminal_return(&mut self) {
+        self.layout.terminal_return = Rect::default();
+        if self.active_agent_address().is_some() {
+            return;
+        }
         let l = &mut self.layout;
-        l.terminal_return = Rect::default();
         let movable = self
             .editor
             .active()

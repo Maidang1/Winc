@@ -275,6 +275,26 @@ impl App {
                         self.open_hc_machine_run_dialog(ws.machine);
                     }
                 }
+                MenuCommand::HcMachineNewTerminal => {
+                    if let crate::app::agents::AgentScope::Machine(m) = self.agents.scope.clone() {
+                        self.launch_on_hc_machine(&m, "", None);
+                    }
+                }
+                MenuCommand::HcMachineLaunchClaude => {
+                    if let crate::app::agents::AgentScope::Machine(m) = self.agents.scope.clone() {
+                        self.launch_on_hc_machine(&m, "claude", None);
+                    }
+                }
+                MenuCommand::HcMachineLaunchCodex => {
+                    if let crate::app::agents::AgentScope::Machine(m) = self.agents.scope.clone() {
+                        self.launch_on_hc_machine(&m, "codex", None);
+                    }
+                }
+                MenuCommand::HcMachineRunCustom => {
+                    if let crate::app::agents::AgentScope::Machine(m) = self.agents.scope.clone() {
+                        self.open_hc_machine_run_dialog(m);
+                    }
+                }
                 _ => {}
             },
             MenuTarget::AgentWorkspace(root) => {

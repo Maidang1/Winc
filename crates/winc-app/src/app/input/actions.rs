@@ -809,8 +809,8 @@ impl App {
             StepOut => self.step_debugging(crate::app::debug::Step::Out),
             ToggleBreakpoint => self.toggle_breakpoint(None),
             ShowDebugPanel => self.show_debug_tab(),
-            ShowAgents => self.show_agents_board(),
-            ShowAllWorkspaces => self.toggle_agents_overview(),
+            ShowAgents => self.show_agents_sidebar(),
+            ShowAllWorkspaces => self.show_all_workspaces_sidebar(),
             NextWaitingAgent => self.next_waiting_agent(),
             NewAgent => {
                 self.ensure_agent_commands_probed();
@@ -1253,6 +1253,7 @@ impl App {
             self.set_sidebar(true);
         }
         let focus = match self.panels.sidebar.view {
+            SidebarView::Agents => Focus::AgentQuery,
             SidebarView::Files => Focus::Tree,
             SidebarView::Search => Focus::GlobalQuery,
             SidebarView::Commit => self.commit_view_focus(),

@@ -50,6 +50,11 @@ pub(in crate::view) fn draw_sidebar(app: &mut App, frame: &mut Frame<'_>) {
         app.hits.plugin_sidebar.clear();
     }
 
+    if app.panels.sidebar.view == SidebarView::Agents {
+        crate::view::agents::sidebar::draw_agents_sidebar(app, frame);
+        return;
+    }
+
     if app.panels.sidebar.view == SidebarView::Search {
         let right = if app.editor.workspace.is_some() {
             app.panel_parts().tools[0].0.x - 4.0
@@ -1005,6 +1010,9 @@ fn tree_entry_color(app: &App, entry: &Entry) -> Color {
 pub(in crate::view) fn draw_sidebar_button(app: &App, frame: &mut Frame<'_>) {
     let p = &*app.palette;
     let button = app.layout.sidebar_button;
+    if button.w <= 0.0 || button.h <= 0.0 {
+        return;
+    }
     let open = app.sidebar_open();
 
     let hovered = app.pointer.hover == Hover::SidebarButton;

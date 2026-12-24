@@ -496,29 +496,16 @@ impl App {
                 self.request_redraw();
             }
             Drag::Scrollbar {
-                bar: Scrollbar::AgentsBoard,
+                bar: Scrollbar::AgentsSidebar,
                 grab,
             } => {
-                let area = self.agents.board_area;
-                let max = (self.agents.content.1 - area.h).max(0.0);
-                if let Some(thumb) = scrollbar_thumb(area, self.agents.scroll.1, self.agents.content.1)
-                {
-                    self.agents.scroll.1 =
-                        scroll_for_thumb(area.y, area.h, thumb.h, y, grab, max);
-                }
-                self.request_redraw();
-            }
-            Drag::Scrollbar {
-                bar: Scrollbar::AgentsBoardHorizontal,
-                grab,
-            } => {
-                let area = self.agents.board_area;
-                let max = (self.agents.content.0 - area.w).max(0.0);
+                let area = self.agents.sidebar_area;
+                let max = (self.agents.sidebar_content_h - area.h).max(0.0);
                 if let Some(thumb) =
-                    hscrollbar_thumb(area, self.agents.scroll.0, self.agents.content.0)
+                    scrollbar_thumb(area, self.agents.sidebar_scroll, self.agents.sidebar_content_h)
                 {
-                    self.agents.scroll.0 =
-                        scroll_for_thumb(area.x, area.w, thumb.w, x, grab, max);
+                    self.agents.sidebar_scroll =
+                        scroll_for_thumb(area.y, area.h, thumb.h, y, grab, max);
                 }
                 self.request_redraw();
             }

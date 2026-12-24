@@ -405,6 +405,7 @@ impl App {
             return;
         }
         let focus = match (self.panels.sidebar.visible, self.panels.sidebar.view) {
+            (true, SidebarView::Agents) => Focus::AgentQuery,
             (true, SidebarView::Files) => Focus::Tree,
             (true, SidebarView::Search) => Focus::GlobalQuery,
             (true, SidebarView::Commit) => self.commit_view_focus(),

@@ -438,11 +438,7 @@ impl App {
             }
             let live_count = reg
                 .iter()
-                .filter(|t| {
-                    t.live
-                        && t.machine() == Some(name.as_str())
-                        && winc_agent::tree::is_candidate(t, reg.terminals())
-                })
+                .filter(|t| t.live && t.machine() == Some(name.as_str()))
                 .count();
             let waiting = reg
                 .iter()
@@ -541,12 +537,12 @@ impl App {
             }
         }
 
-        // 列出该机器上的所有候选终端（存活且需关注/运行中优先，已结束靠后）。
+        // 列出该机器上的所有存活终端（含持久 shell）及已结束的 agent（存活且需关注/运行中优先，已结束靠后）。
         let mut terms: Vec<&winc_agent::Terminal> = reg
             .iter()
             .filter(|t| {
                 t.machine() == Some(machine)
-                    && winc_agent::tree::is_candidate(t, reg.terminals())
+                    && (t.live || winc_agent::tree::is_candidate(t, reg.terminals()))
             })
             .collect();
         terms.sort_by_key(|t| {
@@ -1282,6 +1278,28 @@ impl App {
                         && active.machine == from
                     {
                         active.machine = new_name.clone();
+                    }
+                    if let crate::app::agents::AgentScope::RemoteWorkspace(ws) =
+                        &mut self.agents.scope
+                        && ws.machine == from
+                    {
+                        ws.machine = new_name.clone();
+                    } else if let crate::app::agents::AgentScope::Machine(m) =
+                        &mut self.agents.scope
+                        && *m == from
+                    {
+                        *m = new_name.clone();
+                    }
+                    if let Some(crate::app::agents::AgentScope::RemoteWorkspace(ws)) =
+                        self.agents.slot_scope.as_mut()
+                        && ws.machine == from
+                    {
+                        ws.machine = new_name.clone();
+                    } else if let Some(crate::app::agents::AgentScope::Machine(m)) =
+                        self.agents.slot_scope.as_mut()
+                        && *m == from
+                    {
+                        *m = new_name.clone();
                     }
                     self.update_state(move |s| s.agents.rename_hc_machine(&from, &new_name));
                     self.agents_hub().borrow_mut().refresh_machines();

@@ -333,14 +333,7 @@ impl App {
         ) || matches!(target, Target::BlameOpen(_))
             || matches!(target, Target::InlineBlame(_)) && self.command_held()
             || matches!(target, Target::PluginNote(key) if self.plugin_note_clickable(key))
-            || matches!(
-                target,
-                Target::Agent(idx)
-                    if !matches!(
-                        self.hits.agents.get(idx).map(|(_, t)| t),
-                        Some(crate::app::agents::AgentTarget::QueryField)
-                    )
-            )
+            || matches!(target, Target::Agent(_))
             || self.terminal.link.is_some()
             || self.pointer.link.is_some()
             || self.page_link_hovered()
@@ -357,17 +350,7 @@ impl App {
         } else if self.picture_pannable() && matches!(target, Target::Picture) {
             // 图片超出预览区域时可以按住拖动。
             CursorIcon::Grab
-        } else if in_text
-            || in_field
-            || matches!(
-                target,
-                Target::Agent(idx)
-                    if matches!(
-                        self.hits.agents.get(idx).map(|(_, t)| t),
-                        Some(crate::app::agents::AgentTarget::QueryField)
-                    )
-            )
-        {
+        } else if in_text || in_field || matches!(target, Target::AgentQuery) {
             CursorIcon::Text
         } else {
             CursorIcon::Default
