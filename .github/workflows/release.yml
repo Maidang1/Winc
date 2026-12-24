@@ -82,7 +82,7 @@ jobs:
     runs-on: >-
       ${{ (inputs.macos_runner == 'avrea'
       || (inputs.macos_runner != 'github' && vars.RELEASE_MACOS_RUNNER == 'avrea'))
-      && 'avrea-macos-26-8-vcpu' || 'macos-26' }}
+      && 'avrea-macos-26-8-vcpu' || 'macos-15' }}
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
@@ -205,7 +205,7 @@ jobs:
       runner: >-
         ${{ (inputs.macos_runner == 'avrea'
         || (inputs.macos_runner != 'github' && vars.RELEASE_MACOS_RUNNER == 'avrea'))
-        && 'avrea-macos-26-8-vcpu' || 'macos-26' }}
+        && 'avrea-macos-26-8-vcpu' || 'macos-15' }}
       environment: ${{ needs.prepare.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     secrets: inherit
 
@@ -222,7 +222,7 @@ jobs:
       runner: >-
         ${{ (inputs.macos_runner == 'avrea'
         || (inputs.macos_runner != 'github' && vars.RELEASE_MACOS_RUNNER == 'avrea'))
-        && 'avrea-macos-26-8-vcpu' || 'macos-26' }}
+        && 'avrea-macos-26-8-vcpu' || 'macos-15' }}
       environment: ${{ needs.prepare.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     secrets: inherit
 
