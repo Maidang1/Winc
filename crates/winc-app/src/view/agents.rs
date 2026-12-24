@@ -224,6 +224,38 @@ pub(in crate::view) fn draw_overview_if_open(
     true
 }
 
+/// 绘制简洁的服务器/SSH 远端主机图标（上下两层机架框加状态圆点）。
+pub(crate) fn draw_server_icon(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    size: f32,
+    color: Color,
+    clip: Rect,
+) {
+    let s = size / 16.0;
+    let x0 = center.0 - size / 2.0;
+    let y0 = center.1 - size / 2.0;
+    let sw = (1.25 * s).max(1.0);
+    let style = cpui_render::StrokeStyle::new(sw);
+    let top = Rect::new(x0 + 1.5 * s, y0 + 2.5 * s, 13.0 * s, 4.6 * s);
+    let bot = Rect::new(x0 + 1.5 * s, y0 + 8.9 * s, 13.0 * s, 4.6 * s);
+    frame.stroke_rounded(top, (1.4 * s).max(0.8), style, color, clip);
+    frame.stroke_rounded(bot, (1.4 * s).max(0.8), style, color, clip);
+    let dot = (1.4 * s).max(1.2);
+    frame.rect_clipped(
+        Rect::new(x0 + 3.6 * s, y0 + 4.8 * s - dot / 2.0, dot, dot),
+        dot / 2.0,
+        color,
+        clip,
+    );
+    frame.rect_clipped(
+        Rect::new(x0 + 3.6 * s, y0 + 11.2 * s - dot / 2.0, dot, dot),
+        dot / 2.0,
+        color,
+        clip,
+    );
+}
+
 /// 绘制与设计稿 `I.tree` 一致的派发树图标（左侧 1 个节点连向右侧 2 个子节点）。
 pub(crate) fn draw_tree_icon(
     frame: &mut Frame<'_>,
@@ -462,7 +494,10 @@ fn draw_agent_term_header(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut meta = format!("{kind} · {cwd_label}");
+        let mut meta = match term.machine() {
+            Some(machine) => format!("{machine} · {kind} · {cwd_label}"),
+            None => format!("{kind} · {cwd_label}"),
+        };
         if let Some(parent_addr) = term.parent.as_deref() {
             let parent_name = reg
                 .get(parent_addr)

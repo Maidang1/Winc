@@ -243,7 +243,9 @@ pub(crate) fn worktree_of(term: &Terminal, cache: &ChangesCache) -> PathBuf {
 pub(crate) fn worktree_counts(reg: &Registry, cache: &ChangesCache) -> HashMap<PathBuf, usize> {
     let mut counts = HashMap::new();
     for term in reg.iter() {
-        if !winc_agent::tree::is_candidate(term, reg.terminals()) {
+        if !winc_agent::tree::is_local(&term.address)
+            || !winc_agent::tree::is_candidate(term, reg.terminals())
+        {
             continue;
         }
         *counts.entry(worktree_of(term, cache)).or_insert(0) += 1;
@@ -257,6 +259,9 @@ pub(crate) fn node_badge(
     cache: &ChangesCache,
     counts: &HashMap<PathBuf, usize>,
 ) -> Option<ChangesBadge> {
+    if !winc_agent::tree::is_local(&term.address) {
+        return None;
+    }
     let wt = worktree_of(term, cache);
     if counts.get(&wt).copied().unwrap_or(0) != 1 {
         return None;
@@ -282,6 +287,9 @@ pub(crate) fn shared_header_badges(
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for term in terms {
+        if !winc_agent::tree::is_local(&term.address) {
+            continue;
+        }
         let wt = worktree_of(term, cache);
         if counts.get(&wt).copied().unwrap_or(0) <= 1 || !seen.insert(wt.clone()) {
             continue;
@@ -317,7 +325,10 @@ impl App {
         let dirs: Vec<PathBuf> = hub
             .registry()
             .iter()
-            .filter(|t| winc_agent::tree::is_candidate(t, hub.registry().terminals()))
+            .filter(|t| {
+                winc_agent::tree::is_local(&t.address)
+                    && winc_agent::tree::is_candidate(t, hub.registry().terminals())
+            })
             .map(|t| {
                 t.foreground
                     .as_ref()
@@ -332,6 +343,10 @@ impl App {
     /// 打开指定 agent 所在工作树的改动：若就是当前窗口仓库则切到提交视图；否则打开独立工作树
     /// 差异标签，不切换当前窗口目录。
     pub(crate) fn open_agent_changes(&mut self, address: &str) {
+        if !winc_agent::tree::is_local(address) {
+            self.notify(NoticeKind::Info, t!("agents-remote-changes-unsupported"));
+            return;
+        }
         let wt = {
             let hub = self.agents_hub();
             let hub = hub.borrow();
@@ -528,5 +543,38 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&ws);
         let _ = std::fs::remove_dir_all(&wt);
+    }
+
+    #[test]
+    fn remote_terminals_skip_local_worktree_counts_and_badges() {
+        let mut cache = ChangesCache::default();
+        let dir = PathBuf::from("/wt/shared");
+        cache.insert_for_test(
+            &dir,
+            WorktreeDiffSummary {
+                root: dir.clone(),
+                added: 9,
+                deleted: 1,
+                untracked: 0,
+                includes_committed: false,
+                base_ref: "HEAD".into(),
+                files: Vec::new(),
+            },
+        );
+        let mut reg = Registry::new();
+        reg.replace(
+            vec![
+                sample_term("t1", "/wt/shared"),
+                sample_term("vps/t2", "/wt/shared"),
+            ],
+            1,
+        );
+        let counts = worktree_counts(&reg, &cache);
+        let local = reg.get("t1").unwrap();
+        let remote = reg.get("vps/t2").unwrap();
+        assert_eq!(counts.values().copied().sum::<usize>(), 1);
+        assert!(node_badge(local, &cache, &counts).is_some());
+        assert!(node_badge(remote, &cache, &counts).is_none());
+        assert!(shared_header_badges(&[remote], &cache, &counts).is_empty());
     }
 }

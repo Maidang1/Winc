@@ -349,6 +349,9 @@ impl Action {
             | NextWaitingAgent
             | NewAgent
             | ToggleDispatchTree
+            | HcMachines
+            | HcMachineAdd
+            | HcMachineTerminal
             | SendHttpRequest
             | ClearTerminal
             | TerminalCopy
@@ -510,7 +513,10 @@ impl Action {
             | Action::ShowAllWorkspaces
             | Action::NextWaitingAgent
             | Action::NewAgent
-            | Action::ToggleDispatchTree => Some(Module::Agents),
+            | Action::ToggleDispatchTree
+            | Action::HcMachines
+            | Action::HcMachineAdd
+            | Action::HcMachineTerminal => Some(Module::Agents),
             Action::RemoteConnect | Action::RemoteDisconnect | Action::RemoteForwardPort => {
                 Some(Module::Remote)
             }

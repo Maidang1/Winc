@@ -672,6 +672,19 @@ impl App {
             MenuTarget::AgentWorkspace(_) => {
                 vec![MenuEntry::Item(MenuCommand::AgentRemoveWorkspace, true)]
             }
+            MenuTarget::AgentMachine(_) => vec![
+                MenuEntry::Item(MenuCommand::HcMachineNewTerminal, true),
+                MenuEntry::Item(MenuCommand::HcMachineLaunchClaude, true),
+                MenuEntry::Item(MenuCommand::HcMachineLaunchCodex, true),
+                MenuEntry::Item(MenuCommand::HcMachineRunCustom, true),
+                MenuEntry::Item(MenuCommand::HcMachineOpenPicker, true),
+                MenuEntry::Separator,
+                MenuEntry::Item(MenuCommand::HcMachineConnect, true),
+                MenuEntry::Item(MenuCommand::HcMachineLogin, true),
+                MenuEntry::Item(MenuCommand::HcMachineUpdate, true),
+                MenuEntry::Item(MenuCommand::HcMachineRename, true),
+                MenuEntry::Item(MenuCommand::HcMachineRemove, true),
+            ],
             MenuTarget::AuxTab(tab) => {
                 let mut menu = vec![MenuEntry::Item(
                     MenuCommand::MoveAuxTabs(!self.aux_tab_right(*tab)),

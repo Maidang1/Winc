@@ -6,6 +6,7 @@
 pub(crate) mod changes;
 pub(crate) mod hub;
 pub(crate) mod input;
+pub(crate) mod machines;
 pub(crate) mod open;
 pub(crate) mod ownership;
 
@@ -99,6 +100,16 @@ pub(crate) enum AgentTarget {
         /// 目标终端地址。
         address: String,
     },
+    /// 打开 HC 远端机器管理面板。
+    HcMachines,
+    /// 打开「添加 HC 远端主机」对话框。
+    HcMachineAdd,
+    /// 点击左侧栏或总览中的某个 HC 远端机器。
+    Machine(String),
+    /// 在指定 HC 远端机器上新建持久 shell。
+    MachineNewTerminal(String),
+    /// 在终端中交互登录指定 HC 远端机器。
+    MachineLogin(String),
 }
 
 impl AgentTarget {
@@ -153,6 +164,20 @@ impl AgentTarget {
                 }
                 mix(&mut h, b"|");
                 mix(&mut h, address.as_bytes());
+            }
+            Self::HcMachines => mix(&mut h, b"hc-machines"),
+            Self::HcMachineAdd => mix(&mut h, b"hc-machine-add"),
+            Self::Machine(name) => {
+                mix(&mut h, b"machine:");
+                mix(&mut h, name.as_bytes());
+            }
+            Self::MachineNewTerminal(name) => {
+                mix(&mut h, b"machine-term:");
+                mix(&mut h, name.as_bytes());
+            }
+            Self::MachineLogin(name) => {
+                mix(&mut h, b"machine-login:");
+                mix(&mut h, name.as_bytes());
             }
         }
         h
@@ -221,6 +246,12 @@ pub(crate) struct AgentState {
     pub(crate) pending_kill: Option<String>,
     /// 正在等待 `terminal.kill` / `terminal.interrupt` 应答的请求说明。
     pub(crate) pending_actions: HashMap<RequestId, (bool, String)>,
+    /// 正在等待 `machine.add` 应答的请求。
+    pub(crate) pending_machine_add: Option<(RequestId, winc_agent::MachineAddParams)>,
+    /// 正在等待 `machine.connect` / `machine.rename` / `machine.rm` 应答的请求。
+    pub(crate) pending_machine_actions: HashMap<RequestId, (machines::MachineOp, String)>,
+    /// 等待用户确认移除的 HC 远端机器名。
+    pub(crate) pending_machine_remove: Option<String>,
 }
 
 impl Default for AgentState {
@@ -256,6 +287,9 @@ impl Default for AgentState {
             pending_reads: HashMap::new(),
             pending_kill: None,
             pending_actions: HashMap::new(),
+            pending_machine_add: None,
+            pending_machine_actions: HashMap::new(),
+            pending_machine_remove: None,
         }
     }
 }
@@ -728,6 +762,7 @@ impl App {
             Some(_) => {
                 let next = now + ELAPSED_TICK;
                 self.agents.next_elapsed_tick = Some(next);
+                self.agents_hub().borrow_mut().refresh_machines();
                 self.request_redraw();
                 Some(next)
             }
@@ -745,6 +780,9 @@ impl App {
         self.receive_agents_responses();
         if changed {
             self.sync_terminal_editor_titles();
+            if self.overlays.picker.open && self.overlays.picker.hc_machines().is_some() {
+                self.hc_machines_picker_refresh();
+            }
             if self.agents_enabled() && self.agents_view_visible() {
                 self.request_redraw();
             }

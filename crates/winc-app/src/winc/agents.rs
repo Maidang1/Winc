@@ -18,6 +18,11 @@ impl Winc {
             if changed {
                 slot.app.sync_terminal_editor_titles();
                 slot.app.refresh_visible_agent_changes();
+                if slot.app.overlays.picker.open && slot.app.overlays.picker.hc_machines().is_some()
+                {
+                    slot.app.hc_machines_picker_refresh();
+                    slot.app.request_redraw();
+                }
             }
         }
         if changed {

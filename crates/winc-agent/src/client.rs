@@ -15,10 +15,10 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::Terminal;
+use crate::{Machine, MachineAddParams, Terminal};
 use crate::protocol::{
-    self, Event, Message, ReadOutput, RunParams, decode_hello, decode_line, decode_read_result,
-    decode_run_result, decode_subscribe,
+    self, Event, Message, ReadOutput, RunParams, decode_hello, decode_line, decode_machine,
+    decode_machine_list, decode_read_result, decode_run_result, decode_subscribe,
 };
 
 /// RPC 请求编号。
@@ -78,6 +78,27 @@ pub enum RpcRequest {
         /// 终端地址。
         terminal: String,
     },
+    /// 列出已添加的远端机器。
+    MachineList,
+    /// 添加一台远端机器。
+    MachineAdd(MachineAddParams),
+    /// 立即重连指定远端机器。
+    MachineConnect {
+        /// 远端机器名称。
+        machine: String,
+    },
+    /// 重命名远端机器。
+    MachineRename {
+        /// 当前名称。
+        machine: String,
+        /// 新名称。
+        new_name: String,
+    },
+    /// 移除远端机器（其上终端保持运行）。
+    MachineRemove {
+        /// 远端机器名称。
+        machine: String,
+    },
 }
 
 /// RPC 请求的成功返回值。
@@ -87,7 +108,11 @@ pub enum RpcResponse {
     Run(Box<Terminal>),
     /// `terminal.read` 返回的输出。
     Read(ReadOutput),
-    /// `terminal.kill` / `terminal.interrupt` 成功完成。
+    /// `machine.list` 返回的远端机器列表。
+    Machines(Vec<Machine>),
+    /// `machine.add` / `machine.connect` / `machine.rename` 返回的机器记录。
+    Machine(Box<Machine>),
+    /// `terminal.kill` / `terminal.interrupt` / `machine.rm` 成功完成。
     Ok,
 }
 
@@ -96,6 +121,8 @@ pub enum RpcResponse {
 pub enum ClientEvent {
     /// 连接状态变化。
     State(ConnectionState),
+    /// 连接建立时顺带拉取的远端机器列表。
+    Machines(Vec<Machine>),
     /// `events.subscribe` 返回的完整快照。
     Snapshot {
         /// 快照对应的序号。
@@ -230,6 +257,24 @@ impl Control {
         drop(self.wake_wait.1.wait_while(guard, |_| {
             !self.is_stopped() && self.recheck_epoch() == seen_recheck
         }));
+    }
+
+    fn register_child(
+        &self,
+        slot: &Mutex<Option<Arc<Mutex<Option<Child>>>>>,
+        child_arc: &Arc<Mutex<Option<Child>>>,
+    ) -> bool {
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_stopped() {
+            drop(guard);
+            if let Some(mut child) = child_arc.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return false;
+        }
+        *guard = Some(Arc::clone(child_arc));
+        true
     }
 
     fn kill_slot(slot: &Mutex<Option<Arc<Mutex<Option<Child>>>>>) {
@@ -407,6 +452,9 @@ fn run_event_loop(config: &ClientConfig, queue: &Queue, control: &Control) {
             control.wait_for_recheck(recheck_epoch);
             continue;
         };
+        if control.is_stopped() {
+            break;
+        }
 
         if lost_since.is_none() {
             queue.push(ClientEvent::State(ConnectionState::Connecting));
@@ -441,10 +489,10 @@ fn run_event_loop(config: &ClientConfig, queue: &Queue, control: &Control) {
         };
 
         let child_arc = Arc::new(Mutex::new(Some(child)));
-        *control
-            .event_child
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&child_arc));
+        if !control.register_child(&control.event_child, &child_arc) {
+            drop(stdin);
+            break;
+        }
 
         // 启动心跳看门狗：在指定时间内没收到任何消息时强制结束子进程以解除 read_line 阻塞。
         let last_rx = Arc::new(Mutex::new(Instant::now()));
@@ -571,7 +619,29 @@ fn stream_session(
         return SessionOutcome::Incompatible(hello.version);
     }
 
-    if write_line(stdin, &protocol::encode_events_subscribe(2)).is_err() {
+    if hello.supports_machines() {
+        if write_line(stdin, &protocol::encode_machine_list(2)).is_err() {
+            return SessionOutcome::Disconnected { was_ready: false };
+        }
+        loop {
+            line.clear();
+            let Ok(n) = reader.read_line(&mut line) else {
+                return SessionOutcome::Disconnected { was_ready: false };
+            };
+            if n == 0 || control.is_stopped() {
+                return SessionOutcome::Disconnected { was_ready: false };
+            }
+            *last_rx.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+            if let Some(Message::Response { id: 2, result }) = decode_line(&line) {
+                if let Some(machines) = result.ok().and_then(|v| decode_machine_list(&v)) {
+                    queue.push(ClientEvent::Machines(machines));
+                }
+                break;
+            }
+        }
+    }
+
+    if write_line(stdin, &protocol::encode_events_subscribe(3)).is_err() {
         return SessionOutcome::Disconnected { was_ready: false };
     }
     loop {
@@ -583,7 +653,7 @@ fn stream_session(
             return SessionOutcome::Disconnected { was_ready: false };
         }
         *last_rx.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-        if let Some(Message::Response { id: 2, result }) = decode_line(&line) {
+        if let Some(Message::Response { id: 3, result }) = decode_line(&line) {
             match result.ok().and_then(|v| decode_subscribe(&v)) {
                 Some((seq, terminals)) => {
                     queue.push(ClientEvent::Snapshot { seq, terminals });
@@ -635,6 +705,9 @@ impl RpcConn {
             .clone()
             .or_else(|| resolve_hc(config, control))
             .ok_or_else(|| "hc not found".to_owned())?;
+        if control.is_stopped() {
+            return Err("client stopped".to_owned());
+        }
         let mut child = spawn_hc(&path, &config.args).map_err(|e| e.to_string())?;
         let mut stdin = child
             .stdin
@@ -645,7 +718,10 @@ impl RpcConn {
             .take()
             .ok_or_else(|| "missing stdout".to_owned())?;
         let child_arc = Arc::new(Mutex::new(Some(child)));
-        *control.rpc_child.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&child_arc));
+        if !control.register_child(&control.rpc_child, &child_arc) {
+            drop(stdin);
+            return Err("client stopped".to_owned());
+        }
 
         let (tx, rx) = mpsc::channel();
         let _ = std::thread::Builder::new()
@@ -731,6 +807,13 @@ fn encode_rpc(id: RequestId, req: &RpcRequest) -> String {
         }
         RpcRequest::Kill { terminal } => protocol::encode_terminal_kill(id, terminal),
         RpcRequest::Interrupt { terminal } => protocol::encode_terminal_interrupt(id, terminal),
+        RpcRequest::MachineList => protocol::encode_machine_list(id),
+        RpcRequest::MachineAdd(params) => protocol::encode_machine_add(id, params),
+        RpcRequest::MachineConnect { machine } => protocol::encode_machine_connect(id, machine),
+        RpcRequest::MachineRename { machine, new_name } => {
+            protocol::encode_machine_rename(id, machine, new_name)
+        }
+        RpcRequest::MachineRemove { machine } => protocol::encode_machine_rm(id, machine),
     }
 }
 
@@ -742,7 +825,26 @@ fn decode_rpc(req: &RpcRequest, val: &winc_config::Json) -> Result<RpcResponse, 
         RpcRequest::Read { .. } => decode_read_result(val)
             .map(RpcResponse::Read)
             .ok_or_else(|| "invalid terminal.read response".to_owned()),
-        RpcRequest::Kill { .. } | RpcRequest::Interrupt { .. } => Ok(RpcResponse::Ok),
+        RpcRequest::MachineList => decode_machine_list(val)
+            .map(RpcResponse::Machines)
+            .ok_or_else(|| "invalid machine.list response".to_owned()),
+        RpcRequest::MachineAdd(_)
+        | RpcRequest::MachineConnect { .. }
+        | RpcRequest::MachineRename { .. } => decode_machine(val)
+            .map(|m| RpcResponse::Machine(Box::new(m)))
+            .ok_or_else(|| "invalid machine response".to_owned()),
+        RpcRequest::Kill { .. }
+        | RpcRequest::Interrupt { .. }
+        | RpcRequest::MachineRemove { .. } => Ok(RpcResponse::Ok),
+    }
+}
+
+fn rpc_timeout_for(config: &ClientConfig, req: &RpcRequest) -> Duration {
+    match req {
+        RpcRequest::MachineAdd(_) | RpcRequest::MachineConnect { .. } => {
+            config.request_timeout.saturating_mul(3)
+        }
+        _ => config.request_timeout,
     }
 }
 
@@ -771,7 +873,7 @@ fn run_rpc_loop(
                 }
             }
             let c = conn.as_mut().unwrap();
-            let deadline = Instant::now() + config.request_timeout;
+            let deadline = Instant::now() + rpc_timeout_for(config, &req);
             if let Err(err) = write_line(&mut c.stdin, &encoded) {
                 last_err = Some(err.to_string());
                 if let Some(old) = conn.take() {
@@ -1087,7 +1189,8 @@ for line in sys.stdin:
         let run_id = client
             .request(RpcRequest::Run(RunParams {
                 argv: vec!["claude".into()],
-                cwd: PathBuf::from("/repo"),
+                cwd: Some(PathBuf::from("/repo")),
+                on: None,
                 size: Some((100, 30)),
                 name: None,
             }))
@@ -1132,6 +1235,126 @@ for line in sys.stdin:
         assert!(matches!(timeout_res, Err(msg) if msg.contains("timed out")));
 
         client.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streams_machines_and_handles_machine_rpcs() {
+        let dir = temp_dir("machines");
+        let script = write_script(
+            &dir,
+            "fake-hc",
+            r#"#!/usr/bin/env python3
+import sys, json, time
+for line in sys.stdin:
+    req = json.loads(line)
+    m = req.get("method")
+    rid = req.get("id")
+    p = req.get("params", {})
+    if m == "hello":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"version":"0.1.23","methods":["hello","events.subscribe","terminal.run","terminal.read","terminal.kill","terminal.interrupt","machine.list","machine.add","machine.connect","machine.rename","machine.rm"]}}), flush=True)
+    elif m == "events.subscribe":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"seq":0,"terminals":[{"address":"vps/t1","argv":[],"cwd":"/home/u","state":"live","created_ms":1,"reported":False,"turn":0}]}}), flush=True)
+        time.sleep(10)
+    elif m == "machine.list":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"machines":[{"name":"vps","target":"u@vps","id":"id1","host":"vps-h","version":"0.1.23","state":"connected","via":False}]}}), flush=True)
+    elif m == "machine.add":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"name":p.get("name") or "box","target":p.get("target") or "","id":"id2","host":"box-h","version":"0.1.23"}}), flush=True)
+    elif m == "machine.connect":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"name":p["machine"],"target":"u@vps","id":"id1","host":"vps-h","version":"0.1.23","state":"needs_login","why":"auth"}}), flush=True)
+    elif m == "machine.rename":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"name":p["new_name"],"target":"u@vps","id":"id1","host":"vps-h","version":"0.1.23"}}), flush=True)
+    elif m == "machine.rm":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{}}), flush=True)
+"#,
+        );
+        let cfg = ClientConfig::new(move || Some(script.clone()));
+        let mut client = Client::start(cfg, || {});
+
+        let mut all = Vec::new();
+        wait_for(Duration::from_secs(6), || {
+            all.extend(client.drain());
+            all.iter()
+                .any(|e| matches!(e, ClientEvent::State(ConnectionState::Ready)))
+                .then_some(())
+        });
+        assert!(all.iter().any(|e| matches!(e, ClientEvent::Machines(ms) if ms.len() == 1 && ms[0].name == "vps")));
+
+        let list_id = client.request(RpcRequest::MachineList).unwrap();
+        let add_id = client
+            .request(RpcRequest::MachineAdd(MachineAddParams {
+                target: Some("u@box".into()),
+                name: Some("box".into()),
+                via: None,
+                session: None,
+                temporary: false,
+            }))
+            .unwrap();
+        let conn_id = client
+            .request(RpcRequest::MachineConnect {
+                machine: "vps".into(),
+            })
+            .unwrap();
+        let ren_id = client
+            .request(RpcRequest::MachineRename {
+                machine: "vps".into(),
+                new_name: "prod".into(),
+            })
+            .unwrap();
+        let rm_id = client
+            .request(RpcRequest::MachineRemove {
+                machine: "box".into(),
+            })
+            .unwrap();
+
+        wait_for(Duration::from_secs(6), || {
+            all.extend(client.drain());
+            let got = |id| {
+                all.iter()
+                    .any(|e| matches!(e, ClientEvent::Response { id: r, .. } if *r == id))
+            };
+            (got(list_id) && got(add_id) && got(conn_id) && got(ren_id) && got(rm_id)).then_some(())
+        });
+
+        let find = |id| {
+            all.iter()
+                .find_map(|e| match e {
+                    ClientEvent::Response { id: r, result } if *r == id => Some(result.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(matches!(find(list_id), Ok(RpcResponse::Machines(ms)) if ms.len() == 1));
+        assert!(matches!(find(add_id), Ok(RpcResponse::Machine(m)) if m.name == "box" && m.state == crate::MachineState::Connected));
+        assert!(matches!(find(conn_id), Ok(RpcResponse::Machine(m)) if m.state == crate::MachineState::NeedsLogin));
+        assert!(matches!(find(ren_id), Ok(RpcResponse::Machine(m)) if m.name == "prod"));
+        assert!(matches!(find(rm_id), Ok(RpcResponse::Ok)));
+
+        client.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_returns_promptly_when_stopped_during_lookup() {
+        let dir = temp_dir("stop-race");
+        let script = write_script(
+            &dir,
+            "fake-hc",
+            "#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n",
+        );
+        let cfg = ClientConfig::new(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            Some(script.clone())
+        });
+        let start = Instant::now();
+        let mut client = Client::start(cfg, || {});
+        std::thread::sleep(Duration::from_millis(20));
+        client.stop();
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "Client::stop() hung for {:?}",
+            start.elapsed()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

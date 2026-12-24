@@ -177,6 +177,8 @@ pub enum UserEvent {
     AgentCommandsProbed(Vec<agents::AgentLaunchItem>),
     /// 结束 agent 确认框的结果。
     AgentKillConfirmed(bool),
+    /// 移除 HC 远端机器确认框的结果。
+    HcMachineRemoveConfirmed(bool),
     /// 后台完成服务器查找、项目估算或进程采样。
     LspTask(Box<lsp::Background>),
     /// 终端安装结束后，在原主机重新检查语言服务器。

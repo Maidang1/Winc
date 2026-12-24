@@ -507,6 +507,9 @@ impl Action {
             NextWaitingAgent => "tiaodaoxiayigedengnichulideagent tdxygdncldeagent",
             NewAgent => "qidongagent qdagent",
             ToggleDispatchTree => "qiehuanpaifashumianban qhpfsmb paifashu pfs",
+            HcMachines => "hcyuanchengzhuji hcyczj hcssh ssh",
+            HcMachineAdd => "hctianjiayuanchengzhuji hctjyczj hctjssh",
+            HcMachineTerminal => "hczaiyuanchengzhujixinjianchijiuzhongduan hcxjzd hcsshzd",
         }
     }
 }

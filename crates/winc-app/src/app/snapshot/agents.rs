@@ -468,3 +468,97 @@ fn agent_views_hide_status_bar_breadcrumbs() {
     app.agents.overview = true;
     assert!(app.crumbs().is_empty(), "overview must hide status crumb");
 }
+
+#[test]
+fn hc_remote_machines_render_in_rail_overview_and_picker() {
+    use winc_agent::{Machine, MachineState};
+
+    for dark in [false, true] {
+        let mut app = blank_app(dark);
+        enable_agents(&mut app);
+        let root_dir = sample_folder(if dark {
+            "agents-hc-dark"
+        } else {
+            "agents-hc-light"
+        });
+        app.open_folder_now(&root_dir);
+        app.agents_hub().borrow_mut().set_machines_for_test(vec![
+            Machine {
+                name: "cage".into(),
+                target: "ssh cage".into(),
+                host: "lima-cage".into(),
+                id: "m1".into(),
+                state: MachineState::Connected,
+                version: "0.1.23".into(),
+                via: true,
+                temporary: false,
+                session: None,
+                why: None,
+                since_ms: None,
+            },
+            Machine {
+                name: "10.36.30.35".into(),
+                target: "liuwei@10.36.30.35".into(),
+                host: "n36-030-035".into(),
+                id: "m2".into(),
+                state: MachineState::NeedsLogin,
+                version: "0.1.23".into(),
+                via: false,
+                temporary: false,
+                session: None,
+                why: Some("password required".into()),
+                since_ms: None,
+            },
+        ]);
+        app.agents_hub().borrow_mut().replace_for_test(
+            vec![
+                mk_term("t1", None, root_dir.to_str().unwrap(), "working", 100, true),
+                mk_term("cage/t9", None, "/home/cage", "working", 200, true),
+            ],
+            1,
+        );
+        app.agents_hub()
+            .borrow_mut()
+            .set_state_for_test(ConnectionState::Ready);
+
+        // 总览中应同时出现本机泳道、远端机器入口与「+ HC 主机」按钮。
+        app.agents.overview = true;
+        paint(&mut app);
+        assert!(app
+            .hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::HcMachines)));
+        assert!(app
+            .hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::HcMachineAdd)));
+        assert!(app
+            .hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::Machine(n) if n == "cage")));
+        assert!(app
+            .hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::MachineLogin(n) if n == "10.36.30.35")));
+        assert!(app
+            .hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::OpenAgent { root: None, address } if address == "cage/t9")));
+
+        // 打开 HC 远程主机面板并绘制（避免测试启动真实 hc 进程）。
+        app.agents.connected = true;
+        app.open_hc_machines_picker();
+        paint(&mut app);
+        app.close_picker();
+
+        // 验证 3 输入框 + 复选框的添加远端主机对话框在明暗主题下均能正常绘制。
+        app.open_hc_machine_add_dialog(Some("u@vps".into()));
+        paint(&mut app);
+        let _ = std::fs::remove_dir_all(&root_dir);
+    }
+}

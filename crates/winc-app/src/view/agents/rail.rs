@@ -35,12 +35,25 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
             .cloned()
             .collect()
     };
+    let machines = app.hc_all_machines();
+    let mut machine_counts: Vec<(usize, usize)> = vec![(0, 0); machines.len()];
     for term in &candidates {
         let st = term.state();
         let waiting = st.needs_attention();
         let running = st == winc_agent::State::Working;
         if waiting {
             total_waiting += 1;
+        }
+        if let Some(m) = term.machine() {
+            if let Some(idx) = machines.iter().position(|(name, _)| name == m) {
+                if waiting {
+                    machine_counts[idx].0 += 1;
+                }
+                if running {
+                    machine_counts[idx].1 += 1;
+                }
+            }
+            continue;
         }
         if let Some(owner) = app.agent_owner_in(term, &ws_pairs) {
             let c = crate::app::agents::ownership::canonical(&owner);
@@ -109,9 +122,18 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
         .map(|p| crate::app::agents::ownership::canonical(p))
         .collect();
     let initials_font = Font::ui(app.fonts.initials);
+    // 底部预留 HC 远程主机入口按钮，以及最多若干台已配置主机徽章。
+    let hc_btn_h = BTN + 6.0;
+    let hc_list_cap = machines.len().min(4);
+    let hc_section_h = if hc_list_cap > 0 {
+        13.0 + hc_list_cap as f32 * (BTN + BTN_GAP)
+    } else {
+        0.0
+    };
+    let ws_limit_y = (rail.bottom() - hc_btn_h - hc_section_h - BTN - 10.0).max(y);
 
     for (i, (ws, ws_canon)) in ws_pairs.into_iter().enumerate() {
-        if y + BTN > rail.bottom() - BTN - 12.0 {
+        if y + BTN > ws_limit_y {
             break;
         }
         let btn_rect = Rect::new(x, y, BTN, BTN);
@@ -165,7 +187,7 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
     }
 
     // 「打开目录」加号按钮。
-    if y + BTN <= rail.bottom() - 6.0 {
+    if y + BTN <= (rail.bottom() - hc_btn_h - hc_section_h - 4.0) {
         let add_rect = Rect::new(x, y, BTN, BTN);
         let add_target = AgentTarget::OpenFolder;
         let add_hover = app.pointer.hover == Hover::Agent(add_target.key());
@@ -180,6 +202,95 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
             rail,
         );
         app.hits.agents.push((add_rect, add_target));
+    }
+
+    // 底部 HC 远程主机入口按钮。
+    let hc_rect = Rect::new(x, (rail.bottom() - BTN - 6.0).round(), BTN, BTN);
+    let hc_target = AgentTarget::HcMachines;
+    let hc_hover = app.pointer.hover == Hover::Agent(hc_target.key());
+    if hc_hover {
+        frame.rect_clipped(hc_rect, 9.0, colors.hover, rail);
+    }
+    super::draw_server_icon(
+        frame,
+        (hc_rect.x + hc_rect.w / 2.0, hc_rect.y + hc_rect.h / 2.0),
+        15.0,
+        if hc_hover { colors.text } else { colors.muted },
+        rail,
+    );
+    app.hits.agents.push((hc_rect, hc_target));
+
+    // 底部按钮上方渲染 HC 远端机器轮廓徽章（与本机实心徽章区分）。
+    if !machines.is_empty() {
+        let shown = machines.len().min(hc_list_cap);
+        let mut my = hc_rect.y - BTN - BTN_GAP;
+        for (idx, (name, meta)) in machines.iter().take(shown).enumerate().rev() {
+            if my < y + 8.0 {
+                break;
+            }
+            let btn_rect = Rect::new(x, my.round(), BTN, BTN);
+            let target = AgentTarget::Machine(name.clone());
+            let hovered = app.pointer.hover == Hover::Agent(target.key());
+            if hovered {
+                frame.rect_clipped(btn_rect, 9.0, colors.hover, rail);
+            }
+            let tile = Rect::new(
+                (btn_rect.x + (btn_rect.w - TILE) / 2.0).round(),
+                (btn_rect.y + (btn_rect.h - TILE) / 2.0).round(),
+                TILE,
+                TILE,
+            );
+            frame.rect_clipped(tile, 6.0, colors.card, rail);
+            draw_rounded_border(frame, tile, 6.0, colors.border, rail);
+            let mono = crate::app::agents::machines::machine_monogram(name);
+            let tw = frame.measure(initials_font, &mono);
+            frame.text(
+                initials_font,
+                (
+                    tile.x + (tile.w - tw) / 2.0,
+                    tile.y + (tile.h + app.metrics.ui.ascent * 0.72) / 2.0,
+                ),
+                &mono,
+                colors.muted,
+                rail,
+            );
+            let (waiting, running) = machine_counts[idx];
+            if waiting > 0 {
+                draw_count_badge(
+                    app,
+                    frame,
+                    btn_rect,
+                    waiting,
+                    colors.warn,
+                    p.frame_bg,
+                    colors.card,
+                    rail,
+                );
+            }
+            let dot_color = match meta.as_ref().map(|m| &m.state) {
+                Some(winc_agent::MachineState::NeedsLogin) => colors.warn,
+                Some(winc_agent::MachineState::Unreachable) => colors.err,
+                Some(winc_agent::MachineState::Connecting) => colors.accent,
+                Some(winc_agent::MachineState::Connected) if running > 0 => colors.accent,
+                Some(winc_agent::MachineState::Connected) => colors.ok,
+                _ => colors.soft,
+            };
+            let ring = Rect::new(btn_rect.right() - 10.0, btn_rect.bottom() - 10.0, 10.0, 10.0);
+            let dot = Rect::new(btn_rect.right() - 8.75, btn_rect.bottom() - 8.75, 7.5, 7.5);
+            frame.rect_clipped(ring, 5.0, p.frame_bg, rail);
+            frame.rect_clipped(dot, 3.75, dot_color, rail);
+            app.hits.agents.push((btn_rect, target));
+            my -= BTN + BTN_GAP;
+        }
+        let div_y = (my + BTN + BTN_GAP - 7.0).round();
+        if div_y > rail.y + 40.0 {
+            frame.rect_clipped(
+                Rect::new((rail.x + (rail.w - 22.0) / 2.0).round(), div_y, 22.0, 1.0),
+                0.0,
+                colors.border,
+                rail,
+            );
+        }
     }
 }
 

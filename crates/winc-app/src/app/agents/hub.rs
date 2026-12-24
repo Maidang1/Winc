@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use winc_agent::{
-    Client, ClientConfig, ClientEvent, ConnectionState, Registry, RequestId, RpcRequest,
+    Client, ClientConfig, ClientEvent, ConnectionState, Machine, Registry, RequestId, RpcRequest,
     RpcResponse,
 };
 
@@ -27,6 +27,8 @@ type CommonDirEntry = (PathBuf, Option<PathBuf>);
 pub(crate) struct Hub {
     client: Option<Client>,
     registry: Registry,
+    machines: Vec<Machine>,
+    machines_refresh_id: Option<RequestId>,
     state: ConnectionState,
     users: Vec<Owner>,
     revision: u64,
@@ -52,6 +54,8 @@ impl Default for Hub {
         Self {
             client: None,
             registry: Registry::new(),
+            machines: Vec::new(),
+            machines_refresh_id: None,
             state: ConnectionState::Off,
             users: Vec::new(),
             revision: 0,
@@ -145,6 +149,7 @@ impl Hub {
         self.users.clear();
         self.pending_rpc.clear();
         self.rpc_inbox.clear();
+        self.machines_refresh_id = None;
         self.state = ConnectionState::Off;
     }
 
@@ -176,11 +181,18 @@ impl Hub {
             }
             return changed;
         }
+        let mut refresh_needed = false;
         for event in events {
             match event {
                 ClientEvent::State(next) => {
                     if self.state != next {
                         self.state = next;
+                        changed = true;
+                    }
+                }
+                ClientEvent::Machines(list) => {
+                    if self.machines != list {
+                        self.machines = list;
                         changed = true;
                     }
                 }
@@ -191,16 +203,34 @@ impl Hub {
                     }
                 }
                 ClientEvent::Event { seq, event } => {
+                    if let winc_agent::Event::Created(ref term)
+                    | winc_agent::Event::Restarted(ref term) = *event
+                        && let Some(machine) = term.machine()
+                        && !self.machines.iter().any(|m| m.name == machine)
+                    {
+                        refresh_needed = true;
+                    }
                     if self.registry.apply(*event, seq) {
                         changed = true;
                     }
                 }
                 ClientEvent::Response { id, result } => {
-                    if let Some(owner) = self.pending_rpc.remove(&id) {
+                    if self.machines_refresh_id == Some(id) {
+                        self.machines_refresh_id = None;
+                        if let Ok(RpcResponse::Machines(list)) = result
+                            && self.machines != list
+                        {
+                            self.machines = list;
+                            changed = true;
+                        }
+                    } else if let Some(owner) = self.pending_rpc.remove(&id) {
                         self.rpc_inbox.entry(owner).or_default().push((id, result));
                     }
                 }
             }
+        }
+        if refresh_needed {
+            self.refresh_machines();
         }
         if changed {
             self.revision = self.revision.wrapping_add(1);
@@ -246,6 +276,29 @@ impl Hub {
         &self.registry
     }
 
+    /// 当前已添加的远端 `hc` 机器列表。
+    pub(crate) fn machines(&self) -> &[Machine] {
+        &self.machines
+    }
+
+    /// 按名称查找远端 `hc` 机器。
+    pub(crate) fn machine(&self, name: &str) -> Option<&Machine> {
+        self.machines.iter().find(|m| m.name == name)
+    }
+
+    /// 在后台刷新远端 `hc` 机器列表（已有刷新在途或未连接时跳过）。
+    pub(crate) fn refresh_machines(&mut self) {
+        if self.machines_refresh_id.is_some() {
+            return;
+        }
+        let Some(client) = self.client.as_ref() else {
+            return;
+        };
+        if let Some(id) = client.request(RpcRequest::MachineList) {
+            self.machines_refresh_id = Some(id);
+        }
+    }
+
     /// 当前连接状态。
     pub(crate) fn state(&self) -> &ConnectionState {
         &self.state
@@ -270,8 +323,12 @@ impl Hub {
         term: &winc_agent::Terminal,
         canon_ws: &[(PathBuf, PathBuf)],
     ) -> (Option<PathBuf>, Vec<PathBuf>) {
-        let mut to_probe = Vec::new();
         let (root_addr, created_ms, cwd) = super::ownership::root_info(term, &self.registry);
+        // 远端机器上的终端绝不归入本机工作区，也不触发本机路径规范化或 git 探测。
+        if winc_agent::machine_of(&root_addr).is_some() {
+            return (None, Vec::new());
+        }
+        let mut to_probe = Vec::new();
         let canon_cwd = super::ownership::canonical(&cwd);
         if !self.common_dirs.contains_key(&canon_cwd) && !self.probing_dirs.contains(&canon_cwd) {
             to_probe.push(cwd.clone());
@@ -341,5 +398,12 @@ impl Hub {
     #[cfg(test)]
     pub(crate) fn set_state_for_test(&mut self, state: ConnectionState) {
         self.state = state;
+    }
+
+    /// 供测试直接设置远端 `hc` 机器列表。
+    #[cfg(test)]
+    pub(crate) fn set_machines_for_test(&mut self, machines: Vec<Machine>) {
+        self.machines = machines;
+        self.revision = self.revision.wrapping_add(1);
     }
 }

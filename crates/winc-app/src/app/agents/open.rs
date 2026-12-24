@@ -225,7 +225,8 @@ impl App {
         let size = self.expected_agent_terminal_size(true);
         let req = RpcRequest::Run(RunParams {
             argv,
-            cwd,
+            cwd: Some(cwd),
+            on: None,
             size: Some((size.cols, size.rows)),
             name: None,
         });
@@ -233,6 +234,60 @@ impl App {
             self.agents
                 .pending_launches
                 .insert(req_id, command.to_owned());
+        }
+    }
+
+    /// 在指定 HC 远端机器上启动持久 shell 或 agent（`command` 为空表示默认 shell）。
+    pub(crate) fn launch_on_hc_machine(
+        &mut self,
+        machine: &str,
+        command: &str,
+        cwd: Option<String>,
+    ) {
+        if !self.agents_enabled() {
+            return;
+        }
+        self.ensure_agents_connected();
+        let trimmed = command.trim();
+        let mut argv = if trimmed.is_empty() {
+            Vec::new()
+        } else {
+            match winc_config::split_tool_command(trimmed, None) {
+                Ok(argv) => argv,
+                Err(error) => {
+                    self.notify(
+                        NoticeKind::Error,
+                        t!("agents-launch-failed", name = trimmed, error = error),
+                    );
+                    return;
+                }
+            }
+        };
+        if let Some(first) = argv.first() {
+            let base = first.rsplit(['/', '\\']).next().unwrap_or(first);
+            if base == "codex" && !argv.iter().any(|a| a == "--no-daemon") {
+                argv.insert(1, "--no-daemon".to_owned());
+            }
+        }
+        let cwd = cwd
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let size = self.expected_agent_terminal_size(true);
+        let label = if trimmed.is_empty() {
+            machine.to_owned()
+        } else {
+            format!("{machine}: {trimmed}")
+        };
+        let req = RpcRequest::Run(RunParams {
+            argv,
+            cwd,
+            on: Some(machine.to_owned()),
+            size: Some((size.cols, size.rows)),
+            name: None,
+        });
+        if let Some(req_id) = self.agents_hub().borrow_mut().request(self.link.key, req) {
+            self.agents.pending_launches.insert(req_id, label);
         }
     }
 
@@ -299,6 +354,9 @@ impl App {
     pub(crate) fn receive_agents_responses(&mut self) {
         let replies = self.agents_hub().borrow_mut().take_responses(self.link.key);
         for (id, result) in replies {
+            if self.receive_machine_response(id, &result) {
+                continue;
+            }
             if let Some(cmd) = self.agents.pending_launches.remove(&id) {
                 match result {
                     Ok(RpcResponse::Run(term)) => {

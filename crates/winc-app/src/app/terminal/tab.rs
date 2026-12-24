@@ -177,6 +177,8 @@ pub(crate) struct TermTab {
     pub shell: Option<String>,
     /// 该标签通过 `hc attach` 连接的 agent 地址；普通终端为 `None`。
     pub agent: Option<String>,
+    /// 该标签是否用于执行交互式 `hc machine ...` 命令（不保存现场，非零退出保留输出）。
+    pub(crate) hc_machine_cmd: bool,
     /// 是否向其中输入过内容。
     pub typed: bool,
     /// 保存最近输出的文件名（见 `App::terminal_outputs_dir`）；不保存时为 `None`。
@@ -351,6 +353,7 @@ impl TermTab {
             ended: None,
             shell: None,
             agent: None,
+            hc_machine_cmd: false,
             typed: false,
             output: None,
             remote_target: None,

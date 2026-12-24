@@ -342,6 +342,7 @@ impl App {
             t.want_names = wanted.iter().map(|tab| tab.name.clone()).collect();
             t.want_shells = wanted.iter().map(|tab| tab.shell.clone()).collect();
             t.want_attach = wanted.iter().map(|tab| tab.agent.clone()).collect();
+            t.want_hc_cmd.clear();
             // 辅助进程意外退出时没来得及保存：重开的终端另起文件名，不写回旧的输出。
             t.want_outputs.clear();
             t.want_into.clear();
@@ -383,6 +384,8 @@ impl App {
             t.want_shells.push(None);
             t.want_attach.resize(t.want.len(), None);
             t.want_attach.push(Some(address));
+            t.want_hc_cmd.resize(t.want.len(), None);
+            t.want_hc_cmd.push(None);
             t.want_names.resize(t.want.len(), String::new());
             t.want_names.push(name);
             t.want_into.resize(t.want.len(), None);
@@ -620,6 +623,7 @@ impl App {
         let only_agent_attach = only_agent_attaches(
             self.terminal.want.len(),
             &self.terminal.want_attach,
+            &self.terminal.want_hc_cmd,
             self.terminal.run_queue.is_empty(),
         );
         if !self.terminal.ready
@@ -686,6 +690,7 @@ impl App {
             let names = std::mem::take(&mut t.want_names);
             let shells = std::mem::take(&mut t.want_shells);
             let attaches = std::mem::take(&mut t.want_attach);
+            let hc_cmds = std::mem::take(&mut t.want_hc_cmd);
             let intos = std::mem::take(&mut t.want_into);
             let editors = std::mem::take(&mut t.want_editor);
             let columns = std::mem::take(&mut t.want_groups);
@@ -747,61 +752,91 @@ impl App {
                     .copied()
                     .flatten()
                     .map_or(size, |(_, size)| size);
-                let (output, tab_shell, tab_agent) = if let Some(address) = attach.clone() {
-                    let hc = self
-                        .link
-                        .shared
-                        .agents
-                        .borrow()
-                        .hc_path()
-                        .map(std::path::Path::to_path_buf)
-                        .or_else(|| self.format.formatter.shell().peek("hc").flatten())
-                        .map_or_else(|| b"hc".to_vec(), |p| os_bytes(p.as_os_str()));
-                    let mut env = environment(base.clone(), false, &TermPython::Off, false);
-                    env.retain(|(k, _)| k.as_slice() != b"HC_TERMINAL_ID");
-                    client.send(&ToHelper::Spawn {
-                        tab: id,
-                        program: Some(hc),
-                        args: vec![b"attach".to_vec(), address.as_bytes().to_vec()],
-                        login: false,
-                        cwd: dir.clone(),
-                        env,
-                        scrollback,
-                        size,
-                        integration: None,
-                        banner: Vec::new(),
-                        replay: Vec::new(),
-                        record: None,
-                    });
-                    (None, None, Some(address))
-                } else {
-                    let launch = launch(shell, dir.clone(), cfg!(windows), integrated);
-                    let output = outputs_dir.as_deref().map(|outputs_dir| {
-                        let saved = outputs.get(i).filter(|name| !name.is_empty());
-                        output::start_output(outputs_dir, saved.map(String::as_str))
-                    });
-                    let (output, replay, record) = output.map_or((None, Vec::new(), None), |o| {
-                        (Some(o.name), o.replay, Some(o.record))
-                    });
-                    let mut env = environment(base.clone(), prompt, &python, git_editor);
-                    apply_agent(&mut env);
-                    let spawn = ToHelper::Spawn {
-                        tab: id,
-                        program: launch.program,
-                        args: launch.args,
-                        login: launch.login,
-                        cwd: launch.cwd,
-                        env,
-                        scrollback,
-                        size,
-                        integration: integration.clone(),
-                        banner: Vec::new(),
-                        replay,
-                        record,
+                let hc_cmd = hc_cmds.get(i).cloned().flatten();
+                let (output, tab_shell, tab_agent, tab_hc_cmd, tab_name_override) =
+                    if let Some(address) = attach.clone() {
+                        let hc = self
+                            .link
+                            .shared
+                            .agents
+                            .borrow()
+                            .hc_path()
+                            .map(std::path::Path::to_path_buf)
+                            .or_else(|| self.format.formatter.shell().peek("hc").flatten())
+                            .map_or_else(|| b"hc".to_vec(), |p| os_bytes(p.as_os_str()));
+                        let mut env = environment(base.clone(), false, &TermPython::Off, false);
+                        env.retain(|(k, _)| k.as_slice() != b"HC_TERMINAL_ID");
+                        client.send(&ToHelper::Spawn {
+                            tab: id,
+                            program: Some(hc),
+                            args: vec![b"attach".to_vec(), address.as_bytes().to_vec()],
+                            login: false,
+                            cwd: dir.clone(),
+                            env,
+                            scrollback,
+                            size,
+                            integration: None,
+                            banner: Vec::new(),
+                            replay: Vec::new(),
+                            record: None,
+                        });
+                        (None, None, Some(address), false, None)
+                    } else if let Some((title, cmd_args)) = hc_cmd {
+                        let hc = self
+                            .link
+                            .shared
+                            .agents
+                            .borrow()
+                            .hc_path()
+                            .map(std::path::Path::to_path_buf)
+                            .or_else(|| self.format.formatter.shell().peek("hc").flatten())
+                            .map_or_else(|| b"hc".to_vec(), |p| os_bytes(p.as_os_str()));
+                        let mut env = environment(base.clone(), false, &TermPython::Off, false);
+                        env.retain(|(k, _)| k.as_slice() != b"HC_TERMINAL_ID");
+                        client.send(&ToHelper::Spawn {
+                            tab: id,
+                            program: Some(hc),
+                            args: cmd_args.into_iter().map(String::into_bytes).collect(),
+                            login: false,
+                            cwd: dir.clone(),
+                            env,
+                            scrollback,
+                            size,
+                            integration: None,
+                            banner: Vec::new(),
+                            replay: Vec::new(),
+                            record: None,
+                        });
+                        (None, None, None, true, Some(title))
+                    } else {
+                        let launch = launch(shell, dir.clone(), cfg!(windows), integrated);
+                        let output = outputs_dir.as_deref().map(|outputs_dir| {
+                            let saved = outputs.get(i).filter(|name| !name.is_empty());
+                            output::start_output(outputs_dir, saved.map(String::as_str))
+                        });
+                        let (output, replay, record) =
+                            output.map_or((None, Vec::new(), None), |o| {
+                                (Some(o.name), o.replay, Some(o.record))
+                            });
+                        let mut env = environment(base.clone(), prompt, &python, git_editor);
+                        apply_agent(&mut env);
+                        let spawn = ToHelper::Spawn {
+                            tab: id,
+                            program: launch.program,
+                            args: launch.args,
+                            login: launch.login,
+                            cwd: launch.cwd,
+                            env,
+                            scrollback,
+                            size,
+                            integration: integration.clone(),
+                            banner: Vec::new(),
+                            replay,
+                            record,
+                        };
+                        channel::start(client, launch.remote, spawn);
+                        (output, chosen, None, false, None)
                     };
-                    channel::start(client, launch.remote, spawn);
-                    (output, chosen, None)
-                };
                 let mut typed = false;
                 if t.tab_count() == target
                     && let Some(bytes) = t.pending_input.take()
@@ -816,9 +851,11 @@ impl App {
                 let mut tab = TermTab::new(id, size);
                 tab.instance = t.reserve_instance();
                 tab.slack = slack;
-                tab.name = names.get(i).cloned().unwrap_or_default();
+                tab.name = tab_name_override
+                    .unwrap_or_else(|| names.get(i).cloned().unwrap_or_default());
                 tab.shell = tab_shell;
                 tab.agent = tab_agent;
+                tab.hc_machine_cmd = tab_hc_cmd;
                 tab.typed = typed;
                 tab.output = output;
                 tab.set_host_shown(host.is_some() && host != open_host);
@@ -1191,6 +1228,26 @@ impl App {
                     return;
                 }
                 self.advance_compound_run(id, code);
+                let is_hc_cmd = self
+                    .terminal
+                    .tabs
+                    .iter()
+                    .flat_map(TermTab::panes)
+                    .any(|tab| tab.id == id && tab.hc_machine_cmd);
+                if is_hc_cmd {
+                    self.agents_hub().borrow_mut().refresh_machines();
+                    if self.overlays.picker.open && self.overlays.picker.hc_machines().is_some() {
+                        self.hc_machines_picker_refresh();
+                    }
+                    if code == 0 {
+                        self.close_terminal_now(id);
+                        self.notify(
+                            crate::app::NoticeKind::Info,
+                            winc_i18n::t!("agents-hc-cmd-done"),
+                        );
+                    }
+                    return;
+                }
                 // shell 正常退出（`exit`、⌃D）时关掉标签，不留一个等回车的空标签：POSIX shell
                 // 在无参 `exit` 或 ⌃D（EOF）时会沿用上一条命令（或启动脚本）的退出码，因此用户
                 // 已交互过的普通 shell 标签无论退出码如何都关闭；尚未输入就非零退出的（启动崩溃、
@@ -1200,6 +1257,7 @@ impl App {
                     tab.id == id
                         && tab.run.is_none()
                         && tab.agent.is_none()
+                        && !tab.hc_machine_cmd
                         && (code == 0 || tab.typed)
                 });
                 if close {
@@ -1262,16 +1320,19 @@ impl App {
 #[cfg(all(test, unix))]
 mod tests;
 
-/// 待建队列是否仅由 `hc attach` 组成（无需等待登录 shell 环境变量或探测 Python 环境）。
+/// 待建队列是否仅由 `hc attach` 或交互式 `hc` 命令组成（无需等待登录 shell 环境变量或探测 Python 环境）。
 fn only_agent_attaches(
     want_len: usize,
     want_attach: &[Option<String>],
+    want_hc_cmd: &[Option<(String, Vec<String>)>],
     run_queue_empty: bool,
 ) -> bool {
     want_len > 0
         && run_queue_empty
-        && want_attach.len() >= want_len
-        && want_attach[..want_len].iter().all(Option::is_some)
+        && (0..want_len).all(|i| {
+            want_attach.get(i).is_some_and(Option::is_some)
+                || want_hc_cmd.get(i).is_some_and(Option::is_some)
+        })
 }
 
 /// 两个时刻中较早的；有一个为 `None` 时取另一个。

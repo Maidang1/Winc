@@ -279,7 +279,11 @@ pub fn task(term: &Terminal) -> String {
     {
         return fg.argv.join(" ");
     }
-    term.argv.join(" ")
+    let joined = term.argv.join(" ");
+    if !joined.is_empty() {
+        return joined;
+    }
+    term.cwd.to_string_lossy().into_owned()
 }
 
 /// 从最近状态变更（缺省时为创建时间）至今经过的毫秒数。

@@ -261,6 +261,29 @@ impl App {
                     self.remove_agents_workspace(&root);
                 }
             }
+            MenuTarget::AgentMachine(machine) => match command {
+                MenuCommand::HcMachineNewTerminal => {
+                    self.launch_on_hc_machine(&machine, "", None);
+                }
+                MenuCommand::HcMachineLaunchClaude => {
+                    self.launch_on_hc_machine(&machine, "claude", None);
+                }
+                MenuCommand::HcMachineLaunchCodex => {
+                    self.launch_on_hc_machine(&machine, "codex", None);
+                }
+                MenuCommand::HcMachineRunCustom => {
+                    self.open_hc_machine_run_dialog(machine);
+                }
+                MenuCommand::HcMachineOpenPicker => {
+                    self.open_hc_machine_detail_picker(machine);
+                }
+                MenuCommand::HcMachineConnect => self.connect_hc_machine(&machine),
+                MenuCommand::HcMachineLogin => self.login_hc_machine(&machine),
+                MenuCommand::HcMachineUpdate => self.update_hc_machine(&machine),
+                MenuCommand::HcMachineRename => self.open_hc_machine_rename_dialog(machine),
+                MenuCommand::HcMachineRemove => self.ask_remove_hc_machine(&machine),
+                _ => {}
+            },
             MenuTarget::AuxTab(tab) => match command {
                 MenuCommand::MoveAuxTabs(right) => self.move_aux_tab(tab, right),
                 MenuCommand::MoveOutline(position) => self.set_outline_position(position),

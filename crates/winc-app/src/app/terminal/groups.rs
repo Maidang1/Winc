@@ -413,6 +413,9 @@ impl TerminalPanel {
             if i < self.want_attach.len() {
                 self.want_attach.remove(i);
             }
+            if i < self.want_hc_cmd.len() {
+                self.want_hc_cmd.remove(i);
+            }
             if i < self.want_outputs.len() {
                 self.want_outputs.remove(i);
             }
