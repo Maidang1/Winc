@@ -368,8 +368,8 @@ pub(super) struct Menu<'a> {
 /// 中文有译文，其他语言用英文，安装程序也按系统的语言选。
 pub(super) fn menu_labels(locale: Locale) -> (&'static str, &'static str) {
     match locale {
-        Locale::ZhCn => ("通过 Winc 打开", "在 Winc 中打开"),
-        Locale::EnUs => ("Open with Winc", "Open in Winc"),
+        Locale::ZhCn => ("通过 Noel 打开", "在 Noel 中打开"),
+        Locale::EnUs => ("Open with Noel", "Open in Noel"),
     }
 }
 
@@ -457,7 +457,7 @@ pub(super) fn capability_description(locale: Locale) -> &'static str {
 /// 指向共用的 `winc.file`，后者以 `exe` 为打开命令和图标，重复登记时更新路径。
 pub(super) fn register_default_apps(registry: &mut impl Registry, exe: &Path, description: &str) {
     let associations = format!(r"{CAPABILITIES}\FileAssociations");
-    registry.set_text(CAPABILITIES, "ApplicationName", "Winc");
+    registry.set_text(CAPABILITIES, "ApplicationName", winc_layout::PRODUCT_NAME);
     registry.set_text(CAPABILITIES, "ApplicationDescription", description);
     let mut shared = false;
     for kind in FILE_TYPES {
@@ -471,7 +471,7 @@ pub(super) fn register_default_apps(registry: &mut impl Registry, exe: &Path, de
     if shared {
         let key = format!(r"Software\Classes\{SHARED_CLASS}");
         let exe = exe.display();
-        registry.set_text(&key, "", "Winc File");
+        registry.set_text(&key, "", "Noel File");
         registry.set_text(&format!(r"{key}\DefaultIcon"), "", &format!("{exe},0"));
         let command = format!(r#""{exe}" "%1""#);
         registry.set_text(&format!(r"{key}\shell\open\command"), "", &command);

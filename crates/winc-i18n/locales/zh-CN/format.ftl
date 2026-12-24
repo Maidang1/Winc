@@ -161,12 +161,12 @@ format-json-builtin = 内置 JSON
 
 format-install-title = 安装格式化工具
 format-install-not-found-one = 未找到「{ $tool }」。
-format-install-not-found-many = 未找到格式化工具。安装以下任一工具后，Winc 将使用第一个已安装的工具：{ $tools }。
+format-install-not-found-many = 未找到格式化工具。安装以下任一工具后，Noel 将使用第一个已安装的工具：{ $tools }。
 format-install-quoted = 「{ $name }」
 format-install-list-separator = 、
 format-install-intro =
-    Winc 不内置格式化和修复工具，使用系统或项目中已安装的工具。
-    安装后重试，无需重启 Winc。
+    Noel 不内置格式化和修复工具，使用系统或项目中已安装的工具。
+    安装后重试，无需重启 Noel。
 format-install-run-any = 在终端中运行以下任一命令（需先安装对应的包管理器）：
 format-install-run-here = 在终端中运行（本机可用）：
 format-install-other = 其他方式：
