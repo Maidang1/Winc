@@ -23,11 +23,11 @@ pub const COMPACT_NODE_W: f32 = 292.0;
 /// 总览紧凑模式节点高度（逻辑像素）。
 pub const COMPACT_NODE_H: f32 = 46.0;
 /// 总览紧凑模式节点垂直间距（逻辑像素）。
-pub const COMPACT_GAP_Y: f32 = 5.0;
+pub const COMPACT_GAP_Y: f32 = 8.0;
 /// 总览紧凑模式父子水平间距（逻辑像素）。
 pub const COMPACT_GAP_X: f32 = 40.0;
 /// 总览中左侧工作区名称列宽度（逻辑像素）。
-pub const LANE_LABEL_W: f32 = 156.0;
+pub const LANE_LABEL_W: f32 = 168.0;
 
 /// 派发树右侧面板默认宽度（逻辑像素）。
 pub const PANEL_DEFAULT_W: f32 = 280.0;
@@ -49,7 +49,7 @@ pub const PANEL_DIVIDER_W: f32 = 6.0;
 pub const PANEL_PAD: f32 = 10.0;
 
 /// 左侧工作区栏固定宽度（逻辑像素）。
-pub const RAIL_W: f32 = 56.0;
+pub const RAIL_W: f32 = 44.0;
 /// Agent 终端顶部信息栏高度（逻辑像素）。
 pub const TERM_HEADER_H: f32 = 42.0;
 
@@ -130,26 +130,56 @@ pub fn board(area: Rect, forest: &Forest, scroll: (f32, f32), compact: bool) -> 
         )
     };
 
+    let grid_gap_x = if compact { 10.0 } else { 14.0 };
+    let avail_w = (area.w - pad * 2.0).max(node_w);
+    let cols = ((avail_w + grid_gap_x) / (node_w + grid_gap_x))
+        .floor()
+        .max(1.0) as usize;
+
     let mut nodes = Vec::with_capacity(forest.nodes.len());
     let mut links = Vec::new();
     let mut cursor_y = pad;
     let mut max_right: f32 = pad;
 
-    for (root_i, &root_idx) in forest.roots.iter().enumerate() {
-        if root_i > 0 {
+    let mut i = 0;
+    while i < forest.roots.len() {
+        if i > 0 {
             cursor_y += tree_gap;
         }
-        let end_y = place_tree(
-            forest,
-            root_idx,
-            0,
-            cursor_y,
-            (node_w, node_h, gap_x, gap_y, pad),
-            &mut nodes,
-            &mut links,
-            &mut max_right,
-        );
-        cursor_y = end_y;
+        let root_idx = forest.roots[i];
+        if forest.nodes[root_idx].children.is_empty() {
+            // 连续的孤立叶子根节点按可用宽度折行排成多列网格，避免堆成一竖列。
+            let mut j = i + 1;
+            while j < forest.roots.len() && forest.nodes[forest.roots[j]].children.is_empty() {
+                j += 1;
+            }
+            let leaves = &forest.roots[i..j];
+            for (k, &leaf_idx) in leaves.iter().enumerate() {
+                let col = k % cols;
+                let row = k / cols;
+                let x = pad + col as f32 * (node_w + grid_gap_x);
+                let y = cursor_y + row as f32 * (node_h + gap_y);
+                let rect = Rect::new(x, y, node_w, node_h);
+                max_right = max_right.max(rect.right());
+                nodes.push((leaf_idx, rect));
+            }
+            let rows = leaves.len().div_ceil(cols);
+            cursor_y += rows as f32 * node_h + rows.saturating_sub(1) as f32 * gap_y;
+            i = j;
+        } else {
+            let end_y = place_tree(
+                forest,
+                root_idx,
+                0,
+                cursor_y,
+                (node_w, node_h, gap_x, gap_y, pad),
+                &mut nodes,
+                &mut links,
+                &mut max_right,
+            );
+            cursor_y = end_y;
+            i += 1;
+        }
     }
 
     let content_w = if forest.roots.is_empty() {
@@ -415,5 +445,56 @@ mod tests {
 
         let (_, clamped_high) = tree_panel(editor, 999.0, &forest, 0.0);
         assert_eq!(clamped_high.chrome.panel.w, PANEL_MAX_W);
+    }
+
+    #[test]
+    fn board_wraps_consecutive_leaf_roots_into_grid_and_keeps_trees_full_width() {
+        let mk_node = |addr: &str, children: Vec<usize>| Node {
+            address: addr.into(),
+            depth: 0,
+            children,
+            ghost: false,
+            missing_parent: false,
+        };
+        let forest = Forest {
+            nodes: vec![
+                mk_node("l0", vec![]),
+                mk_node("l1", vec![]),
+                mk_node("l2", vec![]),
+                mk_node("l3", vec![]),
+                mk_node("l4", vec![]),
+                mk_node("t_root", vec![6]),
+                Node {
+                    address: "t_child".into(),
+                    depth: 1,
+                    children: vec![],
+                    ghost: false,
+                    missing_parent: false,
+                },
+                mk_node("l5", vec![]),
+            ],
+            roots: vec![0, 1, 2, 3, 4, 5, 7],
+            hidden_seen: 0,
+        };
+        // 宽度 900 可容纳 3 列紧凑卡片（292*3 + 10*2 = 896）。
+        let area = Rect::new(100.0, 50.0, 900.0, 600.0);
+        let lay = board(area, &forest, (0.0, 0.0), true);
+        let rect_of = |idx| lay.nodes.iter().find(|(i, _)| *i == idx).unwrap().1;
+
+        let (l0, l1, l2, l3, l4) = (rect_of(0), rect_of(1), rect_of(2), rect_of(3), rect_of(4));
+        assert_eq!(l0.y, l1.y);
+        assert_eq!(l1.y, l2.y);
+        assert!(l1.x > l0.right() && l2.x > l1.right());
+        assert_eq!(l3.y, l4.y);
+        assert!(l3.y > l0.bottom());
+        assert_eq!(l3.x, l0.x);
+
+        // 带子节点的树保持从左到右展开。
+        let (tr, tc, l5) = (rect_of(5), rect_of(6), rect_of(7));
+        assert!(tr.y > l3.bottom());
+        assert_eq!(tr.y, tc.y);
+        assert!(tc.x > tr.right());
+        assert_eq!(lay.links.len(), 1);
+        assert!(l5.y > tr.bottom());
     }
 }

@@ -7,11 +7,11 @@ use crate::app::agents::AgentTarget;
 use crate::app::{App, Hover};
 
 /// 工作区按钮外框边长（逻辑像素）。
-const BTN: f32 = 42.0;
+const BTN: f32 = 34.0;
 /// 按钮内工作区徽章边长（逻辑像素）。
-const TILE: f32 = 30.0;
+const TILE: f32 = 24.0;
 /// 相邻按钮间距（逻辑像素）。
-const BTN_GAP: f32 = 5.0;
+const BTN_GAP: f32 = 4.0;
 
 /// 绘制左侧工作区栏。
 pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
@@ -69,16 +69,16 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
     let ov_active = app.agents.overview;
     let ov_hover = app.pointer.hover == Hover::Agent(ov_target.key());
     if ov_active {
-        frame.rect_clipped(ov_rect, 11.0, colors.card, rail);
-        draw_rounded_border(frame, ov_rect, 11.0, colors.border, rail);
+        frame.rect_clipped(ov_rect, 9.0, colors.card, rail);
+        draw_rounded_border(frame, ov_rect, 9.0, colors.border, rail);
     } else if ov_hover {
-        frame.rect_clipped(ov_rect, 11.0, colors.hover, rail);
+        frame.rect_clipped(ov_rect, 9.0, colors.hover, rail);
     }
     let icon_color = if ov_active { colors.text } else { colors.muted };
     draw_tree_icon(
         frame,
         (ov_rect.x + ov_rect.w / 2.0, ov_rect.y + ov_rect.h / 2.0),
-        19.0,
+        16.0,
         icon_color,
         rail,
     );
@@ -89,7 +89,7 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
 
     y += BTN + 6.0;
     frame.rect_clipped(
-        Rect::new((rail.x + (rail.w - 28.0) / 2.0).round(), y, 28.0, 1.0),
+        Rect::new((rail.x + (rail.w - 22.0) / 2.0).round(), y, 22.0, 1.0),
         0.0,
         colors.border,
         rail,
@@ -108,7 +108,7 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
         .iter()
         .map(|p| crate::app::agents::ownership::canonical(p))
         .collect();
-    let initials_font = Font::ui(app.fonts.initials + 1.0);
+    let initials_font = Font::ui(app.fonts.initials);
 
     for (i, (ws, ws_canon)) in ws_pairs.into_iter().enumerate() {
         if y + BTN > rail.bottom() - BTN - 12.0 {
@@ -119,10 +119,10 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
         let target = AgentTarget::Workspace(ws.clone());
         let hovered = app.pointer.hover == Hover::Agent(target.key());
         if active {
-            frame.rect_clipped(btn_rect, 11.0, colors.card, rail);
-            draw_rounded_border(frame, btn_rect, 11.0, colors.border, rail);
+            frame.rect_clipped(btn_rect, 9.0, colors.card, rail);
+            draw_rounded_border(frame, btn_rect, 9.0, colors.border, rail);
         } else if hovered {
-            frame.rect_clipped(btn_rect, 11.0, colors.hover, rail);
+            frame.rect_clipped(btn_rect, 9.0, colors.hover, rail);
         }
 
         let name = ws
@@ -138,7 +138,7 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
             TILE,
         );
         frame.with_opacity(if active || hovered || ws_counts[i].0 > 0 || ws_counts[i].1 > 0 { 1.0 } else { 0.8 }, |frame| {
-            frame.rect_clipped(tile, 8.0, badge.background, rail);
+            frame.rect_clipped(tile, 6.0, badge.background, rail);
             let tw = frame.measure(initials_font, &badge.initials);
             let tx = tile.x + (tile.w - tw) / 2.0;
             let ty = tile.y + (tile.h + app.metrics.ui.ascent * 0.72) / 2.0;
@@ -150,15 +150,15 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
             draw_count_badge(app, frame, btn_rect, waiting, colors.warn, p.frame_bg, colors.card, rail);
         }
         if parked_alerts.iter().any(|p| p == &ws_canon) {
-            let ring = Rect::new(btn_rect.right() - 12.0, btn_rect.bottom() - 12.0, 12.0, 12.0);
-            let dot = Rect::new(btn_rect.right() - 10.5, btn_rect.bottom() - 10.5, 9.0, 9.0);
-            frame.rect_clipped(ring, 6.0, p.frame_bg, rail);
-            frame.rect_clipped(dot, 4.5, colors.err, rail);
+            let ring = Rect::new(btn_rect.right() - 10.0, btn_rect.bottom() - 10.0, 10.0, 10.0);
+            let dot = Rect::new(btn_rect.right() - 8.75, btn_rect.bottom() - 8.75, 7.5, 7.5);
+            frame.rect_clipped(ring, 5.0, p.frame_bg, rail);
+            frame.rect_clipped(dot, 3.75, colors.err, rail);
         } else if running > 0 {
-            let ring = Rect::new(btn_rect.right() - 12.0, btn_rect.bottom() - 12.0, 12.0, 12.0);
-            let dot = Rect::new(btn_rect.right() - 10.5, btn_rect.bottom() - 10.5, 9.0, 9.0);
-            frame.rect_clipped(ring, 6.0, p.frame_bg, rail);
-            frame.rect_clipped(dot, 4.5, colors.accent, rail);
+            let ring = Rect::new(btn_rect.right() - 10.0, btn_rect.bottom() - 10.0, 10.0, 10.0);
+            let dot = Rect::new(btn_rect.right() - 8.75, btn_rect.bottom() - 8.75, 7.5, 7.5);
+            frame.rect_clipped(ring, 5.0, p.frame_bg, rail);
+            frame.rect_clipped(dot, 3.75, colors.accent, rail);
         }
         app.hits.agents.push((btn_rect, target));
         y += BTN + BTN_GAP;
@@ -170,12 +170,12 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
         let add_target = AgentTarget::OpenFolder;
         let add_hover = app.pointer.hover == Hover::Agent(add_target.key());
         if add_hover {
-            frame.rect_clipped(add_rect, 11.0, colors.hover, rail);
+            frame.rect_clipped(add_rect, 9.0, colors.hover, rail);
         }
         crate::icons::plus(
             frame,
             (add_rect.x + add_rect.w / 2.0, add_rect.y + add_rect.h / 2.0),
-            12.0,
+            11.0,
             if add_hover { colors.text } else { colors.muted },
             rail,
         );
@@ -199,15 +199,15 @@ fn draw_count_badge(
     } else {
         count.to_string()
     };
-    let font = Font::ui((app.fonts.ui_small - 1.0).max(10.0));
-    let w = (frame.measure(font, &text) + 8.0).max(17.0);
-    let badge = Rect::new((btn.right() - w + 4.0).round(), btn.y - 2.0, w, 17.0);
-    frame.rect_clipped(badge.inset(-2.0, -2.0), 10.5, ring_bg, clip);
-    frame.rect_clipped(badge, 8.5, bg, clip);
+    let font = Font::ui((app.fonts.ui_small - 1.5).max(9.5));
+    let w = (frame.measure(font, &text) + 7.0).max(15.0);
+    let badge = Rect::new((btn.right() - w + 4.0).round(), btn.y - 2.0, w, 15.0);
+    frame.rect_clipped(badge.inset(-1.5, -1.5), 9.0, ring_bg, clip);
+    frame.rect_clipped(badge, 7.5, bg, clip);
     let tw = frame.measure(font, &text);
     frame.text(
         font,
-        (badge.x + (badge.w - tw) / 2.0, badge.y + 12.5),
+        (badge.x + (badge.w - tw) / 2.0, badge.y + 11.0),
         &text,
         fg,
         clip,

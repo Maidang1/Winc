@@ -14,15 +14,15 @@ use crate::app::agents::{AgentFilter, AgentTarget};
 use crate::app::{App, Hover};
 
 /// 单个泳道最小高度（逻辑像素）。
-const LANE_MIN_H: f32 = 54.0;
+const LANE_MIN_H: f32 = 64.0;
 /// 泳道上下内边距（逻辑像素）。
-const LANE_PAD_Y: f32 = 6.0;
+const LANE_PAD_Y: f32 = 10.0;
 /// 工作区小徽章边长（逻辑像素）。
 const LANE_TILE: f32 = 22.0;
 
 /// 绘制「所有工作区」总览浮动岛卡片（盖住侧栏和编辑区，留出左侧工作区栏与底部状态栏）。
 pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
-    let left = app.layout.rail.right();
+    let left = app.layout.rail.right() + ISLAND_MARGIN;
     let area = Rect::new(
         left,
         ISLAND_MARGIN,
@@ -125,15 +125,29 @@ pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
         if forest.roots.is_empty() {
             continue;
         }
+        let member_refs: Vec<_> = members.iter().collect();
+        let shared_badges = crate::app::agents::changes::shared_header_badges(
+            &member_refs,
+            &hub.changes,
+            &wt_counts,
+        );
+        let min_lane_h = if !shared_badges.is_empty() {
+            80.0
+        } else {
+            LANE_MIN_H
+        };
         let tree_x = body.x + LANE_LABEL_W;
         let tree_w = (body.w - LANE_LABEL_W - 12.0).max(200.0);
         let probe = Rect::new(tree_x, y + LANE_PAD_Y, tree_w, 10_000.0);
         let bl = board_layout(probe, &forest, (0.0, 0.0), true);
-        let lane_h = (bl.content.1 + LANE_PAD_Y * 2.0).max(LANE_MIN_H);
+        let lane_h = (bl.content.1 + LANE_PAD_Y * 2.0).max(min_lane_h);
         let lane_rect = Rect::new(body.x, y, body.w, lane_h);
 
         if lane_rect.intersect(body).h > 0.0 {
             let clip = body.intersect(lane_rect);
+            let label_clip =
+                Rect::new(body.x, lane_rect.y, (LANE_LABEL_W - 8.0).max(0.0), lane_rect.h)
+                    .intersect(clip);
             let title = match &owner {
                 Some(path) => path
                     .file_name()
@@ -143,12 +157,12 @@ pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
             };
 
             // 左侧工作区名按钮（与设计稿 `.wn` 一致）。
-            let label_rect = Rect::new(body.x + 6.0, y + 4.0, LANE_LABEL_W - 12.0, 44.0);
+            let label_rect = Rect::new(body.x + 6.0, y + LANE_PAD_Y, LANE_LABEL_W - 14.0, 34.0);
             let hovered_ws = owner.as_ref().is_some_and(|p| {
                 hover == Hover::Agent(AgentTarget::Workspace(p.clone()).key())
             });
             if hovered_ws {
-                frame.rect_clipped(label_rect, RADIUS_ROW, colors.hover, clip);
+                frame.rect_clipped(label_rect, RADIUS_ROW, colors.hover, label_clip);
             }
             let tile_rect = Rect::new(
                 label_rect.x + 8.0,
@@ -158,7 +172,7 @@ pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
             );
             let color_idx = owner.as_deref().map_or(0, |p| app.state.badge_color(p));
             let badge = app.palette.project_badge(&title, color_idx);
-            frame.rect_clipped(tile_rect, 6.0, badge.background, clip);
+            frame.rect_clipped(tile_rect, 6.0, badge.background, label_clip);
             let iw = frame.measure(initials_font, &badge.initials);
             frame.text(
                 initials_font,
@@ -168,7 +182,7 @@ pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
                 ),
                 &badge.initials,
                 badge.text,
-                clip,
+                label_clip,
             );
             let name_x = tile_rect.right() + 9.0;
             let shown_title =
@@ -178,37 +192,62 @@ pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
                 (name_x, label_rect.y + (label_rect.h + ascent * 0.72) / 2.0),
                 &shown_title,
                 if hovered_ws { colors.accent } else { colors.text },
-                clip,
+                label_clip,
             );
             if let Some(ws) = owner.clone() {
                 app.hits
                     .agents
-                    .push((label_rect.intersect(clip), AgentTarget::Workspace(ws)));
+                    .push((label_rect.intersect(label_clip), AgentTarget::Workspace(ws)));
             }
 
-            // 共用目录改动汇总（若有）。
-            let member_refs: Vec<_> = members.iter().collect();
-            let shared_badges = crate::app::agents::changes::shared_header_badges(
-                &member_refs,
-                &hub.changes,
-                &wt_counts,
-            );
+            // 共用目录改动汇总（若有），严格裁剪在左列内，宽度不足时自动折成两行。
             if let Some(sb) = shared_badges.first() {
                 let by = label_rect.bottom() + 4.0;
                 if by + 16.0 <= lane_rect.bottom() {
-                    let bw = draw_diff_badge(
-                        app,
-                        frame,
-                        colors,
-                        label_rect.x + 8.0,
-                        by + s_ascent,
-                        sb,
-                        clip,
-                    );
-                    app.hits.agents.push((
-                        Rect::new(label_rect.x + 4.0, by, bw + 8.0, 18.0).intersect(clip),
-                        AgentTarget::WorktreeChanges(sb.worktree.clone()),
-                    ));
+                    let max_w = (label_rect.w - 12.0).max(0.0);
+                    let wraps = sb.shared && super::measure_diff_badge(app, frame, sb) > max_w;
+                    let (bw, bh) = if wraps {
+                        let mut first_line = sb.clone();
+                        first_line.shared = false;
+                        let w1 = draw_diff_badge(
+                            app,
+                            frame,
+                            colors,
+                            label_rect.x + 8.0,
+                            by + s_ascent,
+                            &first_line,
+                            label_clip,
+                        );
+                        let shared_label = t!("agents-changes-shared");
+                        let w2 = frame.measure(small_font, shared_label);
+                        if by + 15.0 + 16.0 <= lane_rect.bottom() {
+                            frame.text(
+                                small_font,
+                                (label_rect.x + 8.0, by + 15.0 + s_ascent),
+                                shared_label,
+                                colors.soft,
+                                label_clip,
+                            );
+                        }
+                        (w1.max(w2), 32.0)
+                    } else {
+                        let w = draw_diff_badge(
+                            app,
+                            frame,
+                            colors,
+                            label_rect.x + 8.0,
+                            by + s_ascent,
+                            sb,
+                            label_clip,
+                        );
+                        (w, 18.0)
+                    };
+                    let hit = Rect::new(label_rect.x + 4.0, by, bw + 8.0, bh).intersect(label_clip);
+                    if hit.w > 0.0 && hit.h > 0.0 {
+                        app.hits
+                            .agents
+                            .push((hit, AgentTarget::WorktreeChanges(sb.worktree.clone())));
+                    }
                 }
             }
 
@@ -282,7 +321,6 @@ pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
         y += lane_h;
     }
 
-    let _ = small_font;
     app.agents.overview_content_h = (y - content_start + 8.0).max(0.0);
 }
 

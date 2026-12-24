@@ -447,3 +447,24 @@ fn agent_editor_terminal_size_matches_active_tab_area() {
     let actual = app.editor_terminal_size();
     assert_eq!(predicted, actual);
 }
+
+#[test]
+fn agent_views_hide_status_bar_breadcrumbs() {
+    let mut app = blank_app(true);
+    enable_agents(&mut app);
+    app.show_agents_board();
+    assert!(app.crumbs().is_empty(), "agent board must hide status crumb");
+
+    let doc_id = attach_agent_tab(&mut app, "t66", 1);
+    app.terminal.group_at = 0;
+    app.terminal.tabs = std::mem::take(&mut app.terminal.groups[0].tabs);
+    let idx = app.editor.index_of(doc_id).unwrap();
+    app.activate_tab(idx);
+    assert!(
+        app.crumbs().is_empty(),
+        "agent terminal must hide status crumb"
+    );
+
+    app.agents.overview = true;
+    assert!(app.crumbs().is_empty(), "overview must hide status crumb");
+}
