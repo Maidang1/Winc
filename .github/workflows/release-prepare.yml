@@ -6,6 +6,9 @@ on:
       release-tag:
         type: string
         default: ""
+      targets:
+        type: string
+        default: ""
     outputs:
       source-sha:
         value: ${{ jobs.resolve.outputs.source-sha }}
@@ -13,6 +16,8 @@ on:
         value: ${{ jobs.resolve.outputs.release-tag }}
       channel:
         value: ${{ jobs.resolve.outputs.channel }}
+      targets:
+        value: ${{ jobs.resolve.outputs.targets }}
 
 permissions:
   contents: read
@@ -25,6 +30,7 @@ jobs:
       source-sha: ${{ steps.source.outputs.sha }}
       release-tag: ${{ steps.source.outputs.release-tag }}
       channel: ${{ steps.source.outputs.channel }}
+      targets: ${{ steps.source.outputs.targets }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,6 +39,8 @@ jobs:
         id: source
         env:
           RELEASE_TAG: ${{ inputs.release-tag }}
+          REQUESTED_TARGETS: ${{ inputs.targets }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           node --input-type=module <<'JS'
           import { appendFileSync } from 'node:fs';
@@ -43,8 +51,14 @@ jobs:
           const version = workspaceVersion();
           if (tag && tag !== `v${version}`) throw new Error(`Tag ${tag} does not match the VERSION file ${version}`);
           const channel = channelOf(version);
-          appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\nrelease-tag=${tag}\nchannel=${channel}\n`);
-          appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Source: ${sha}\n\nVersion: ${version} (${channel})\n`);
+          const rawTargets = (process.env.REQUESTED_TARGETS ?? '').trim();
+          const isFork = (process.env.GITHUB_REPOSITORY ?? '').toLowerCase() === 'maidang1/winc';
+          const targets = rawTargets || (isFork ? 'macos' : 'all');
+          if (!['all', 'macos', 'linux', 'windows'].includes(targets)) {
+            throw new Error(`Unsupported release targets: ${targets}`);
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\nrelease-tag=${tag}\nchannel=${channel}\ntargets=${targets}\n`);
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Source: ${sha}\n\nVersion: ${version} (${channel})\n\nTargets: ${targets}\n`);
           JS
       # Builds use --locked, so a Cargo.lock that does not match Cargo.toml fails here first.
       - name: Check Cargo.lock

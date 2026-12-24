@@ -41,11 +41,19 @@ function formatChecksums(entries) {
   return lines.map(({ line }) => `${line}\n`).join("");
 }
 
-// Every platform's files and every remote server must be present, and nothing else.
-function releaseFiles({ version, tag, directory }) {
+export function platformsForTargets(targets = "all") {
+  if (targets === "all") return releasePlatforms;
+  if (targets === "macos") return ["macos-arm64", "macos-x64"];
+  if (targets === "linux") return ["linux-x64", "linux-arm64"];
+  if (targets === "windows") return ["windows-x64", "windows-arm64"];
+  throw new Error(`unsupported release targets: ${targets}`);
+}
+
+// Every selected platform's files and every remote server must be present, and nothing else.
+function releaseFiles({ version, tag, directory, platforms = releasePlatforms }) {
   if (tag !== `v${version}`) throw new Error(`Tag ${tag} does not match the VERSION file ${version}`);
   const files = [
-    ...releasePlatforms.flatMap((platform) =>
+    ...platforms.flatMap((platform) =>
       releaseAssets(platform, version).map((spec) => spec.name)),
     ...serverSystems.map((system) => serverAsset(version, system)),
   ];
@@ -71,24 +79,43 @@ function existingDraft(releases, tag) {
   return matches[0];
 }
 
-export function releaseNotes(version, { tag = `v${version}`, repository = "DEEIX-AI/Winc" } = {}) {
+export function releaseNotes(version, { tag = `v${version}`, repository = "DEEIX-AI/Winc", platforms = releasePlatforms } = {}) {
   const stem = `Winc-${version}`;
   const base = `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}`;
   const link = (label, file) => `[${label}](${base}/${encodeURIComponent(file)})`;
-  const archX64 = releaseAssets("linux-x64", version).find((asset) => asset.directory === "arch");
-  const archArm64 = releaseAssets("linux-arm64", version).find((asset) => asset.directory === "arch");
-  const linuxX64 = [
-    link("AppImage", `${stem}-linux-x64.AppImage`),
-    link(".deb", `${stem}-linux-x64.deb`),
-    link(".rpm", `${stem}-linux-x64.rpm`),
-    ...(archX64 ? [link("Arch", archX64.name)] : []),
-  ].join(" · ");
-  const linuxArm64 = [
-    link("AppImage", `${stem}-linux-arm64.AppImage`),
-    link(".deb", `${stem}-linux-arm64.deb`),
-    link(".rpm", `${stem}-linux-arm64.rpm`),
-    ...(archArm64 ? [link("Arch", archArm64.name)] : []),
-  ].join(" · ");
+  const has = (platform) => platforms.includes(platform);
+  const sections = [];
+  if (has("macos-arm64") || has("macos-x64")) {
+    const rows = [
+      has("macos-arm64") ? `| Apple silicon (arm64) | ${link(`${stem}-macos-arm64.dmg`, `${stem}-macos-arm64.dmg`)} |` : null,
+      has("macos-x64") ? `| Intel (x86_64) | ${link(`${stem}-macos-x64.dmg`, `${stem}-macos-x64.dmg`)} |` : null,
+    ].filter(Boolean).join("\n");
+    sections.push(`#### macOS\n\n| Architecture | Installer |\n| --- | --- |\n${rows}`);
+  }
+  if (has("windows-x64") || has("windows-arm64")) {
+    const rows = [
+      has("windows-x64") ? `| x86_64 | ${link("Setup (.exe)", `${stem}-windows-x64-setup.exe`)} | ${link("MSI (.msi)", `${stem}-windows-x64.msi`)} | ${link("Portable (.zip)", `${stem}-windows-x64-portable.zip`)} |` : null,
+      has("windows-arm64") ? `| ARM64 | ${link("Setup (.exe)", `${stem}-windows-arm64-setup.exe`)} | ${link("MSI (.msi)", `${stem}-windows-arm64.msi`)} | ${link("Portable (.zip)", `${stem}-windows-arm64-portable.zip`)} |` : null,
+    ].filter(Boolean).join("\n");
+    sections.push(`#### Windows\n\n| Architecture | Installer (Recommended) | MSI | Portable |\n| --- | --- | --- | --- |\n${rows}`);
+  }
+  if (has("linux-x64") || has("linux-arm64")) {
+    const linuxRow = (platform, label) => {
+      const archPkg = releaseAssets(platform, version).find((asset) => asset.directory === "arch");
+      const pkgs = [
+        link("AppImage", `${stem}-${platform}.AppImage`),
+        link(".deb", `${stem}-${platform}.deb`),
+        link(".rpm", `${stem}-${platform}.rpm`),
+        ...(archPkg ? [link("Arch", archPkg.name)] : []),
+      ].join(" · ");
+      return `| ${label} | ${pkgs} |`;
+    };
+    const rows = [
+      has("linux-x64") ? linuxRow("linux-x64", "x86_64") : null,
+      has("linux-arm64") ? linuxRow("linux-arm64", "ARM64") : null,
+    ].filter(Boolean).join("\n");
+    sections.push(`#### Linux\n\n| Architecture | Packages |\n| --- | --- |\n${rows}`);
+  }
   const header = channelOf(version) === "stable"
     ? `<!-- Write English release notes above <details> and Simplified Chinese inside <details>. -->
 
@@ -101,26 +128,7 @@ export function releaseNotes(version, { tag = `v${version}`, repository = "DEEIX
     : "";
   return `${header}### ⏬ Download
 
-#### macOS
-
-| Architecture | Installer |
-| --- | --- |
-| Apple silicon (arm64) | ${link(`${stem}-macos-arm64.dmg`, `${stem}-macos-arm64.dmg`)} |
-| Intel (x86_64) | ${link(`${stem}-macos-x64.dmg`, `${stem}-macos-x64.dmg`)} |
-
-#### Windows
-
-| Architecture | Installer (Recommended) | MSI | Portable |
-| --- | --- | --- | --- |
-| x86_64 | ${link("Setup (.exe)", `${stem}-windows-x64-setup.exe`)} | ${link("MSI (.msi)", `${stem}-windows-x64.msi`)} | ${link("Portable (.zip)", `${stem}-windows-x64-portable.zip`)} |
-| ARM64 | ${link("Setup (.exe)", `${stem}-windows-arm64-setup.exe`)} | ${link("MSI (.msi)", `${stem}-windows-arm64.msi`)} | ${link("Portable (.zip)", `${stem}-windows-arm64-portable.zip`)} |
-
-#### Linux
-
-| Architecture | Packages |
-| --- | --- |
-| x86_64 | ${linuxX64} |
-| ARM64 | ${linuxArm64} |
+${sections.join("\n\n")}
 
 Checksums are in ${link("SHA256SUMS", "SHA256SUMS")}. The signed \`appcast-*.xml\` files are the in-app update feeds, and \`winc-server-*\` are the remote servers downloaded automatically for SSH hosts.
 `;
@@ -137,6 +145,8 @@ async function main() {
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("--sha must be an immutable Git commit");
   const publish = args.includes("--publish");
   const keepNightly = args.includes("--keep-nightly") ? Number(value("--keep-nightly")) : 0;
+  const targets = args.includes("--targets") ? value("--targets") : "all";
+  const platforms = platformsForTargets(targets);
   const repository = process.env.GH_REPO;
   const directory = value("--dir");
   const version = workspaceVersion(process.cwd());
@@ -144,7 +154,7 @@ async function main() {
   if ((publish || keepNightly > 0) && channel !== "nightly") {
     throw new Error("--publish and --keep-nightly are allowed only for nightly releases");
   }
-  const files = await assembleRelease({ version, tag, directory });
+  const files = await assembleRelease({ version, tag, directory, platforms });
   // A dry run exercises manifest/checksum generation without a GitHub write.
   if (args.includes("--dry-run")) {
     console.log(files.join("\n"));
@@ -166,7 +176,7 @@ async function main() {
     // can require workflow-write permission, which GITHUB_TOKEN cannot grant.
     const body = {
       tag_name: tag, name: tag, draft: true,
-      prerelease: version.includes("-"), body: releaseNotes(version, { tag, repository }),
+      prerelease: version.includes("-"), body: releaseNotes(version, { tag, repository, platforms }),
     };
     release = JSON.parse(gh(["api", "--method", "POST", `repos/${repository}/releases`, "--input", "-"], JSON.stringify(body)));
   }
