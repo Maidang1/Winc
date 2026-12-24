@@ -659,11 +659,18 @@ impl Winc {
             }
             for request in requests {
                 match request {
-                    Request::OpenAgent { root, address } => {
-                        self.handle_open_agent(event_loop, root, address);
+                    Request::OpenAgent {
+                        root,
+                        remote_scope,
+                        address,
+                    } => {
+                        self.handle_open_agent(event_loop, root, remote_scope, address);
                     }
                     Request::SwitchWorkspace { from, root } => {
                         self.switch_workspace_in(from, root);
+                    }
+                    Request::SwitchRemoteScope { from, scope } => {
+                        self.switch_remote_scope_in(from, scope);
                     }
                     Request::CloseHostWindow(host) => {
                         self.start_close_host(host);

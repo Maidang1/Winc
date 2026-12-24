@@ -73,7 +73,7 @@ impl App {
 
     /// 返回当前窗格中编辑器终端可用区域（右侧派发树面板展开与 agent 信息栏显示时均已扣除）。
     pub(crate) fn editor_terminal_area(&self) -> Rect {
-        let mut rect = if self.agents_dispatch_panel_visible() {
+        if self.agents_dispatch_panel_visible() {
             winc_layout::agents::tree_panel(
                 self.layout.editor,
                 self.agents.panel_width,
@@ -83,13 +83,7 @@ impl App {
             .0
         } else {
             self.layout.editor
-        };
-        if self.active_agent_address().is_some() {
-            let h = winc_layout::agents::TERM_HEADER_H.min(rect.h);
-            rect.y += h;
-            rect.h = (rect.h - h).max(0.0);
         }
-        rect
     }
 
     /// 返回当前窗格中新的编辑器终端的网格大小（见 [`App::grid_size`]）。
@@ -97,14 +91,14 @@ impl App {
         self.grid_size(lifted(self.editor_terminal_area()))
     }
 
-    /// 返回新建 Agent 编辑器终端激活后的预期网格大小（预扣派发树面板宽度和顶部信息栏高度，
+    /// 返回新建 Agent 编辑器终端激活后的预期网格大小（当派发树节点数 > 1 时预扣右侧面板宽度，
     /// 避免 `hc attach` / `terminal.run` 以全宽启动后再立刻触发二次 `Resize` / `SIGWINCH`）。
-    pub(in crate::app) fn expected_agent_terminal_size(&self, candidate: bool) -> Size {
+    pub(in crate::app) fn expected_agent_terminal_size(&self, has_tree: bool) -> Size {
         let panel_will_show = self.agents_enabled()
             && self.agents.panel_open
             && self.layout.editor.w >= winc_layout::agents::PANEL_AUTO_COLLAPSE_W
-            && candidate;
-        let mut rect = if panel_will_show {
+            && has_tree;
+        let rect = if panel_will_show {
             winc_layout::agents::tree_panel(
                 self.layout.editor,
                 self.agents.panel_width,
@@ -115,22 +109,15 @@ impl App {
         } else {
             self.layout.editor
         };
-        let h = winc_layout::agents::TERM_HEADER_H.min(rect.h);
-        rect.y += h;
-        rect.h = (rect.h - h).max(0.0);
         self.grid_size(lifted(rect))
     }
 
-    /// 按注册表中的节点属性计算打开 `address` 时的预期编辑器终端网格大小。
+    /// 按注册表中的派发树节点数量计算打开 `address` 时的预期编辑器终端网格大小。
     pub(in crate::app) fn agent_editor_terminal_size(&self, address: &str) -> Size {
-        let candidate = {
-            let hub = self.agents_hub();
-            let hub = hub.borrow();
-            let reg = hub.registry();
-            reg.get(address)
-                .is_some_and(|t| winc_agent::tree::is_candidate(t, reg.terminals()))
-        };
-        self.expected_agent_terminal_size(candidate)
+        let has_tree = self
+            .agent_tree_stats(address)
+            .is_some_and(|(total, ..)| total > 1);
+        self.expected_agent_terminal_size(has_tree)
     }
 
     /// 鼠标位于某个可见终端的内容或面板标签栏上。
@@ -175,7 +162,13 @@ impl App {
                     .borrow()
                     .registry()
                     .get(addr)
-                    .map_or_else(|| addr.to_owned(), winc_agent::describe::name)
+                    .map_or_else(
+                        || addr.to_owned(),
+                        |t| {
+                            winc_agent::describe::job(t)
+                                .unwrap_or_else(|| winc_agent::describe::name(t))
+                        },
+                    )
             });
             let name = agent_name.as_deref().unwrap_or_else(|| tab.label());
             if doc.title.as_deref() != Some(name) {
@@ -419,6 +412,34 @@ impl App {
         self.request_redraw();
     }
 
+    /// 查找当前任意窗格中的第一个 agent 编辑器终端槽位：返回 `(窗格编号, 文档编号, 标签序号)`。
+    pub(in crate::app) fn find_any_agent_document(
+        &self,
+    ) -> Option<(winc_editor::panes::PaneId, DocumentId, usize)> {
+        for at in 0..self.terminal.group_count() {
+            let Some(doc_id) = self.terminal.editor_at(at) else {
+                continue;
+            };
+            if !self
+                .terminal
+                .group_tabs(at)
+                .iter()
+                .any(|tab| tab.agent.is_some())
+            {
+                continue;
+            }
+            if let Some(idx) = self.editor.tabs().iter().position(|d| d.id == doc_id) {
+                return Some((self.editor.panes.focused, doc_id, idx));
+            }
+            for pane in &self.editor.panes.others {
+                if let Some(idx) = pane.tabs.iter().position(|&id| id == doc_id) {
+                    return Some((pane.id, doc_id, idx));
+                }
+            }
+        }
+        None
+    }
+
     /// 查找已连接 agent `address` 的编辑器终端文档标识。
     pub(in crate::app) fn find_agent_document(&self, address: &str) -> Option<DocumentId> {
         for at in 0..self.terminal.group_count() {
@@ -485,6 +506,19 @@ impl App {
         });
         self.sync_terminal_editor_titles();
         self.place_terminal_editor_document(document, drop);
+        if self.agent_address_for_doc(document).is_some()
+            && !self.agents.pending_close_after_open.is_empty()
+        {
+            let to_close: Vec<_> = self
+                .agents
+                .pending_close_after_open
+                .drain(..)
+                .filter(|&id| id != document && self.editor.document(id).is_some())
+                .collect();
+            if !to_close.is_empty() {
+                self.close_tabs(to_close);
+            }
+        }
         self.tidy_terminal_groups();
         self.activate_editor_terminal();
         self.relayout();

@@ -168,6 +168,9 @@ impl App {
     /// 本窗口侧栏的最小宽度：左端有窗口按钮时比 [`MIN_PANEL_WIDTH`] 宽，见
     /// [`winc_layout::min_panel_width`]。
     pub(in crate::app) fn min_panel_width(&self) -> f32 {
+        if self.agents_rail_visible() {
+            return winc_layout::agent_min_panel_width();
+        }
         winc_layout::min_panel_width(self.left_end(), self.sidebar_view_count())
     }
 

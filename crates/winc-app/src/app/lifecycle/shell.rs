@@ -298,7 +298,7 @@ impl App {
         self.restore_aux_for_window();
         self.restore_sidebar_for_window();
         if self.agents_enabled() {
-            self.ensure_agents_board_tab(false);
+            self.init_agents_sidebar();
         }
         self.announce_readonly();
         self.relayout();

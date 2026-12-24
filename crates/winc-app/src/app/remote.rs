@@ -1063,7 +1063,7 @@ impl App {
     pub(crate) fn is_remote_window(&self) -> bool {
         match self.editor.root() {
             Some(root) => winc_backend::is_remote(root),
-            None => self.remote.connecting.is_some(),
+            None => self.remote.connecting.is_some() || self.agents.slot_scope.is_some(),
         }
     }
 

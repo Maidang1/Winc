@@ -424,6 +424,7 @@ impl App {
             Target::Blocked
             | Target::Prompt
             | Target::TreeFilter
+            | Target::AgentQuery
             | Target::TitleBar
             | Target::LogText
             | Target::Editor
@@ -585,7 +586,7 @@ impl App {
                 .or_else(|| self.list_scrollbar_at(Scrollbar::SearchResults, x, y))
                 .unwrap_or(Target::SearchDialog(part));
         }
-        // 左侧工作区栏与「所有工作区」总览优先于隐藏的侧栏、标签和编辑区。
+        // 左侧工作区栏优先于隐藏的侧栏、标签和编辑区。
         if self.agents_rail_visible() && l.rail.contains(x, y) {
             return self
                 .hits
@@ -604,29 +605,6 @@ impl App {
                     },
                     |(idx, _)| Target::Agent(idx),
                 );
-        }
-        if self.agents.overview && self.agents_enabled() {
-            if let Some(item) = hit(&self.hits.status, x, y) {
-                return Target::Status(item);
-            }
-            if let Some(id) = hit(&self.hits.status_buttons, x, y) {
-                return Target::BarButton(crate::app::bar_buttons::BarButtonId::Builtin(id));
-            }
-            if let Some((idx, _)) = self
-                .hits
-                .agents
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, (rect, _))| rect.contains(x, y))
-            {
-                return Target::Agent(idx);
-            }
-            return if y < TOP_BAR_END {
-                Target::TitleBar
-            } else {
-                Target::None
-            };
         }
         // Git 面板最大化时盖在侧栏、编辑区和终端上面：先于它们判断。
         if let Some(target) = self.git_panel_target(x, y) {
@@ -650,6 +628,7 @@ impl App {
                     | Scrollbar::LogBranches
                     | Scrollbar::Debug(_)
                     | Scrollbar::Problems
+                    | Scrollbar::AgentsSidebar
             )
         };
         if let Some((bar, grab)) = self.scrollbar_at(x, y).filter(|(bar, _)| side(*bar))
@@ -807,8 +786,26 @@ impl App {
         if let Some(group) = self.terminal_list_edge_at(x, y) {
             return Target::TerminalListEdge(group);
         }
-        // 插件面板在顶栏所在的一行里也不拖动窗口。
+        // 插件面板在顶栏所在的一行里也不拖动窗口；顶栏中的 Agent 按钮（改动、并排、展开派发树）同样优先于拖动窗口。
         if y < TOP_BAR_END && !l.plugin_panel.contains(x, y) {
+            if let Some((idx, _)) = self
+                .hits
+                .agents
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, (rect, target))| {
+                    rect.contains(x, y)
+                        && matches!(
+                            target,
+                            crate::app::agents::AgentTarget::ChangesTab
+                                | crate::app::agents::AgentTarget::ToggleSideBySide
+                                | crate::app::agents::AgentTarget::PanelToggle
+                        )
+                })
+            {
+                return Target::Agent(idx);
+            }
             // 前台以外窗格的标签栏控件：按下时先切换到该窗格（见 `on_mouse_down`）。
             if self.background_tab_controls().any(|r| r.contains(x, y)) {
                 return Target::Blocked;
@@ -832,6 +829,13 @@ impl App {
                 Some(hit) => Target::TerminalBlock(hit),
                 None => Target::Terminal,
             };
+        }
+        if self.agents_enabled()
+            && self.panels.sidebar.visible
+            && self.panels.sidebar.view == SidebarView::Agents
+            && self.agents.query_rect.contains(x, y)
+        {
+            return Target::AgentQuery;
         }
         if l.tree_filter.contains(x, y) {
             return Target::TreeFilter;
@@ -1118,6 +1122,27 @@ impl App {
             }
         }
 
+        // 侧栏 Agent 列表的竖直滚动条。
+        if self.agents_enabled()
+            && self.panels.sidebar.visible
+            && self.panels.sidebar.view == SidebarView::Agents
+        {
+            let area = self.agents.sidebar_area;
+            if area.contains(x, y) && x >= area.right() - SCROLLBAR_HIT {
+                let thumb =
+                    scrollbar_thumb(area, self.agents.sidebar_scroll, self.agents.sidebar_content_h)?;
+                return Some((Scrollbar::AgentsSidebar, grab(y, thumb.y, thumb.h)));
+            }
+        }
+        // 右侧派发树面板的竖直滚动条。
+        if self.agents_dispatch_panel_visible() {
+            let area = self.agents.panel_area;
+            if area.contains(x, y) && x >= area.right() - SCROLLBAR_HIT {
+                let thumb =
+                    scrollbar_thumb(area, self.agents.panel_scroll, self.agents.panel_content_h)?;
+                return Some((Scrollbar::AgentsTreePanel, grab(y, thumb.y, thumb.h)));
+            }
+        }
         let tree = self.layout.tree;
         if self.panels.sidebar.visible && tree.contains(x, y) {
             let rows = self.editor.workspace.as_ref().map_or(0, |w| w.rows().len());
@@ -1338,6 +1363,7 @@ impl App {
                 | Target::SearchDock(_)
                 | Target::Prompt
                 | Target::TreeFilter
+            | Target::AgentQuery
                 | Target::Search
         )
     }
@@ -1420,8 +1446,10 @@ pub(in crate::app) enum Target {
     ),
     /// 可编辑的预览中图片的把手。
     ImageHandle,
-    /// Agent 看板或派发树面板中的命中项下标。
+    /// Agent 侧栏、顶栏、左栏或派发树面板中的命中项下标。
     Agent(usize),
+    /// 侧栏 Agent 筛选输入框。
+    AgentQuery,
     /// 派发树面板的左侧拖动分隔条。
     AgentPanelDivider,
     /// 标签，参数为标签下标与是否位于关闭按钮上。

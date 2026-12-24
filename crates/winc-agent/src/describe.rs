@@ -72,6 +72,20 @@ fn program_from_argv(name: Option<&str>, argv: &[String]) -> Option<String> {
     Some(basename(head).to_owned())
 }
 
+/// 解析前台进程的实际程序名：若 `fg.name` 并非已知 agent（如 macOS 上 Claude Code
+/// 的版本号进程名 `2.1.357`），但 `fg.argv` 指向已知 agent，则优先返回 `fg.argv` 的结果。
+fn foreground_program(fg: &crate::Foreground) -> Option<String> {
+    let from_name = program_from_argv(Some(&fg.name), &fg.argv);
+    if from_name.as_deref().is_some_and(is_known_name) {
+        return from_name;
+    }
+    let from_argv = program_from_argv(None, &fg.argv);
+    if from_argv.as_deref().is_some_and(is_known_name) {
+        return from_argv;
+    }
+    from_name
+}
+
 /// 判断终端当前或自报的程序是否为已知 agent。
 #[must_use]
 pub fn is_known_agent(term: &Terminal) -> bool {
@@ -83,14 +97,40 @@ pub fn is_known_agent(term: &Terminal) -> bool {
     {
         return true;
     }
-    if let Some(fg) = &term.foreground
-        && program_from_argv(Some(&fg.name), &fg.argv)
-            .as_deref()
-            .is_some_and(is_known_name)
+    if term
+        .foreground
+        .as_ref()
+        .and_then(foreground_program)
+        .as_deref()
+        .is_some_and(is_known_name)
     {
         return true;
     }
-    false
+    program_from_argv(None, &term.argv)
+        .as_deref()
+        .is_some_and(is_known_name)
+}
+
+/// 判断终端是否为 agent（排除普通 shell 与普通进程）。
+///
+/// 命中任一条件即视为 agent：
+/// 1. 当前仍有活跃的状态上报（`status` 非空且 `status.app` 不是 shell）；
+/// 2. 当前前台进程或启动命令属于已知 agent；
+/// 3. 非 shell 直接启动（如自定义 agent 命令）且曾上报过状态（`reported`）。
+#[must_use]
+pub fn is_agent(term: &Terminal) -> bool {
+    if let Some(status) = &term.status
+        && !status.app.as_deref().is_some_and(is_shell)
+    {
+        return true;
+    }
+    if is_known_agent(term) {
+        return true;
+    }
+    term.reported
+        && program_from_argv(None, &term.argv)
+            .as_deref()
+            .is_some_and(|prog| !is_shell(prog))
 }
 
 /// 终端的种类：`status.app` → 前台程序名 → `argv[0]`。
@@ -105,7 +145,7 @@ pub fn kind(term: &Terminal) -> String {
         return app.to_owned();
     }
     if let Some(fg) = &term.foreground
-        && let Some(prog) = program_from_argv(Some(&fg.name), &fg.argv)
+        && let Some(prog) = foreground_program(fg)
     {
         return prog;
     }
@@ -246,6 +286,41 @@ pub fn launch_task(term: &Terminal) -> Option<String> {
     None
 }
 
+/// 终端的干净任务标题：`launch_task` → 非空 `status.title` → 非空 `title` → 非空 `status.msg`。
+///
+/// 忽略与终端种类名或常见 shell 相同的无意义标题，且不退回原始命令行或路径；没有时返回 `None`，
+/// 由界面在第一行显示名称、第二行显示状态词。
+#[must_use]
+pub fn job(term: &Terminal) -> Option<String> {
+    let k = kind(term);
+    let clean = |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(&k) || is_shell(trimmed) {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    };
+    if let Some(t) = launch_task(term).and_then(|s| clean(&s)) {
+        return Some(t);
+    }
+    if let Some(t) = term
+        .status
+        .as_ref()
+        .and_then(|s| s.title.as_deref())
+        .and_then(clean)
+    {
+        return Some(t);
+    }
+    if let Some(t) = clean(&term.title) {
+        return Some(t);
+    }
+    term.status
+        .as_ref()
+        .and_then(|s| s.msg.as_deref())
+        .and_then(clean)
+}
+
 /// 终端的任务描述：启动参数中的任务 → `status.title` → `title` → `status.msg` → 命令行。
 #[must_use]
 pub fn task(term: &Terminal) -> String {
@@ -374,5 +449,117 @@ mod tests {
 
         t.argv = vec!["codex".into(), "--no-daemon".into(), "exec".into(), "run tests".into()];
         assert_eq!(launch_task(&t), Some("run tests".into()));
+    }
+
+    #[test]
+    fn distinguishes_agents_from_plain_shells_and_processes() {
+        // 1. 退出 agent 后回到 zsh：reported 仍为 true，但 status 为 None、前台为 zsh -> 非 agent
+        let mut idle_zsh = base_term();
+        idle_zsh.reported = true;
+        idle_zsh.foreground = Some(Foreground {
+            name: "zsh".into(),
+            argv: vec!["/bin/zsh".into(), "-l".into()],
+            cwd: PathBuf::from("/repo"),
+        });
+        assert!(!is_agent(&idle_zsh));
+
+        // 2. 已退出的 zsh：reported 为 true、status 为 None、live 为 false -> 非 agent
+        let mut exited_zsh = base_term();
+        exited_zsh.reported = true;
+        exited_zsh.live = false;
+        assert!(!is_agent(&exited_zsh));
+
+        // 3. shell 中运行普通进程（vim / cargo / python3 server.py），reported 为 true 但 status 为 None -> 非 agent
+        for fg in [
+            Foreground {
+                name: "vim".into(),
+                argv: vec!["vim".into(), "main.rs".into()],
+                cwd: PathBuf::from("/repo"),
+            },
+            Foreground {
+                name: "cargo".into(),
+                argv: vec!["cargo".into(), "test".into()],
+                cwd: PathBuf::from("/repo"),
+            },
+            Foreground {
+                name: "python3".into(),
+                argv: vec!["python3".into(), "server.py".into()],
+                cwd: PathBuf::from("/repo"),
+            },
+        ] {
+            let mut t = base_term();
+            t.reported = true;
+            t.foreground = Some(fg);
+            assert!(!is_agent(&t), "plain process should not be agent: {:?}", t.foreground);
+        }
+
+        // 4. 直接启动的普通进程（无上报、非已知 agent）-> 非 agent
+        let mut htop = base_term();
+        htop.argv = vec!["htop".into()];
+        assert!(!is_agent(&htop));
+
+        // 5. macOS 上 Claude Code 的 fg.name 为版本号 `2.1.357`，fg.argv 为 `["claude"]`
+        let mut versioned_claude = base_term();
+        versioned_claude.foreground = Some(Foreground {
+            name: "2.1.357".into(),
+            argv: vec!["claude".into()],
+            cwd: PathBuf::from("/repo"),
+        });
+        assert!(is_known_agent(&versioned_claude));
+        assert!(is_agent(&versioned_claude));
+        assert_eq!(kind(&versioned_claude), "claude");
+
+        // 6. shell 内有活跃状态上报 -> agent
+        let mut active_agy = base_term();
+        active_agy.reported = true;
+        active_agy.status = Some(Status {
+            app: Some("antigravity".into()),
+            state: "working".into(),
+            kind: None,
+            title: None,
+            msg: None,
+        });
+        assert!(is_agent(&active_agy));
+
+        // 7. 已结束的直接启动已知 agent -> agent
+        let mut finished_claude = base_term();
+        finished_claude.argv = vec!["claude".into(), "fix".into()];
+        finished_claude.live = false;
+        assert!(is_agent(&finished_claude));
+
+        // 8. 已结束的直接启动自定义 agent（曾上报状态）-> agent
+        let mut finished_custom = base_term();
+        finished_custom.argv = vec!["prime-agent".into(), "task".into()];
+        finished_custom.reported = true;
+        finished_custom.live = false;
+        assert!(is_agent(&finished_custom));
+    }
+
+    #[test]
+    fn job_returns_clean_task_title_or_none() {
+        let mut bare = base_term();
+        bare.argv = vec!["claude".into()];
+        bare.title = "claude".into();
+        assert_eq!(job(&bare), None);
+
+        let mut shell_title = base_term();
+        shell_title.argv = vec!["claude".into()];
+        shell_title.title = "zsh".into();
+        assert_eq!(job(&shell_title), None);
+
+        let mut with_status_title = base_term();
+        with_status_title.argv = vec!["claude".into()];
+        with_status_title.status = Some(Status {
+            app: Some("claude".into()),
+            state: "working".into(),
+            kind: None,
+            title: Some("运行发布前测试".into()),
+            msg: Some("ignored msg".into()),
+        });
+        assert_eq!(job(&with_status_title), Some("运行发布前测试".into()));
+
+        let mut with_launch = with_status_title;
+        with_launch.argv = vec!["claude".into(), "修复失败的布局测试".into()];
+        assert_eq!(job(&with_launch), Some("修复失败的布局测试".into()));
     }
 }

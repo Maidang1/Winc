@@ -78,20 +78,10 @@ pub fn is_local(address: &str) -> bool {
 
 /// 判断一个终端是否应该出现在看板或总览中。
 ///
-/// 本机终端仅展示已上报状态、已知 agent 或存在父子关系的节点；远端机器终端只要仍在运行
-/// （含持久 SSH shell）即纳入展示，已结束的普通远端 shell 在退出后收起。
+/// 仅展示 agent 节点（排除普通 shell 与普通进程）。
 #[must_use]
-pub fn is_candidate(term: &Terminal, all: &BTreeMap<String, Terminal>) -> bool {
-    if term.reported || describe::is_known_agent(term) || term.parent.is_some() {
-        return true;
-    }
-    if !is_local(&term.address) && term.live {
-        return true;
-    }
-    let machine = machine_of(&term.address);
-    all.values().any(|other| {
-        machine_of(&other.address) == machine && other.parent.as_deref() == Some(&term.address)
-    })
+pub fn is_candidate(term: &Terminal, _all: &BTreeMap<String, Terminal>) -> bool {
+    describe::is_agent(term)
 }
 
 /// 从整个注册表构建派发树森林。
@@ -120,21 +110,34 @@ pub fn build_subset<'a>(
         return Forest::default();
     }
 
-    // 确定父子关系；父级不存在时提升为根并标记 `missing_parent`。
+    // 确定父子关系；若父级是被过滤的普通 shell 但仍存在于 `all`，继续向上查找最近的
+    // 候选祖先，仅当父级记录在 `all` 中确实不存在时才标记 `missing_parent`。
     let mut parent_of: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut missing_parent: HashSet<String> = HashSet::new();
     for (addr, term) in &candidates {
-        match term.parent.as_deref() {
-            Some(p) if candidates.contains_key(p) => {
-                parent_of.insert(addr.clone(), Some(p.to_owned()));
+        let mut cur = term.parent.as_deref();
+        let mut visited = HashSet::new();
+        visited.insert(addr.as_str());
+        let mut resolved = None;
+        let mut missing = false;
+        while let Some(p) = cur {
+            if !visited.insert(p) {
+                break;
             }
-            Some(_) => {
-                parent_of.insert(addr.clone(), None);
-                missing_parent.insert(addr.clone());
+            if candidates.contains_key(p) {
+                resolved = Some(p.to_owned());
+                break;
             }
-            None => {
-                parent_of.insert(addr.clone(), None);
+            if let Some(ancestor) = all.get(p) {
+                cur = ancestor.parent.as_deref();
+            } else {
+                missing = true;
+                break;
             }
+        }
+        parent_of.insert(addr.clone(), resolved);
+        if missing {
+            missing_parent.insert(addr.clone());
         }
     }
 
@@ -359,9 +362,20 @@ mod tests {
     }
 
     #[test]
-    fn filters_candidates_and_keeps_live_remote_terminals() {
+    fn filters_out_plain_shells_and_keeps_only_agents() {
         let mut reg = Registry::new();
         let plain_shell = term("t1", None, 1);
+        let mut sticky_idle_zsh = term("t1b", None, 1);
+        sticky_idle_zsh.reported = true;
+        sticky_idle_zsh.foreground = Some(Foreground {
+            name: "zsh".into(),
+            argv: vec!["/bin/zsh".into(), "-l".into()],
+            cwd: PathBuf::from("/repo"),
+        });
+        let mut finished_zsh = term("t1c", None, 1);
+        finished_zsh.reported = true;
+        finished_zsh.live = false;
+
         let mut known_fg = term("t2", None, 2);
         known_fg.foreground = Some(Foreground {
             name: "claude".into(),
@@ -369,11 +383,21 @@ mod tests {
             cwd: PathBuf::from("/repo"),
         });
         let parent_shell = term("t3", None, 3);
-        let child = term("t4", Some("t3"), 4);
-        let remote_agent = with_status(term("cage/t9", None, 5), "claude", "working", 50, 0);
-        let remote_live_shell = term("vps/t1", None, 6);
-        let remote_child = term("vps/t2", Some("vps/t1"), 7);
-        let mut remote_done_shell = term("vps/t3", None, 8);
+        let child_shell = term("t4", Some("t3"), 4);
+        let mut child_agent_under_shell =
+            with_status(term("t5", Some("t3"), 5), "claude", "working", 40, 0);
+        child_agent_under_shell.live = true;
+        let mut finished_direct_claude = term("t6", None, 6);
+        finished_direct_claude.argv = vec!["claude".into(), "fix".into()];
+        finished_direct_claude.live = false;
+        let mut finished_custom_agent = term("t7", None, 7);
+        finished_custom_agent.argv = vec!["prime-agent".into(), "integrate".into()];
+        finished_custom_agent.reported = true;
+        finished_custom_agent.live = false;
+
+        let remote_agent = with_status(term("cage/t9", None, 8), "claude", "working", 50, 0);
+        let remote_live_shell = term("vps/t1", None, 9);
+        let mut remote_done_shell = term("vps/t3", None, 10);
         remote_done_shell.live = false;
 
         assert_eq!(machine_of("t1"), None);
@@ -384,26 +408,32 @@ mod tests {
         reg.replace(
             vec![
                 plain_shell,
+                sticky_idle_zsh,
+                finished_zsh,
                 known_fg,
                 parent_shell,
-                child,
+                child_shell,
+                child_agent_under_shell,
+                finished_direct_claude,
+                finished_custom_agent,
                 remote_agent,
                 remote_live_shell,
-                remote_child,
                 remote_done_shell,
             ],
             1,
         );
         let forest = build(&reg, &opts(&SeenMap::new(), false));
         let addrs: Vec<&str> = forest.nodes.iter().map(|n| n.address.as_str()).collect();
-        assert!(!addrs.contains(&"t1"));
-        assert!(!addrs.contains(&"vps/t3"));
-        assert!(addrs.contains(&"t2"));
-        assert!(addrs.contains(&"t3"));
-        assert!(addrs.contains(&"t4"));
-        assert!(addrs.contains(&"cage/t9"));
-        assert!(addrs.contains(&"vps/t1"));
-        assert!(addrs.contains(&"vps/t2"));
+        for hidden in ["t1", "t1b", "t1c", "t3", "t4", "vps/t1", "vps/t3"] {
+            assert!(!addrs.contains(&hidden), "expected plain shell {hidden} to be hidden");
+        }
+        for shown in ["t2", "t5", "t6", "t7", "cage/t9"] {
+            assert!(addrs.contains(&shown), "expected agent {shown} to be shown");
+        }
+        // 父级是被过滤的普通 shell（仍存在于注册表中）：提升为根且不标 missing_parent
+        let t5_node = forest.nodes.iter().find(|n| n.address == "t5").unwrap();
+        assert_eq!(t5_node.depth, 0);
+        assert!(!t5_node.missing_parent);
     }
 
     #[test]

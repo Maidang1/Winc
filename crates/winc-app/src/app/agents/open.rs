@@ -101,20 +101,48 @@ impl App {
             .collect()
     }
 
-    /// 打开或切到指定地址的 agent；已结束的读取最后输出以只读方式显示。
-    pub(crate) fn open_agent(&mut self, address: &str) {
-        let drop = TabDrop::Into {
-            pane: self.editor.panes.focused,
-            at: None,
-        };
-        self.open_agent_at(address, drop);
+    /// 查找已退出 agent `address` 当前打开的只读输出文档标识。
+    fn find_agent_output_document(&self, address: &str) -> Option<winc_editor::DocumentId> {
+        self.agents
+            .output_docs
+            .iter()
+            .find(|(doc_id, addr)| {
+                addr.as_str() == address && self.editor.document(**doc_id).is_some()
+            })
+            .map(|(doc_id, _)| *doc_id)
     }
 
-    /// 在指定标签放置位置打开或切到 agent `address`。
-    pub(crate) fn open_agent_at(&mut self, address: &str, drop: TabDrop) {
+    /// 收集当前所有打开的、但不属于 `target_address` 所在主 agent 树的终端与只读输出标签。
+    fn other_root_agent_documents(&self, target_address: &str) -> Vec<winc_editor::DocumentId> {
+        let hub = self.agents_hub();
+        let hub = hub.borrow();
+        let reg = hub.registry();
+        let target_root = winc_agent::tree::root_address(reg, target_address);
+        let mut out = Vec::new();
+        for doc in &self.editor.documents {
+            let addr = self
+                .agent_address_for_doc(doc.id)
+                .or_else(|| self.agents.output_docs.get(&doc.id).map(String::as_str));
+            if let Some(addr) = addr
+                && winc_agent::tree::root_address(reg, addr) != target_root
+            {
+                out.push(doc.id);
+            }
+        }
+        out
+    }
+
+    /// 打开或切到指定地址的 agent：同一主树内各自独立标签；切换主 agent 时关闭其他主树的标签。
+    /// 已结束的读取最后输出以独立只读标签显示。
+    pub(crate) fn open_agent(&mut self, address: &str) {
         if !self.agents_enabled() {
             return;
         }
+        self.agents.current_address = Some(address.to_owned());
+        self.agents.pending_close_after_open.clear();
+        self.agents
+            .output_docs
+            .retain(|id, _| self.editor.document(*id).is_some());
         let info = {
             let hub = self.agents_hub();
             let hub = hub.borrow();
@@ -124,7 +152,8 @@ impl App {
                     term.turn,
                     term.state(),
                     term.live,
-                    winc_agent::describe::name(term),
+                    winc_agent::describe::job(term)
+                        .unwrap_or_else(|| winc_agent::describe::name(term)),
                 )
             })
         };
@@ -138,23 +167,76 @@ impl App {
             let (created_ms, turn) = (*created_ms, *turn);
             self.update_state(move |s| s.agents.mark_seen(&addr_owned, created_ms, turn));
         }
-        self.agents.overview = false;
+
+        let other_roots = self.other_root_agent_documents(address);
 
         if let Some(doc_id) = self.find_agent_document(address) {
-            if let Some(index) = self.editor.index_of(doc_id) {
-                self.activate_tab(index);
+            self.focus_editor_terminal_document(doc_id);
+            if !other_roots.is_empty() {
+                self.close_tabs(other_roots);
             }
-            self.activate_editor_terminal();
+            self.refresh_visible_agent_changes();
             self.request_redraw();
             return;
         }
 
+        if let Some(doc_id) = self.find_agent_output_document(address) {
+            if let Some(idx) = self.editor.index_of(doc_id) {
+                if idx < self.editor.tab_count() {
+                    self.activate_tab(idx);
+                } else if let Some(pane) = self
+                    .editor
+                    .panes
+                    .others
+                    .iter()
+                    .find(|p| p.tabs.contains(&doc_id))
+                    .map(|p| p.id)
+                {
+                    self.focus_pane(pane);
+                    if let Some(new_idx) = self.editor.index_of(doc_id) {
+                        self.activate_tab(new_idx);
+                    }
+                }
+            }
+            if !other_roots.is_empty() {
+                self.close_tabs(other_roots);
+            }
+            self.refresh_visible_agent_changes();
+            self.request_redraw();
+            return;
+        }
+
+        // 新 agent 标签在主（左侧）窗格末尾打开，避免挤进并排右侧的改动窗格或覆盖同树已有终端标签。
+        let target_pane = if self.editor.panes.is_split() {
+            self.editor
+                .panes
+                .tree
+                .panes()
+                .first()
+                .copied()
+                .unwrap_or(self.editor.panes.focused)
+        } else {
+            self.editor.panes.focused
+        };
+        let drop = TabDrop::Into {
+            pane: target_pane,
+            at: None,
+        };
+
         if let Some((_, _, _, false, title)) = info {
-            let index = self
+            if self.editor.panes.focused != target_pane {
+                self.focus_pane(target_pane);
+            }
+            let doc_id = self
                 .editor
-                .show_output(&title, t!("agents-loading-output"));
-            let doc_id = self.editor.documents[index].id;
-            self.activate_tab(index);
+                .show_output_at(None, &title, t!("agents-loading-output"));
+            self.agents.output_docs.insert(doc_id, address.to_owned());
+            if let Some(idx) = self.editor.index_of(doc_id) {
+                self.activate_tab(idx);
+            }
+            if !other_roots.is_empty() {
+                self.close_tabs(other_roots);
+            }
             if let Some(req_id) = self.agents_hub().borrow_mut().request(
                 self.link.key,
                 RpcRequest::Read {
@@ -168,29 +250,33 @@ impl App {
             return;
         }
 
+        self.open_agent_at(address, drop);
+        if !other_roots.is_empty() {
+            if self.find_agent_document(address).is_some() || !self.editor.panes.is_split() {
+                self.close_tabs(other_roots);
+            } else {
+                self.agents.pending_close_after_open.extend(other_roots);
+            }
+        }
+        self.refresh_visible_agent_changes();
+    }
+
+    /// 在指定标签放置位置打开或切到 agent `address`。
+    pub(crate) fn open_agent_at(&mut self, address: &str, drop: TabDrop) {
+        if !self.agents_enabled() {
+            return;
+        }
+        if let Some(doc_id) = self.find_agent_document(address) {
+            self.focus_editor_terminal_document(doc_id);
+            self.request_redraw();
+            return;
+        }
         self.new_editor_agent_terminal(address.to_owned(), drop);
     }
 
-    /// 从派发树面板切换 agent：目标已有标签时直接切过去；否则在当前位置打开并关闭原 agent 标签。
+    /// 从派发树面板打开或切到指定 agent（每个终端使用独立标签，不相互覆盖）。
     pub(crate) fn hop_agent(&mut self, address: &str) {
-        if self.find_agent_document(address).is_some() {
-            self.open_agent(address);
-            return;
-        }
-        let old = self
-            .editor
-            .active()
-            .filter(|doc| doc.terminal && self.agent_address_for_doc(doc.id).is_some())
-            .map(|doc| doc.id);
-        let at = old.and_then(|id| self.editor.index_of(id));
-        let drop = TabDrop::Into {
-            pane: self.editor.panes.focused,
-            at,
-        };
-        self.open_agent_at(address, drop);
-        if let Some(old_id) = old {
-            self.close_tabs(vec![old_id]);
-        }
+        self.open_agent(address);
     }
 
     /// 通过 `hc` 的 `terminal.run` 启动新 agent（固定 `no_parent: true`），返回地址后直接打开。
@@ -200,6 +286,10 @@ impl App {
         }
         if let Some(ws) = self.agents.active_remote.clone() {
             self.launch_on_hc_machine(&ws.machine, command, Some(ws.path));
+            return;
+        }
+        if let super::AgentScope::Machine(machine) = self.agents.scope.clone() {
+            self.launch_on_hc_machine(&machine, command, None);
             return;
         }
         self.ensure_agents_connected();
@@ -226,7 +316,7 @@ impl App {
             .as_ref()
             .map(|w| w.root.clone())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let size = self.expected_agent_terminal_size(true);
+        let size = self.expected_agent_terminal_size(false);
         let req = RpcRequest::Run(RunParams {
             argv,
             cwd: Some(cwd),
@@ -277,7 +367,7 @@ impl App {
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        let size = self.expected_agent_terminal_size(true);
+        let size = self.expected_agent_terminal_size(false);
         let label = if trimmed.is_empty() {
             machine.to_owned()
         } else {
@@ -384,8 +474,8 @@ impl App {
                     Err(error) => t!("agents-read-failed", error = error),
                 };
                 if self.editor.document(doc_id).is_some() {
-                    let index = self.editor.show_output(&title, &text);
-                    if self.editor.active == Some(index) {
+                    let doc_id = self.editor.show_output_at(Some(doc_id), &title, &text);
+                    if self.editor.active == self.editor.index_of(doc_id) {
                         self.request_redraw();
                     }
                 }

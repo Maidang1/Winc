@@ -30,12 +30,13 @@ impl Winc {
         }
     }
 
-    /// 处理 [`crate::winc::Request::OpenAgent`]：启用 Agent 模块时优先在同一窗口内切换工作区，
+    /// 处理 [`crate::winc::Request::OpenAgent`]：启用 Agent 模块时优先在同一窗口内切换工作区或远端槽位，
     /// 否则聚焦已有窗口或新开窗口。
     pub(super) fn handle_open_agent(
         &mut self,
         event_loop: &ActiveEventLoop,
         root: Option<PathBuf>,
+        remote_scope: Option<crate::app::agents::AgentScope>,
         address: String,
     ) {
         if let Some(root) = root {
@@ -65,6 +66,20 @@ impl Winc {
             {
                 app.agents.pending_open = Some(address);
                 app.flush_pending_agent_open();
+            }
+            return;
+        }
+        if let Some(scope) = remote_scope
+            && let Some(from) = self.active_editor_key()
+            && self
+                .windows
+                .iter()
+                .find(|s| s.key == from)
+                .is_some_and(|s| s.app.agents_enabled())
+            && let Some(key) = self.switch_remote_scope_in(from, scope)
+        {
+            if let Some(app) = self.by_key(key) {
+                app.open_agent(&address);
             }
             return;
         }

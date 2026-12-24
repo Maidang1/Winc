@@ -112,9 +112,11 @@ pub fn folded_tools(kept: usize) -> &'static [TreeTool] {
     &TreeTool::ALL[kept.min(TreeTool::ALL.len())..]
 }
 
-/// 侧栏显示的内容：文件树、全局搜索，或 Git 的提交视图。
+/// 侧栏显示的内容：Agent 列表、文件树、全局搜索，或 Git 的提交视图。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebarView {
+    /// Agent 列表（仅在启用 Agent 模块时显示）。
+    Agents,
     /// 文件树。
     #[default]
     Files,
@@ -133,6 +135,7 @@ impl SidebarView {
     pub fn label(self) -> String {
         match self {
             SidebarView::Plugin(_) => String::new(),
+            SidebarView::Agents => with_key(t!("agents-sidebar-title"), Some(Action::ShowAgents)),
             SidebarView::Files => with_key(t!("workspace-sidebar-files"), Some(Action::ShowFiles)),
             SidebarView::Search => {
                 with_key(t!("workspace-sidebar-search"), Some(Action::FindInFiles))
@@ -166,6 +169,12 @@ pub(crate) fn first_button_x(icon_width: f32, left_end: f32) -> f32 {
 
 /// 分段控件在计算侧栏最小宽度时最多计入的视图数量，超出后保持固定下限。
 const MAX_MIN_WIDTH_VIEWS: usize = 6;
+
+/// 启用 Agent 模块时侧栏的最小宽度（逻辑像素）：容纳顶部「Agent / 文件」与右侧「搜索 / Git」按钮。
+#[must_use]
+pub fn agent_min_panel_width() -> f32 {
+    224.0
+}
 
 /// 本窗口侧栏的最小宽度，`left_end` 同 `first_button_x`，`views` 是视图切换的段数。
 ///

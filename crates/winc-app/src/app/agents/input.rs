@@ -1,18 +1,17 @@
-//! 看板与派发树面板的鼠标点击、拖动、滚动与键盘导航。
+//! Agent 侧栏列表、派发树面板与顶栏控件的鼠标点击、拖动、滚动与键盘输入。
 
-use winc_agent::{Forest, TreeOptions};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, NamedKey};
 
 use crate::app::App;
 
-use super::AgentTarget;
+use super::{AgentScope, AgentTarget};
 
 /// 判定点击 vs 拖动的最大指针位移（逻辑像素）。
 const CLICK_SLOP: f32 = 8.0;
 
 impl App {
-    /// 按下看板或派发树面板中的第 `hit_index` 个命中目标（保存地址而非索引）。
+    /// 按下侧栏、顶栏、左栏或派发树面板中的第 `hit_index` 个命中目标（保存地址而非索引）。
     pub(in crate::app) fn agents_mouse_down(&mut self, hit_index: usize, pos: (f32, f32)) {
         if let Some((_, target)) = self.hits.agents.get(hit_index) {
             self.agents.pressed = Some((target.clone(), pos));
@@ -68,34 +67,28 @@ impl App {
     /// 执行一个 [`AgentTarget`] 对应的操作。
     pub(crate) fn activate_agent_target(&mut self, target: AgentTarget) {
         match target {
-            AgentTarget::Node(addr) => {
-                self.agents.focused_address = Some(addr.clone());
-                self.open_agent(&addr);
-            }
             AgentTarget::HopNode(addr) => {
                 self.hop_agent(&addr);
             }
-            AgentTarget::Changes(addr) => {
-                self.open_agent_changes(&addr);
+            AgentTarget::JumpWaiting => {
+                self.next_waiting_agent();
             }
-            AgentTarget::WorktreeChanges(path) => {
-                self.open_worktree_changes(&path);
-            }
-            AgentTarget::Filter(filter) => {
-                self.agents.filter = filter;
+            AgentTarget::ToggleExited(key) => {
+                if !self.agents.exited_open.remove(&key) {
+                    self.agents.exited_open.insert(key);
+                }
                 self.request_redraw();
+            }
+            AgentTarget::ChangesTab => {
+                self.open_current_changes_tab();
+            }
+            AgentTarget::ToggleSideBySide => {
+                self.toggle_agent_side_by_side();
             }
             AgentTarget::LaunchMenu => {
                 self.ensure_agent_commands_probed();
                 let pos = self.pointer.mouse;
                 self.open_agent_launch_menu(pos);
-            }
-            AgentTarget::Launch(cmd) => {
-                self.launch_agent(&cmd);
-            }
-            AgentTarget::ShowSeen => {
-                self.agents.show_seen = !self.agents.show_seen;
-                self.request_redraw();
             }
             AgentTarget::Recheck => {
                 self.agents_hub().borrow_mut().recheck();
@@ -105,18 +98,11 @@ impl App {
                 self.toggle_dispatch_tree();
             }
             AgentTarget::PanelDivider => {}
-            AgentTarget::QueryField => {
-                self.agents.query_open = true;
-                self.request_redraw();
-            }
             AgentTarget::Workspace(root) => {
-                self.agents.overview = false;
-                let had_remote = self.agents.active_remote.is_some();
-                self.clear_active_hc_workspace();
-                let same = self
-                    .editor
-                    .root()
-                    .is_some_and(|cur| super::ownership::canonical(cur) == super::ownership::canonical(&root));
+                let same = self.agents.slot_scope.is_none()
+                    && self.editor.root().is_some_and(|cur| {
+                        super::ownership::canonical(cur) == super::ownership::canonical(&root)
+                    });
                 if !same {
                     if self.agents_enabled()
                         && !self.new_window_held()
@@ -130,13 +116,16 @@ impl App {
                             .shared
                             .request(crate::winc::Request::NewWindow(Some(root)));
                     }
-                } else if had_remote {
-                    self.show_agents_board();
+                } else {
+                    self.clear_active_hc_workspace();
+                    self.agents.scope = AgentScope::CurrentWorkspace;
+                    self.agents.sidebar_scroll = 0.0;
+                    self.show_agents_sidebar();
                 }
                 self.request_redraw();
             }
             AgentTarget::Overview => {
-                self.toggle_agents_overview();
+                self.show_all_workspaces_sidebar();
             }
             AgentTarget::OpenFolder => {
                 let at = self.pointer.mouse;
@@ -151,46 +140,21 @@ impl App {
             AgentTarget::HcMachines => {
                 self.open_hc_machines_picker();
             }
-            AgentTarget::HcMachineAdd => {
-                self.open_hc_machine_add_dialog(None);
-            }
             AgentTarget::Machine(name) => {
-                self.open_hc_machine_detail_picker(name);
-            }
-            AgentTarget::MachineNewTerminal(name) => {
-                self.launch_on_hc_machine(&name, "", None);
-            }
-            AgentTarget::MachineLogin(name) => {
-                self.login_hc_machine(&name);
+                self.select_agent_scope_machine(name);
             }
             AgentTarget::HcWorkspace(ws) => {
                 self.activate_hc_workspace(ws);
             }
-            AgentTarget::HcWorkspaceNewTerminal(ws) => {
-                self.launch_on_hc_machine(&ws.machine, "", Some(ws.path));
-            }
         }
     }
 
-    /// 滚动看板或总览区域。
-    pub(in crate::app) fn agents_scroll_board(&mut self, dx: f32, dy: f32) {
-        if self.agents.overview && self.agents_enabled() {
-            let max_y = (self.agents.overview_content_h - self.agents.overview_area.h).max(0.0);
-            let ny = (self.agents.overview_scroll + dy).clamp(0.0, max_y);
-            if (ny - self.agents.overview_scroll).abs() > f32::EPSILON {
-                self.agents.overview_scroll = ny;
-                self.request_redraw();
-            }
-            return;
-        }
-        let max_x = (self.agents.content.0 - self.agents.board_area.w).max(0.0);
-        let max_y = (self.agents.content.1 - self.agents.board_area.h).max(0.0);
-        let nx = (self.agents.scroll.0 + dx).clamp(0.0, max_x);
-        let ny = (self.agents.scroll.1 + dy).clamp(0.0, max_y);
-        if (nx - self.agents.scroll.0).abs() > f32::EPSILON
-            || (ny - self.agents.scroll.1).abs() > f32::EPSILON
-        {
-            self.agents.scroll = (nx, ny);
+    /// 滚动侧栏 Agent 列表。
+    pub(in crate::app) fn agents_scroll_sidebar(&mut self, dy: f32) {
+        let max_y = (self.agents.sidebar_content_h - self.agents.sidebar_area.h).max(0.0);
+        let ny = (self.agents.sidebar_scroll + dy).clamp(0.0, max_y);
+        if (ny - self.agents.sidebar_scroll).abs() > f32::EPSILON {
+            self.agents.sidebar_scroll = ny;
             self.request_redraw();
         }
     }
@@ -205,155 +169,38 @@ impl App {
         }
     }
 
-    /// 构建当前看板可见的森林（已打开目录时按当前工作区过滤，再应用筛选文字与已看过规则）。
-    pub(crate) fn agents_board_forest(&self) -> Forest {
-        let cur_root = self.editor.root().map(super::ownership::canonical);
-        let candidates: Vec<winc_agent::Terminal> = {
-            let hub = self.agents_hub();
-            let hub = hub.borrow();
-            let reg = hub.registry();
-            reg.iter()
-                .filter(|t| winc_agent::tree::is_candidate(t, reg.terminals()))
-                .cloned()
-                .collect()
-        };
-        let owned: Vec<winc_agent::Terminal> = if let Some(ref hc_ws) = self.agents.active_remote {
-            let hub = self.agents_hub();
-            let hub = hub.borrow();
-            let reg = hub.registry();
-            let saved = &self.state.agents.hc_workspaces;
-            candidates
-                .into_iter()
-                .filter(|t| {
-                    let (root_addr, _, cwd) = super::ownership::root_info(t, reg);
-                    if let Some(owner) =
-                        super::ownership::resolve_hc_workspace_owner(&root_addr, &cwd, saved)
-                    {
-                        return owner == *hc_ws;
-                    }
-                    winc_agent::machine_of(&root_addr) == Some(hc_ws.machine.as_str())
-                        && super::ownership::posix_path_inside(&cwd.to_string_lossy(), &hc_ws.path)
-                })
-                .collect()
-        } else if let Some(ref cur) = cur_root {
-            let ws_pairs = self.agents_rail_workspaces_canon();
-            candidates
-                .into_iter()
-                .filter(|t| {
-                    self.agent_owner_in(t, &ws_pairs)
-                        .is_some_and(|owner| super::ownership::canonical(&owner) == *cur)
-                })
-                .collect()
-        } else {
-            candidates
-        };
-
-        let hub = self.agents_hub();
-        let hub = hub.borrow();
-        let reg = hub.registry();
-        let open_addr = self
-            .editor
-            .active()
-            .filter(|d| d.terminal)
-            .and_then(|d| self.agent_address_for_doc(d.id));
-        let opts = TreeOptions {
-            show_seen: self.agents.show_seen,
-            open_address: open_addr,
-            seen: &self.agents.seen,
-        };
-        let query = self.agents.query.text().trim().to_ascii_lowercase();
-        let iter = owned.iter().filter(|t| {
-            if query.is_empty() {
-                return true;
-            }
-            let name = winc_agent::describe::name(t).to_ascii_lowercase();
-            let task = winc_agent::describe::task(t).to_ascii_lowercase();
-            let addr = t.address.to_ascii_lowercase();
-            name.contains(&query) || task.contains(&query) || addr.contains(&query)
-        });
-        winc_agent::tree::build_subset(iter, reg, &opts)
-    }
-
-    /// 处理看板激活时的按键（方向键在父子和同级间移动，回车打开，`/` 筛选）。
-    pub(in crate::app) fn agents_on_key(&mut self, event: &KeyEvent) -> bool {
-        if !self.editor.active().is_some_and(|d| d.agents) {
-            return false;
-        }
-        if self.agents.query_open {
-            match &event.logical_key {
-                Key::Named(NamedKey::Escape) => {
-                    self.agents.query_open = false;
-                    self.agents.query.set_text("");
-                    self.request_redraw();
-                    return true;
-                }
-                Key::Named(NamedKey::Enter) => {
-                    self.agents.query_open = false;
-                    self.request_redraw();
-                    return true;
-                }
-                Key::Named(NamedKey::Backspace) => {
-                    self.agents.query.delete(crate::field::Unit::Char, false);
-                    self.request_redraw();
-                    return true;
-                }
-                Key::Character(text)
-                    if !self.pointer.modifiers.control_key()
-                        && !self.pointer.modifiers.super_key() =>
-                {
-                    self.agents.query.insert(text.as_str());
-                    self.request_redraw();
-                    return true;
-                }
-                _ => {}
-            }
-            return false;
-        }
-
+    /// 处理侧栏 Agent 筛选输入框的按键：`Escape` 先清空再失焦，`Enter` 失焦或打开首个匹配项。
+    pub(in crate::app) fn on_key_agent_query(&mut self, event: &KeyEvent, base: &str, cmd: bool) {
         match &event.logical_key {
-            Key::Character(c) if c.as_str() == "/" => {
-                self.agents.query_open = true;
-                self.request_redraw();
-                true
-            }
             Key::Named(NamedKey::Escape) => {
-                if !self.agents.query.text().is_empty() || self.agents.focused_address.is_some() {
-                    self.agents.query.set_text("");
-                    self.agents.focused_address = None;
-                    self.request_redraw();
-                    true
+                if !self.agents.query.text().is_empty() {
+                    self.edit_field(|f| {
+                        f.set_text("");
+                        true
+                    });
                 } else {
-                    false
+                    self.set_focus(super::super::Focus::Editor);
+                    self.request_redraw();
                 }
             }
             Key::Named(NamedKey::Enter) => {
-                if let Some(addr) = self.agents.focused_address.clone() {
-                    self.open_agent(&addr);
-                    return true;
+                let first = self
+                    .hits
+                    .agents
+                    .iter()
+                    .find_map(|(rect, target)| match target {
+                        AgentTarget::OpenAgent { root, address }
+                            if self.agents.sidebar_area.contains(rect.x + 2.0, rect.y + 2.0) =>
+                        {
+                            Some((root.clone(), address.clone()))
+                        }
+                        _ => None,
+                    });
+                if let Some((root, address)) = first {
+                    self.open_or_switch_agent(root, &address);
                 }
-                if let Some(first) = self.available_agent_commands().into_iter().next()
-                    && self.agents_board_forest().roots.is_empty()
-                {
-                    self.launch_agent(&first.command);
-                    return true;
-                }
-                false
             }
-            Key::Named(
-                dir @ (NamedKey::ArrowRight
-                | NamedKey::ArrowLeft
-                | NamedKey::ArrowDown
-                | NamedKey::ArrowUp),
-            ) => {
-                let forest = self.agents_board_forest();
-                if let Some(next) = move_focus(&forest, self.agents.focused_address.as_deref(), *dir)
-                {
-                    self.agents.focused_address = Some(next);
-                    self.request_redraw();
-                }
-                true
-            }
-            _ => false,
+            _ => self.on_key_field(event, base, cmd),
         }
     }
 
@@ -363,26 +210,22 @@ impl App {
         self.open_context_menu(MenuTarget::AgentLaunch, at);
     }
 
-    /// 查找 `(x, y)` 处右键命中的 agent 目标（节点或工作区栏项）。
+    /// 查找 `(x, y)` 处右键命中的 agent 目标（侧栏节点、派发树节点或工作区栏项）。
     pub(in crate::app) fn agent_context_target(
         &self,
         x: f32,
         y: f32,
     ) -> Option<crate::app::input::context_menu::MenuTarget> {
         use crate::app::input::context_menu::MenuTarget;
-        let area = self.agents.board_area;
+        let sidebar = self.agents.sidebar_area;
         let panel = self.agents.panel_area;
         let rail = self.layout.rail;
-        let overview = self.agents.overview;
         self.hits.agents.iter().rev().find_map(|(rect, target)| {
             if !rect.contains(x, y) {
                 return None;
             }
             match target {
-                AgentTarget::Node(a) if overview || rect.intersect(area).contains(x, y) => {
-                    Some(MenuTarget::AgentNode(a.clone()))
-                }
-                AgentTarget::OpenAgent { address, .. } if overview => {
+                AgentTarget::OpenAgent { address, .. } if sidebar.contains(x, y) => {
                     Some(MenuTarget::AgentNode(address.clone()))
                 }
                 AgentTarget::HopNode(a) if rect.intersect(panel).contains(x, y) => {
@@ -391,14 +234,10 @@ impl App {
                 AgentTarget::Workspace(root) if rect.intersect(rail).contains(x, y) => {
                     Some(MenuTarget::AgentWorkspace(root.clone()))
                 }
-                AgentTarget::HcWorkspace(ws)
-                    if overview || rect.intersect(rail).contains(x, y) =>
-                {
+                AgentTarget::HcWorkspace(ws) if rect.intersect(rail).contains(x, y) => {
                     Some(MenuTarget::AgentHcWorkspace(ws.clone()))
                 }
-                AgentTarget::Machine(name)
-                    if overview || rect.intersect(rail).contains(x, y) =>
-                {
+                AgentTarget::Machine(name) if rect.intersect(rail).contains(x, y) => {
                     Some(MenuTarget::AgentMachine(name.clone()))
                 }
                 _ => None,
@@ -442,56 +281,17 @@ impl App {
                 MenuEntry::Item(MenuCommand::HcWorkspaceRunCustom, true),
             ];
         }
+        if matches!(self.agents.scope, AgentScope::Machine(_)) {
+            return vec![
+                MenuEntry::Item(MenuCommand::HcMachineNewTerminal, true),
+                MenuEntry::Item(MenuCommand::HcMachineLaunchClaude, true),
+                MenuEntry::Item(MenuCommand::HcMachineLaunchCodex, true),
+                MenuEntry::Item(MenuCommand::HcMachineRunCustom, true),
+            ];
+        }
         let commands = self.available_agent_commands();
         (0..commands.len())
             .map(|i| MenuEntry::Item(MenuCommand::AgentLaunch(i), true))
             .collect()
-    }
-}
-
-#[cfg(test)]
-pub(super) fn move_focus_for_test(
-    forest: &Forest,
-    current: Option<&str>,
-    key: NamedKey,
-) -> Option<String> {
-    move_focus(forest, current, key)
-}
-
-fn move_focus(forest: &Forest, current: Option<&str>, key: NamedKey) -> Option<String> {
-    if forest.roots.is_empty() {
-        return None;
-    }
-    let Some(addr) = current else {
-        return Some(forest.nodes[forest.roots[0]].address.clone());
-    };
-    let Some(idx) = forest.nodes.iter().position(|n| n.address == addr) else {
-        return Some(forest.nodes[forest.roots[0]].address.clone());
-    };
-    match key {
-        NamedKey::ArrowRight => forest.nodes[idx]
-            .children
-            .first()
-            .map(|&c| forest.nodes[c].address.clone()),
-        NamedKey::ArrowLeft => forest
-            .nodes
-            .iter()
-            .find(|n| n.children.contains(&idx))
-            .map(|p| p.address.clone()),
-        NamedKey::ArrowDown | NamedKey::ArrowUp => {
-            let siblings = forest
-                .nodes
-                .iter()
-                .find(|n| n.children.contains(&idx))
-                .map_or(forest.roots.as_slice(), |p| p.children.as_slice());
-            let pos = siblings.iter().position(|&s| s == idx)?;
-            let next_pos = if key == NamedKey::ArrowDown {
-                (pos + 1).min(siblings.len() - 1)
-            } else {
-                pos.saturating_sub(1)
-            };
-            Some(forest.nodes[siblings[next_pos]].address.clone())
-        }
-        _ => None,
     }
 }

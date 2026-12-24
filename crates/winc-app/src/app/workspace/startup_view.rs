@@ -66,6 +66,6 @@ impl App {
     /// 窗口是否什么都没开：没有目录，标签至多是启动时新建、未固定且未修改的那个文件。
     pub(crate) fn is_blank(&self) -> bool {
         let unused = self.editor.documents.is_empty() || self.startup_file_index().is_some();
-        self.editor.root().is_none() && unused
+        self.editor.root().is_none() && self.agents.slot_scope.is_none() && unused
     }
 }

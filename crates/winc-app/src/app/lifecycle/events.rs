@@ -302,7 +302,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.restore_aux_for_window();
         self.restore_sidebar_for_window();
         if self.agents_enabled() {
-            self.ensure_agents_board_tab(false);
+            self.init_agents_sidebar();
         }
 
         // 开启「保存时格式化」时，启动后在后台预先读取用户 shell 的环境，避免第一次 `⌘S` 时等待；

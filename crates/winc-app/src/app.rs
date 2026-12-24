@@ -602,6 +602,8 @@ pub enum Focus {
     Tree,
     /// 文件树上方的过滤框。
     TreeFilter,
+    /// 侧栏 Agent 列表顶部的筛选输入框。
+    AgentQuery,
     /// 查找条的查找输入。
     Search,
     /// 查找条第二行的替换输入。

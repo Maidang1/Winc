@@ -341,6 +341,7 @@ impl App {
         }
         self.folder_opened();
         let focus = match self.panels.sidebar.view {
+            SidebarView::Agents => Focus::AgentQuery,
             SidebarView::Files => Focus::Tree,
             SidebarView::Search => Focus::GlobalQuery,
             SidebarView::Commit => self.commit_view_focus(),
