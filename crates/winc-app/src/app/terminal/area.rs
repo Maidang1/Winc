@@ -97,6 +97,42 @@ impl App {
         self.grid_size(lifted(self.editor_terminal_area()))
     }
 
+    /// 返回新建 Agent 编辑器终端激活后的预期网格大小（预扣派发树面板宽度和顶部信息栏高度，
+    /// 避免 `hc attach` / `terminal.run` 以全宽启动后再立刻触发二次 `Resize` / `SIGWINCH`）。
+    pub(in crate::app) fn expected_agent_terminal_size(&self, candidate: bool) -> Size {
+        let panel_will_show = self.agents_enabled()
+            && self.agents.panel_open
+            && self.layout.editor.w >= winc_layout::agents::PANEL_AUTO_COLLAPSE_W
+            && candidate;
+        let mut rect = if panel_will_show {
+            winc_layout::agents::tree_panel(
+                self.layout.editor,
+                self.agents.panel_width,
+                &winc_agent::Forest::default(),
+                0.0,
+            )
+            .0
+        } else {
+            self.layout.editor
+        };
+        let h = winc_layout::agents::TERM_HEADER_H.min(rect.h);
+        rect.y += h;
+        rect.h = (rect.h - h).max(0.0);
+        self.grid_size(lifted(rect))
+    }
+
+    /// 按注册表中的节点属性计算打开 `address` 时的预期编辑器终端网格大小。
+    pub(in crate::app) fn agent_editor_terminal_size(&self, address: &str) -> Size {
+        let candidate = {
+            let hub = self.agents_hub();
+            let hub = hub.borrow();
+            let reg = hub.registry();
+            reg.get(address)
+                .is_some_and(|t| winc_agent::tree::is_candidate(t, reg.terminals()))
+        };
+        self.expected_agent_terminal_size(candidate)
+    }
+
     /// 鼠标位于某个可见终端的内容或面板标签栏上。
     pub(in crate::app) fn terminal_contains(&self, x: f32, y: f32) -> bool {
         self.terminal_group_at(x, y).is_some()
@@ -322,7 +358,7 @@ impl App {
             self.restart_terminal_tab();
         }
         let group = self.ensure_terminal_panel_group();
-        let size = self.editor_terminal_size();
+        let size = self.agent_editor_terminal_size(&address);
         let t = &mut self.terminal;
         t.want_shells.resize(t.want.len(), None);
         t.want_shells.push(None);

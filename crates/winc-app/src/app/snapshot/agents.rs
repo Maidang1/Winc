@@ -419,3 +419,31 @@ fn dispatch_tree_panel_hit_testing_scroll_and_hop_click() {
     app.on_mouse_up(MouseButton::Left);
     assert_eq!(app.active_agent_address().as_deref(), Some("t67"));
 }
+
+#[test]
+fn agent_editor_terminal_size_matches_active_tab_area() {
+    let mut app = blank_app(true);
+    enable_agents(&mut app);
+    app.layout.editor = Rect::new(260.0, 40.0, 960.0, 740.0);
+    app.agents.panel_open = true;
+
+    let terms = vec![mk_term("t66", None, "/repo", "working", 100, true)];
+    app.agents_hub().borrow_mut().replace_for_test(terms, 1);
+    app.agents_hub()
+        .borrow_mut()
+        .set_state_for_test(ConnectionState::Ready);
+
+    // 仍在看板标签页上时计算打开 t66 的预期网格大小。
+    app.show_agents_board();
+    let predicted = app.agent_editor_terminal_size("t66");
+
+    // 真正激活 t66 终端标签页后的实际网格大小应完全一致（避免二次 SIGWINCH Resize）。
+    let doc_id = attach_agent_tab(&mut app, "t66", 1);
+    app.terminal.group_at = 0;
+    app.terminal.tabs = std::mem::take(&mut app.terminal.groups[0].tabs);
+    let idx = app.editor.index_of(doc_id).unwrap();
+    app.activate_tab(idx);
+    assert!(app.agents_dispatch_panel_visible());
+    let actual = app.editor_terminal_size();
+    assert_eq!(predicted, actual);
+}

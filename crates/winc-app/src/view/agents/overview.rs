@@ -34,10 +34,10 @@ pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
     frame.rect_clipped(area, RADIUS_CARD, colors.bg, area);
     draw_rounded_border(frame, area, RADIUS_CARD, colors.border, area);
 
-    let workspaces = app.agents_rail_workspaces();
-    let mut lanes: Vec<(Option<PathBuf>, Vec<winc_agent::Terminal>)> = workspaces
+    let ws_pairs = app.agents_rail_workspaces_canon();
+    let mut lanes: Vec<(Option<PathBuf>, Vec<winc_agent::Terminal>)> = ws_pairs
         .iter()
-        .map(|ws| (Some(ws.clone()), Vec::new()))
+        .map(|(ws, _)| (Some(ws.clone()), Vec::new()))
         .collect();
     let mut other: Vec<winc_agent::Terminal> = Vec::new();
 
@@ -53,14 +53,10 @@ pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
         let counts = winc_agent::tree::counts(reg, |_| true);
         (cands, counts)
     };
-    let canon_ws: Vec<_> = workspaces
-        .iter()
-        .map(|w| crate::app::agents::ownership::canonical(w))
-        .collect();
     for term in candidates {
-        if let Some(owner) = app.agent_owner(&term) {
+        if let Some(owner) = app.agent_owner_in(&term, &ws_pairs) {
             let c = crate::app::agents::ownership::canonical(&owner);
-            if let Some(idx) = canon_ws.iter().position(|w| *w == c) {
+            if let Some(idx) = ws_pairs.iter().position(|(_, w)| *w == c) {
                 lanes[idx].1.push(term);
             } else {
                 other.push(term);

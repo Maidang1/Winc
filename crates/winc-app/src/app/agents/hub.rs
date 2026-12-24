@@ -257,8 +257,39 @@ impl Hub {
     }
 
     /// 缓存的 Git 公共目录映射。
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn common_dirs(&self) -> &HashMap<PathBuf, Option<PathBuf>> {
         &self.common_dirs
+    }
+
+    /// 使用字段级借用解析 `term` 在预规范化工作区列表 `canon_ws` 中的归属（零 `common_dirs` 克隆），
+    /// 并返回尚待后台查询 `common_dir` 的目录列表。
+    pub(crate) fn resolve_owner_for(
+        &mut self,
+        term: &winc_agent::Terminal,
+        canon_ws: &[(PathBuf, PathBuf)],
+    ) -> (Option<PathBuf>, Vec<PathBuf>) {
+        let mut to_probe = Vec::new();
+        let (root_addr, created_ms, cwd) = super::ownership::root_info(term, &self.registry);
+        let canon_cwd = super::ownership::canonical(&cwd);
+        if !self.common_dirs.contains_key(&canon_cwd) && !self.probing_dirs.contains(&canon_cwd) {
+            to_probe.push(cwd.clone());
+        }
+        for (ws, cws) in canon_ws {
+            if !self.common_dirs.contains_key(cws) && !self.probing_dirs.contains(cws) {
+                to_probe.push(ws.clone());
+            }
+        }
+        let owner = super::ownership::resolve_owner_canon(
+            &root_addr,
+            created_ms,
+            &cwd,
+            canon_ws,
+            &self.common_dirs,
+            &mut self.sticky_owners,
+        );
+        (owner, to_probe)
     }
 
     /// 若 `dir` 的 `common_dir` 尚未缓存且未在查询中，在后台线程调用 `git.common_dir`。

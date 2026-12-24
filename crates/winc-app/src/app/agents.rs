@@ -295,34 +295,25 @@ impl App {
             .count()
     }
 
-    /// 解析 `term` 归属的工作区根目录，并按需触发后台 `Git::common_dir` 查询（不阻塞界面线程）。
-    pub(crate) fn agent_owner(&self, term: &winc_agent::Terminal) -> Option<PathBuf> {
-        let workspaces = self.agents_rail_workspaces();
+    /// 返回左栏工作区列表及预规范化路径，供热路径单次计算复用。
+    pub(crate) fn agents_rail_workspaces_canon(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.agents_rail_workspaces()
+            .into_iter()
+            .map(|ws| {
+                let canon = ownership::canonical(&ws);
+                (ws, canon)
+            })
+            .collect()
+    }
+
+    /// 使用预规范化工作区列表解析 `term` 的归属，并按需触发后台 `Git::common_dir` 查询（不克隆 `common_dirs`）。
+    pub(crate) fn agent_owner_in(
+        &self,
+        term: &winc_agent::Terminal,
+        canon_ws: &[(PathBuf, PathBuf)],
+    ) -> Option<PathBuf> {
         let hub_rc = self.agents_hub();
-        let mut to_probe = Vec::new();
-        let owner = {
-            let mut hub = hub_rc.borrow_mut();
-            let (root_addr, created_ms, cwd) = ownership::root_info(term, hub.registry());
-            let canon_cwd = ownership::canonical(&cwd);
-            if !hub.common_dirs().contains_key(&canon_cwd) {
-                to_probe.push(cwd.clone());
-            }
-            for ws in &workspaces {
-                let cws = ownership::canonical(ws);
-                if !hub.common_dirs().contains_key(&cws) {
-                    to_probe.push(ws.clone());
-                }
-            }
-            let common = hub.common_dirs().clone();
-            ownership::resolve_owner(
-                &root_addr,
-                created_ms,
-                &cwd,
-                &workspaces,
-                &common,
-                &mut hub.sticky_owners,
-            )
-        };
+        let (owner, to_probe) = hub_rc.borrow_mut().resolve_owner_for(term, canon_ws);
         if !to_probe.is_empty() && !self.frame.bench.silent() {
             let git = self.git.tool.get();
             let proxy = self.link.proxy.clone();
@@ -332,6 +323,12 @@ impl App {
             }
         }
         owner
+    }
+
+    /// 解析 `term` 归属的工作区根目录，并按需触发后台 `Git::common_dir` 查询（不阻塞界面线程）。
+    pub(crate) fn agent_owner(&self, term: &winc_agent::Terminal) -> Option<PathBuf> {
+        let canon_ws = self.agents_rail_workspaces_canon();
+        self.agent_owner_in(term, &canon_ws)
     }
 
     /// 切换「所有工作区」总览。
@@ -639,6 +636,9 @@ impl App {
         let proxy = self.link.proxy.clone();
         self.agents_hub().borrow_mut().attach(owner, shell, proxy);
         self.agents.connected = true;
+        if self.terminal_enabled() && !self.presence().is_headless() {
+            self.start_terminal();
+        }
     }
 
     /// 注销本窗口对共享 [`Hub`] 的使用；最后一个窗口注销时结束 `hc connect` 子进程。

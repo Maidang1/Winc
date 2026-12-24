@@ -23,8 +23,8 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
     let colors = AgentColors::of(&p);
     frame.surface_clipped(rail, 0.0, p.frame_bg, rail);
 
-    let workspaces = app.agents_rail_workspaces();
-    let mut ws_counts: Vec<(usize, usize)> = vec![(0, 0); workspaces.len()];
+    let ws_pairs = app.agents_rail_workspaces_canon();
+    let mut ws_counts: Vec<(usize, usize)> = vec![(0, 0); ws_pairs.len()];
     let mut total_waiting = 0usize;
     let candidates: Vec<winc_agent::Terminal> = {
         let hub = app.agents_hub();
@@ -35,10 +35,6 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
             .cloned()
             .collect()
     };
-    let canon_ws: Vec<_> = workspaces
-        .iter()
-        .map(|w| crate::app::agents::ownership::canonical(w))
-        .collect();
     for term in &candidates {
         let st = term.state();
         let waiting = st.needs_attention();
@@ -46,9 +42,9 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
         if waiting {
             total_waiting += 1;
         }
-        if let Some(owner) = app.agent_owner(term) {
+        if let Some(owner) = app.agent_owner_in(term, &ws_pairs) {
             let c = crate::app::agents::ownership::canonical(&owner);
-            if let Some(idx) = canon_ws.iter().position(|w| *w == c) {
+            if let Some(idx) = ws_pairs.iter().position(|(_, w)| *w == c) {
                 if waiting {
                     ws_counts[idx].0 += 1;
                 }
@@ -114,12 +110,11 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
         .collect();
     let initials_font = Font::ui(app.fonts.initials + 1.0);
 
-    for (i, ws) in workspaces.into_iter().enumerate() {
+    for (i, (ws, ws_canon)) in ws_pairs.into_iter().enumerate() {
         if y + BTN > rail.bottom() - BTN - 12.0 {
             break;
         }
         let btn_rect = Rect::new(x, y, BTN, BTN);
-        let ws_canon = crate::app::agents::ownership::canonical(&ws);
         let active = !ov_active && current_canon.as_ref() == Some(&ws_canon);
         let target = AgentTarget::Workspace(ws.clone());
         let hovered = app.pointer.hover == Hover::Agent(target.key());
