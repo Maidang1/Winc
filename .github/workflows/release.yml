@@ -46,7 +46,7 @@ jobs:
   dispatch:
     name: Dispatch release on its tag
     if: >-
-      github.repository == 'DEEIX-AI/Winc'
+      (github.repository == 'Maidang1/Winc' || github.repository == 'DEEIX-AI/Winc')
       && inputs.release_tag != '' && github.ref_type != 'tag'
     runs-on: ubuntu-24.04
     permissions:
@@ -59,19 +59,21 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
           MACOS_RUNNER: ${{ inputs.macos_runner }}
           WINDOWS_SIGNING: ${{ inputs.windows_signing }}
+          TARGETS: ${{ inputs.targets }}
         run: |
-          gh workflow run release.yml --ref "refs/tags/$RELEASE_TAG" -f macos_runner="$MACOS_RUNNER" -f windows_signing="$WINDOWS_SIGNING"
+          gh workflow run release.yml --ref "refs/tags/$RELEASE_TAG" -f macos_runner="$MACOS_RUNNER" -f windows_signing="$WINDOWS_SIGNING" -f targets="$TARGETS"
           echo "Release $RELEASE_TAG dispatched in its tag context." >> "$GITHUB_STEP_SUMMARY"
 
   prepare:
     name: Prepare shared inputs
-    # Forks have no signing secrets; the later jobs need this one and are skipped with it.
+    # Forks without signing secrets are skipped; Maidang1/Winc builds macOS releases by default.
     if: >-
-      github.repository == 'DEEIX-AI/Winc'
+      (github.repository == 'Maidang1/Winc' || github.repository == 'DEEIX-AI/Winc')
       && (inputs.release_tag == '' || github.ref_type == 'tag')
     uses: ./.github/workflows/release-prepare.yml
     with:
       release-tag: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+      targets: ${{ inputs.targets }}
 
   remote-servers:
     name: Remote servers
@@ -162,7 +164,7 @@ jobs:
   server-assets:
     name: Stage remote servers
     needs: [prepare, remote-servers, windows-servers]
-    if: needs.prepare.outputs.release-tag != '' || inputs.targets == '' || inputs.targets == 'all'
+    if: needs.prepare.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -194,8 +196,8 @@ jobs:
     name: macOS arm64
     needs: [prepare, remote-servers, windows-servers]
     if: >-
-      needs.prepare.outputs.release-tag != '' || inputs.targets == ''
-      || inputs.targets == 'all' || inputs.targets == 'macos'
+      needs.prepare.outputs.targets == 'all'
+      || needs.prepare.outputs.targets == 'macos'
     uses: ./.github/workflows/release-macos.yml
     with:
       source-sha: ${{ needs.prepare.outputs.source-sha }}
@@ -211,8 +213,8 @@ jobs:
     name: macOS x64
     needs: [prepare, remote-servers, windows-servers]
     if: >-
-      needs.prepare.outputs.release-tag != '' || inputs.targets == ''
-      || inputs.targets == 'all' || inputs.targets == 'macos'
+      needs.prepare.outputs.targets == 'all'
+      || needs.prepare.outputs.targets == 'macos'
     uses: ./.github/workflows/release-macos.yml
     with:
       source-sha: ${{ needs.prepare.outputs.source-sha }}
@@ -228,8 +230,8 @@ jobs:
     name: Linux x64
     needs: [prepare, remote-servers, windows-servers]
     if: >-
-      needs.prepare.outputs.release-tag != '' || inputs.targets == ''
-      || inputs.targets == 'all' || inputs.targets == 'linux'
+      needs.prepare.outputs.targets == 'all'
+      || needs.prepare.outputs.targets == 'linux'
     uses: ./.github/workflows/release-linux.yml
     with:
       source-sha: ${{ needs.prepare.outputs.source-sha }}
@@ -241,8 +243,8 @@ jobs:
     name: Linux arm64
     needs: [prepare, remote-servers, windows-servers]
     if: >-
-      needs.prepare.outputs.release-tag != '' || inputs.targets == ''
-      || inputs.targets == 'all' || inputs.targets == 'linux'
+      needs.prepare.outputs.targets == 'all'
+      || needs.prepare.outputs.targets == 'linux'
     uses: ./.github/workflows/release-linux.yml
     with:
       source-sha: ${{ needs.prepare.outputs.source-sha }}
@@ -254,8 +256,8 @@ jobs:
     name: Windows x64
     needs: [prepare, remote-servers, windows-servers]
     if: >-
-      needs.prepare.outputs.release-tag != '' || inputs.targets == ''
-      || inputs.targets == 'all' || inputs.targets == 'windows'
+      needs.prepare.outputs.targets == 'all'
+      || needs.prepare.outputs.targets == 'windows'
     permissions:
       actions: read
       contents: read
@@ -276,8 +278,8 @@ jobs:
     name: Windows arm64
     needs: [prepare, remote-servers, windows-servers]
     if: >-
-      needs.prepare.outputs.release-tag != '' || inputs.targets == ''
-      || inputs.targets == 'all' || inputs.targets == 'windows'
+      needs.prepare.outputs.targets == 'all'
+      || needs.prepare.outputs.targets == 'windows'
     permissions:
       actions: read
       contents: read
@@ -297,7 +299,14 @@ jobs:
   publish:
     name: Assemble draft release
     needs: [prepare, server-assets, macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, windows-arm64]
-    if: needs.prepare.outputs.release-tag != ''
+    if: >-
+      always()
+      && needs.prepare.result == 'success'
+      && needs.prepare.outputs.release-tag != ''
+      && needs.server-assets.result == 'success'
+      && !contains(needs.*.result, 'failure')
+      && !contains(needs.*.result, 'cancelled')
+      && (needs.macos-arm64.result == 'success' || needs.linux-x64.result == 'success' || needs.windows-x64.result == 'success')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -321,7 +330,7 @@ jobs:
           path: release-assets
           merge-multiple: true
       # One writer creates the draft (or publishes a nightly prerelease) and SHA256SUMS only after
-      # all six targets pass verification. Publishing stable/beta drafts remains a human step.
+      # all selected targets pass verification. Publishing stable/beta drafts remains a human step.
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -329,14 +338,15 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare.outputs.release-tag }}
           SOURCE_SHA: ${{ needs.prepare.outputs.source-sha }}
           CHANNEL: ${{ needs.prepare.outputs.channel }}
+          TARGETS: ${{ needs.prepare.outputs.targets }}
         run: |
-          args=(--tag "$RELEASE_TAG" --sha "$SOURCE_SHA" --dir release-assets)
+          args=(--tag "$RELEASE_TAG" --sha "$SOURCE_SHA" --dir release-assets --targets "$TARGETS")
           if [[ "$CHANNEL" == nightly ]]; then
             args+=(--publish --keep-nightly 14)
           fi
           node release/common/publish.mjs "${args[@]}"
       - name: Notify Winc.si for nightly release
-        if: needs.prepare.outputs.channel == 'nightly'
+        if: needs.prepare.outputs.channel == 'nightly' && github.repository == 'DEEIX-AI/Winc'
         env:
           GH_TOKEN: ${{ secrets.WINC_SITE_DISPATCH_TOKEN }}
           TAG: ${{ needs.prepare.outputs.release-tag }}
