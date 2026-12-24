@@ -41,6 +41,8 @@ pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
         .collect();
     let mut other: Vec<winc_agent::Terminal> = Vec::new();
     let machines = app.hc_all_machines();
+    let hc_workspaces = app.state.agents.hc_workspaces.clone();
+    let mut hc_ws_members: Vec<Vec<winc_agent::Terminal>> = vec![Vec::new(); hc_workspaces.len()];
     let mut machine_members: Vec<Vec<winc_agent::Terminal>> = vec![Vec::new(); machines.len()];
 
     let (candidates, counts) = {
@@ -57,6 +59,21 @@ pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
     };
     for term in candidates {
         if let Some(m) = term.machine() {
+            let (root_addr, cwd) = {
+                let hub = app.agents_hub();
+                let hub = hub.borrow();
+                let (r, _, c) = crate::app::agents::ownership::root_info(&term, hub.registry());
+                (r, c)
+            };
+            if let Some(owner_ws) = crate::app::agents::ownership::resolve_hc_workspace_owner(
+                &root_addr,
+                &cwd,
+                &hc_workspaces,
+            ) && let Some(idx) = hc_workspaces.iter().position(|w| *w == owner_ws)
+            {
+                hc_ws_members[idx].push(term);
+                continue;
+            }
             if let Some(idx) = machines.iter().position(|(name, _)| name == m) {
                 machine_members[idx].push(term);
             }
@@ -90,8 +107,9 @@ pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
     app.agents.overview_area = body;
 
     let any_agents = lanes.iter().any(|(_, m)| !m.is_empty())
+        || hc_ws_members.iter().any(|m| !m.is_empty())
         || machine_members.iter().any(|m| !m.is_empty());
-    if !any_agents && machines.is_empty() {
+    if !any_agents && machines.is_empty() && hc_workspaces.is_empty() {
         let font = Font::ui(app.fonts.ui + 1.0);
         let msg = t!("agents-overview-empty");
         let w = frame.measure(font, msg);
@@ -330,8 +348,8 @@ pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
         y += lane_h;
     }
 
-    // 远端 HC 机器泳道分组。
-    if !machines.is_empty() {
+    // 远端 HC 机器与远端工作区泳道分组。
+    if !machines.is_empty() || !hc_workspaces.is_empty() {
         let section_h = 30.0;
         let sec_rect = Rect::new(body.x, y, body.w, section_h);
         if sec_rect.intersect(body).h > 0.0 {
@@ -353,7 +371,194 @@ pub(in crate::view) fn draw_overview(app: &mut App, frame: &mut Frame<'_>) {
         }
         y += section_h;
 
+        // 先渲染已固定的 HC 远端工作区泳道。
+        for (hc_ws, members) in hc_workspaces.iter().zip(hc_ws_members) {
+            let opts = TreeOptions {
+                show_seen: app.agents.show_seen,
+                open_address: None,
+                seen: &app.agents.seen,
+            };
+            let forest = winc_agent::tree::build_subset(members.iter(), reg, &opts);
+            let tree_x = body.x + LANE_LABEL_W;
+            let tree_w = (body.w - LANE_LABEL_W - 12.0).max(200.0);
+            let probe = Rect::new(tree_x, y + LANE_PAD_Y, tree_w, 10_000.0);
+            let bl = (!forest.roots.is_empty())
+                .then(|| board_layout(probe, &forest, (0.0, 0.0), true));
+            let lane_h = bl
+                .as_ref()
+                .map_or(72.0, |b| (b.content.1 + LANE_PAD_Y * 2.0).max(72.0));
+            let lane_rect = Rect::new(body.x, y, body.w, lane_h);
+
+            if lane_rect.intersect(body).h > 0.0 {
+                let clip = body.intersect(lane_rect);
+                let label_clip =
+                    Rect::new(body.x, lane_rect.y, (LANE_LABEL_W - 8.0).max(0.0), lane_rect.h)
+                        .intersect(clip);
+                let label_rect = Rect::new(body.x + 6.0, y + LANE_PAD_Y, LANE_LABEL_W - 14.0, 32.0);
+                let ws_target = AgentTarget::HcWorkspace(hc_ws.clone());
+                let hovered_ws = hover == Hover::Agent(ws_target.key());
+                if hovered_ws {
+                    frame.rect_clipped(label_rect, RADIUS_ROW, colors.hover, label_clip);
+                }
+                let title = hc_ws.folder_name();
+                let seed_path =
+                    std::path::PathBuf::from(format!("hc://{}{}", hc_ws.machine, hc_ws.path));
+                let badge = app
+                    .palette
+                    .project_badge(title, app.state.badge_color(&seed_path));
+                let tile_rect = Rect::new(
+                    label_rect.x + 8.0,
+                    (label_rect.y + (label_rect.h - LANE_TILE) / 2.0).round(),
+                    LANE_TILE,
+                    LANE_TILE,
+                );
+                frame.rect_clipped(tile_rect, 6.0, badge.background, label_clip);
+                draw_rounded_border(frame, tile_rect, 6.0, colors.border, label_clip);
+                let iw = frame.measure(initials_font, &badge.initials);
+                frame.text(
+                    initials_font,
+                    (
+                        tile_rect.x + (tile_rect.w - iw) / 2.0,
+                        tile_rect.y + (tile_rect.h + s_ascent * 0.72) / 2.0,
+                    ),
+                    &badge.initials,
+                    badge.text,
+                    label_clip,
+                );
+                let name_x = tile_rect.right() + 9.0;
+                let shown_title = truncate_text(
+                    frame,
+                    ui_font,
+                    title,
+                    (label_rect.right() - name_x - 6.0).max(0.0),
+                );
+                frame.text(
+                    ui_font,
+                    (name_x, label_rect.y + (label_rect.h + ascent * 0.72) / 2.0),
+                    &shown_title,
+                    if hovered_ws { colors.accent } else { colors.text },
+                    label_clip,
+                );
+                let hit = label_rect.intersect(label_clip);
+                if hit.w > 0.0 && hit.h > 0.0 {
+                    app.hits.agents.push((hit, ws_target));
+                }
+
+                let meta = machines
+                    .iter()
+                    .find(|(n, _)| n == &hc_ws.machine)
+                    .and_then(|(_, m)| m.as_ref());
+                let dot_color = match meta.map(|m| &m.state) {
+                    Some(winc_agent::MachineState::Connected) => colors.ok,
+                    Some(winc_agent::MachineState::Connecting) => colors.accent,
+                    Some(winc_agent::MachineState::NeedsLogin) => colors.warn,
+                    Some(winc_agent::MachineState::Unreachable) => colors.err,
+                    _ => colors.soft,
+                };
+                let sy = label_rect.bottom() + 4.0;
+                frame.rect_clipped(
+                    Rect::new(label_rect.x + 10.0, sy + 4.0, 6.0, 6.0),
+                    3.0,
+                    dot_color,
+                    label_clip,
+                );
+                let shown_machine = truncate_text(
+                    frame,
+                    small_font,
+                    &hc_ws.machine,
+                    (label_rect.right() - (label_rect.x + 21.0) - 4.0).max(0.0),
+                );
+                frame.text(
+                    small_font,
+                    (label_rect.x + 21.0, sy + s_ascent),
+                    &shown_machine,
+                    colors.muted,
+                    label_clip,
+                );
+
+                if let Some(bl) = bl {
+                    for link in &bl.links {
+                        let child = &forest.nodes[link.child_index];
+                        let color = reg
+                            .get(&child.address)
+                            .map_or(colors.wire, |t| match t.state() {
+                                State::Working => colors.accent,
+                                State::Blocked(_) => colors.warn,
+                                State::Error => colors.err,
+                                _ => colors.wire,
+                            });
+                        draw_link(frame, link, color, clip);
+                    }
+                    for &(idx, rect) in &bl.nodes {
+                        let node = &forest.nodes[idx];
+                        let Some(term) = reg.get(&node.address) else {
+                            continue;
+                        };
+                        let target = AgentTarget::OpenAgent {
+                            root: None,
+                            address: node.address.clone(),
+                        };
+                        let style = NodeStyle {
+                            compact: true,
+                            hovered: hover == Hover::Agent(target.key()),
+                            focused: false,
+                            selected: false,
+                            dimmed: !filter.matches(term.state()),
+                            show_elapsed: true,
+                            scale,
+                        };
+                        draw_node_card(app, frame, colors, rect, node, term, now, style, None, clip);
+                        let vis = rect.intersect(clip);
+                        if vis.w > 0.0 && vis.h > 0.0 {
+                            app.hits.agents.push((vis, target));
+                        }
+                    }
+                } else {
+                    let empty_label = t!("agents-hc-lane-empty");
+                    let ey = y + (lane_h + s_ascent * 0.72) / 2.0;
+                    frame.text(small_font, (tree_x, ey), empty_label, colors.soft, clip);
+                    let btn_label = t!("agents-hc-new-shell");
+                    let btn_target = AgentTarget::HcWorkspaceNewTerminal(hc_ws.clone());
+                    let bx = tree_x + frame.measure(small_font, empty_label) + 14.0;
+                    let bw = frame.measure(small_font, btn_label) + 20.0;
+                    let brect = Rect::new(bx, (y + (lane_h - 26.0) / 2.0).round(), bw, 26.0);
+                    let bhover = hover == Hover::Agent(btn_target.key());
+                    frame.rect_clipped(
+                        brect,
+                        6.0,
+                        if bhover { colors.hover } else { colors.card },
+                        clip,
+                    );
+                    draw_rounded_border(frame, brect, 6.0, colors.border, clip);
+                    frame.text(
+                        small_font,
+                        (brect.x + 10.0, brect.y + (brect.h + s_ascent * 0.72) / 2.0),
+                        btn_label,
+                        colors.text,
+                        clip,
+                    );
+                    let vis = brect.intersect(clip);
+                    if vis.w > 0.0 && vis.h > 0.0 {
+                        app.hits.agents.push((vis, btn_target));
+                    }
+                }
+
+                frame.rect_clipped(
+                    Rect::new(body.x, lane_rect.bottom() - 1.0, body.w, 1.0),
+                    0.0,
+                    colors.border,
+                    body,
+                );
+            }
+            y += lane_h;
+        }
+
+        // 再渲染未归入已固定远端工作区的机器泳道（若该机器尚无已固定目录则始终显示）。
         for ((name, meta), members) in machines.into_iter().zip(machine_members) {
+            let has_pinned = hc_workspaces.iter().any(|w| w.machine == name);
+            if has_pinned && members.is_empty() {
+                continue;
+            }
             let opts = TreeOptions {
                 show_seen: app.agents.show_seen,
                 open_address: None,

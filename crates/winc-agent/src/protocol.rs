@@ -7,7 +7,10 @@ use std::path::PathBuf;
 
 use winc_config::Json;
 
-use crate::{Foreground, Kind, Machine, MachineAddParams, MachineState, Status, Terminal};
+use crate::{
+    ExecOutput, ExecParams, Foreground, Kind, Machine, MachineAddParams, MachineState, Status,
+    Terminal,
+};
 
 /// 看板和终端操作所需的最小 `hc` RPC 方法集合。
 pub const REQUIRED_METHODS: &[&str] = &[
@@ -310,6 +313,31 @@ pub fn encode_machine_rm(id: u64, machine: &str) -> String {
     )
 }
 
+/// 编码 `machine.exec` 请求（无终端执行命令并返回 base64 输出）。
+#[must_use]
+pub fn encode_machine_exec(id: u64, params: &ExecParams) -> String {
+    let mut fields = Vec::new();
+    if let Some(on) = params.on.as_deref().filter(|s| !s.is_empty()) {
+        fields.push(("on", Json::String(on.to_owned())));
+    }
+    if !params.argv.is_empty() {
+        fields.push((
+            "argv",
+            Json::Array(params.argv.iter().cloned().map(Json::String).collect()),
+        ));
+    }
+    if let Some(line) = params.line.as_deref().filter(|s| !s.is_empty()) {
+        fields.push(("line", Json::String(line.to_owned())));
+    }
+    if let Some(cwd) = params.cwd.as_deref().filter(|s| !s.is_empty()) {
+        fields.push(("cwd", Json::String(cwd.to_owned())));
+    }
+    if let Some(timeout) = params.timeout {
+        fields.push(("timeout", Json::Number(timeout as f64)));
+    }
+    request_line(id, "machine.exec", Json::object(fields))
+}
+
 /// 编码 `terminal.read` 请求。
 #[must_use]
 pub fn encode_terminal_read(id: u64, terminal: &str, lines: Option<usize>) -> String {
@@ -594,6 +622,76 @@ pub fn decode_machine_list(value: &Json) -> Option<Vec<Machine>> {
     Some(items.iter().filter_map(decode_machine).collect())
 }
 
+/// 标准 RFC 4648 base64 解码（忽略 ASCII 空白）。
+#[must_use]
+pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let table = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let bytes: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if bytes.is_empty() {
+        return Some(Vec::new());
+    }
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks_exact(4) {
+        let a = table(chunk[0])?;
+        let b = table(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = table(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = table(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        } else if chunk[3] != b'=' {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// 解码 `machine.exec` 的 `result`。
+#[must_use]
+pub fn decode_exec_result(value: &Json) -> Option<ExecOutput> {
+    let obj = value.as_object()?;
+    let code = obj
+        .get("code")
+        .and_then(as_i64)
+        .and_then(|n| i32::try_from(n).ok());
+    let stdout = obj
+        .get("stdout")
+        .and_then(Json::as_str)
+        .map_or_else(|| Some(Vec::new()), decode_base64)?;
+    let stderr = obj
+        .get("stderr")
+        .and_then(Json::as_str)
+        .map_or_else(|| Some(Vec::new()), decode_base64)?;
+    let timed_out = obj
+        .get("timed_out")
+        .and_then(Json::as_bool)
+        .unwrap_or(false);
+    Some(ExecOutput {
+        code,
+        stdout,
+        stderr,
+        timed_out,
+    })
+}
+
 fn decode_terminal_list(value: Option<&Json>) -> Vec<Terminal> {
     value
         .and_then(Json::as_array)
@@ -850,6 +948,42 @@ mod tests {
         .unwrap();
         assert_eq!(added.state, MachineState::Connected);
         assert_eq!(added.host, "vps-host");
+    }
+
+    #[test]
+    fn encodes_and_decodes_machine_exec_and_base64() {
+        let req = Json::parse(&encode_machine_exec(
+            9,
+            &ExecParams {
+                on: Some("10.36.30.35".into()),
+                argv: Vec::new(),
+                line: Some("pwd".into()),
+                cwd: None,
+                timeout: Some(10),
+            },
+        ))
+        .unwrap();
+        assert_eq!(req.get("method").and_then(Json::as_str), Some("machine.exec"));
+        let p = req.get("params").unwrap();
+        assert_eq!(p.get("on").and_then(Json::as_str), Some("10.36.30.35"));
+        assert_eq!(p.get("line").and_then(Json::as_str), Some("pwd"));
+        assert_eq!(p.get("timeout").and_then(as_u64), Some(10));
+        assert!(p.get("argv").is_none());
+
+        assert_eq!(decode_base64("").as_deref(), Some(&b""[..]));
+        assert_eq!(decode_base64("YWJj").as_deref(), Some(&b"abc"[..]));
+        assert_eq!(decode_base64("YQ==").as_deref(), Some(&b"a"[..]));
+        assert!(decode_base64("!!!").is_none());
+
+        let resp = Json::parse(
+            r#"{"code":0,"ms":61,"signal":null,"stderr":"","stdout":"L2hvbWUvbGl1d2VpLmZlbGl4Cg==","timed_out":false,"truncated":false}"#,
+        )
+        .unwrap();
+        let out = decode_exec_result(&resp).unwrap();
+        assert_eq!(out.code, Some(0));
+        assert_eq!(out.stdout, b"/home/liuwei.felix\n");
+        assert!(out.stderr.is_empty());
+        assert!(!out.timed_out);
     }
 
     #[test]

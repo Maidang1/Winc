@@ -14,12 +14,25 @@ use winc_layout::DialogPart;
 
 /// HC 远端机器管理面板的状态。
 pub(crate) struct HcMachineList {
-    /// 当前面板层级：机器列表或某台机器的详情。
+    /// 当前面板层级：机器列表、某台机器的详情或远端目录浏览。
     pub(crate) stage: HcMachineStage,
     /// 若从「在远端主机新建持久终端」打开，选中已连接机器时直接开新 shell。
     pub(crate) for_terminal: bool,
+    /// 若从「从 HC 远程主机添加文件夹」打开，选中机器后直接进入目录浏览。
+    pub(crate) pick_folder: bool,
     /// 当前筛选后的显示行。
     pub(crate) rows: Vec<HcMachineRow>,
+}
+
+/// 远端目录浏览状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RemoteDirListing {
+    /// 正在通过 `machine.exec` 读取远端目录。
+    Loading,
+    /// 已读到的子目录名列表（不含路径前缀，已排序去重）。
+    Ready(Vec<String>),
+    /// 读取失败原因。
+    Error(String),
 }
 
 /// HC 远端机器面板所处的层级。
@@ -29,6 +42,13 @@ pub(crate) enum HcMachineStage {
     Machines,
     /// 查看并管理某台指定远端机器及其实例上的终端。
     Machine(String),
+    /// 浏览指定远端机器上的 POSIX 目录以添加到左侧工作区栏。
+    BrowseFolder {
+        machine: String,
+        dir: String,
+        home: String,
+        listing: RemoteDirListing,
+    },
 }
 
 /// 面板右侧状态徽章的语义色。
@@ -77,15 +97,23 @@ pub(crate) enum HcMachineRowKind {
     Rename(String),
     /// 确认移除远端机器（`machine.rm`）。
     Remove(String),
+    /// 打开该机器的远端目录浏览器以添加文件夹到工作区栏。
+    BrowseFolders(String),
+    /// 选择并添加远端目录到左侧工作区栏。
+    SelectFolder { machine: String, path: String },
+    /// 进入指定的远端目录继续浏览。
+    EnterFolder { machine: String, path: String },
+    /// 重试读取当前远端目录。
+    RetryBrowse { machine: String, path: String },
     /// 返回机器列表。
     BackToMachines,
 }
 
 /// 在后台执行的机器管理 RPC 类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MachineOp {
     Connect,
-    Rename,
+    Rename { from: String },
     Remove,
 }
 
@@ -193,20 +221,40 @@ impl App {
 
     /// 打开 HC 远端机器列表面板。
     pub(in crate::app) fn open_hc_machines_picker(&mut self) {
-        self.open_hc_picker_with(HcMachineStage::Machines, false);
+        self.open_hc_picker_with(HcMachineStage::Machines, false, false);
     }
 
     /// 打开某台 HC 远端机器的详情面板。
     pub(in crate::app) fn open_hc_machine_detail_picker(&mut self, machine: String) {
-        self.open_hc_picker_with(HcMachineStage::Machine(machine), false);
+        self.open_hc_picker_with(HcMachineStage::Machine(machine), false, false);
     }
 
     /// 打开「在 HC 远端主机新建持久终端」选择面板。
     pub(in crate::app) fn open_hc_machine_terminal_picker(&mut self) {
-        self.open_hc_picker_with(HcMachineStage::Machines, true);
+        self.open_hc_picker_with(HcMachineStage::Machines, true, false);
     }
 
-    fn open_hc_picker_with(&mut self, stage: HcMachineStage, for_terminal: bool) {
+    /// 打开「从 HC 远程主机添加文件夹」主机选择面板。
+    pub(in crate::app) fn open_hc_folder_picker(&mut self) {
+        self.open_hc_picker_with(HcMachineStage::Machines, false, true);
+    }
+
+    /// 直接打开某台 HC 远端机器的目录浏览器。
+    pub(in crate::app) fn open_hc_machine_folder_browser(&mut self, machine: String) {
+        self.open_hc_picker_with(
+            HcMachineStage::BrowseFolder {
+                machine: machine.clone(),
+                dir: String::new(),
+                home: String::new(),
+                listing: RemoteDirListing::Loading,
+            },
+            false,
+            true,
+        );
+        self.request_hc_dir_listing(&machine, "");
+    }
+
+    fn open_hc_picker_with(&mut self, stage: HcMachineStage, for_terminal: bool, pick_folder: bool) {
         if !self.agents_enabled() {
             return;
         }
@@ -220,6 +268,7 @@ impl App {
         picker.mode = PickerMode::HcMachines(HcMachineList {
             stage,
             for_terminal,
+            pick_folder,
             rows: Vec::new(),
         });
         picker.log_choices = None;
@@ -247,33 +296,77 @@ impl App {
                 t!("agents-hc-picker-count", count = count)
             }
             HcMachineStage::Machine(name) => name.clone(),
+            HcMachineStage::BrowseFolder { machine, .. } => machine.clone(),
         }
     }
 
-    /// 处理 HC 远端机器面板中的特殊按键（在详情层级且输入为空时 `⌫` 返回机器列表）。
+    /// 处理 HC 远端机器面板中的特殊按键：
+    /// - 浏览目录时：`⇥` 进入选中的子目录，输入为空时 `⌫` 返回上一级（已在 `/` 时退回主机列表）。
+    /// - 机器详情时：输入为空时 `⌫` 返回主机列表。
     pub(in crate::app) fn hc_machines_picker_key(&mut self, key: &Key) -> bool {
+        let browsing = self
+            .overlays
+            .picker
+            .hc_machines()
+            .is_some_and(|l| matches!(l.stage, HcMachineStage::BrowseFolder { .. }));
+        if browsing && matches!(key, Key::Named(NamedKey::Tab)) {
+            let enter = self
+                .overlays
+                .picker
+                .hits
+                .get(self.overlays.picker.selected)
+                .and_then(|&i| self.overlays.picker.hc_machines()?.rows.get(i))
+                .and_then(|r| match &r.kind {
+                    HcMachineRowKind::EnterFolder { machine, path } => {
+                        Some((machine.clone(), path.clone()))
+                    }
+                    _ => None,
+                });
+            if let Some((machine, path)) = enter {
+                self.enter_hc_remote_dir(&machine, &path);
+                return true;
+            }
+            return false;
+        }
         if !matches!(key, Key::Named(NamedKey::Backspace)) {
             return false;
         }
         if !self.overlays.picker.input.text().is_empty() {
             return false;
         }
-        self.hc_machines_picker_back()
-    }
-
-    /// 从机器详情层级返回机器列表；已在顶层时返回 `false` 交由外层关闭面板。
-    pub(in crate::app) fn hc_machines_picker_back(&mut self) -> bool {
-        let in_detail = self
+        if let Some(HcMachineStage::BrowseFolder { machine, dir, .. }) = self
             .overlays
             .picker
             .hc_machines()
-            .is_some_and(|l| matches!(l.stage, HcMachineStage::Machine(_)));
-        if !in_detail {
+            .map(|l| l.stage.clone())
+        {
+            if !dir.is_empty() && dir != "/" {
+                let parent = parent_posix(&dir);
+                self.enter_hc_remote_dir(&machine, &parent);
+                return true;
+            }
+        }
+        self.hc_machines_picker_back()
+    }
+
+    /// 从详情或目录浏览返回机器列表；已在顶层时返回 `false` 交由外层关闭面板。
+    pub(in crate::app) fn hc_machines_picker_back(&mut self) -> bool {
+        let in_sub = self.overlays.picker.hc_machines().is_some_and(|l| {
+            matches!(
+                l.stage,
+                HcMachineStage::Machine(_) | HcMachineStage::BrowseFolder { .. }
+            )
+        });
+        if !in_sub {
             return false;
         }
+        self.agents.pending_dir_browse = None;
         if let Some(list) = self.overlays.picker.hc_machines_mut() {
+            let keep_pick_folder = matches!(list.stage, HcMachineStage::BrowseFolder { .. })
+                && list.pick_folder;
             list.stage = HcMachineStage::Machines;
             list.for_terminal = false;
+            list.pick_folder = keep_pick_folder;
         }
         self.overlays.picker.input.set_text("");
         self.overlays.picker.selected = 0;
@@ -285,19 +378,27 @@ impl App {
 
     /// 刷新 HC 远端机器面板的行列表。
     pub(crate) fn hc_machines_picker_refresh(&mut self) {
-        let Some((stage, for_terminal)) = self
+        let Some((stage, for_terminal, pick_folder)) = self
             .overlays
             .picker
             .hc_machines()
-            .map(|l| (l.stage.clone(), l.for_terminal))
+            .map(|l| (l.stage.clone(), l.for_terminal, l.pick_folder))
         else {
             return;
         };
         let query_raw = self.overlays.picker.input.text().trim().to_owned();
         let query = query_raw.to_ascii_lowercase();
         let rows = match stage {
-            HcMachineStage::Machines => self.build_hc_machine_list_rows(&query_raw, &query, for_terminal),
+            HcMachineStage::Machines => {
+                self.build_hc_machine_list_rows(&query_raw, &query, for_terminal || pick_folder)
+            }
             HcMachineStage::Machine(name) => self.build_hc_machine_detail_rows(&name, &query),
+            HcMachineStage::BrowseFolder {
+                machine,
+                dir,
+                home,
+                listing,
+            } => build_hc_folder_browse_rows(&machine, &dir, &home, &listing, &query_raw, &query),
         };
         let hit_count = rows.len();
         if let Some(list) = self.overlays.picker.hc_machines_mut() {
@@ -484,8 +585,13 @@ impl App {
             });
         }
 
-        // 新建终端与启动远端 agent。
+        // 新建终端、添加文件夹与启动远端 agent。
         let actions: Vec<(HcMachineRowKind, String, String)> = vec![
+            (
+                HcMachineRowKind::BrowseFolders(machine.to_owned()),
+                t!("agents-hc-add-folder").to_owned(),
+                t!("agents-hc-add-folder-detail", machine = machine),
+            ),
             (
                 HcMachineRowKind::NewShell(machine.to_owned()),
                 t!("agents-hc-new-shell").to_owned(),
@@ -581,16 +687,20 @@ impl App {
             .get(self.overlays.picker.selected)
             .and_then(|&i| self.overlays.picker.hc_machines()?.rows.get(i))
             .map(|r| r.kind.clone());
-        let for_terminal = self
+        let (for_terminal, pick_folder) = self
             .overlays
             .picker
             .hc_machines()
-            .is_some_and(|l| l.for_terminal);
+            .map_or((false, false), |l| (l.for_terminal, l.pick_folder));
         let Some(kind) = row else {
             return;
         };
         match kind {
             HcMachineRowKind::Machine(name) => {
+                if pick_folder {
+                    self.enter_hc_remote_dir(&name, "");
+                    return;
+                }
                 let connected = self
                     .agents_hub()
                     .borrow()
@@ -610,6 +720,17 @@ impl App {
                 self.overlays.picker.scroll = 0.0;
                 self.hc_machines_picker_refresh();
                 self.request_redraw();
+            }
+            HcMachineRowKind::BrowseFolders(machine) => {
+                self.enter_hc_remote_dir(&machine, "");
+            }
+            HcMachineRowKind::SelectFolder { machine, path } => {
+                self.close_picker();
+                self.activate_hc_workspace(winc_config::HcWorkspace { machine, path });
+            }
+            HcMachineRowKind::EnterFolder { machine, path }
+            | HcMachineRowKind::RetryBrowse { machine, path } => {
+                self.enter_hc_remote_dir(&machine, &path);
             }
             HcMachineRowKind::AddMachine(prefill) => {
                 self.close_picker();
@@ -848,14 +969,14 @@ impl App {
         let req_id = self.agents_hub().borrow_mut().request(
             self.link.key,
             RpcRequest::MachineRename {
-                machine: current,
+                machine: current.clone(),
                 new_name: next.clone(),
             },
         );
         if let Some(id) = req_id {
             self.agents
                 .pending_machine_actions
-                .insert(id, (MachineOp::Rename, next));
+                .insert(id, (MachineOp::Rename { from: current }, next));
             if let Some(dialog) = &mut self.overlays.form_dialog {
                 dialog.running = Some(id);
                 dialog.error = None;
@@ -963,12 +1084,122 @@ impl App {
         }
     }
 
+    /// 切换到指定机器的远端目录并触发异步 `machine.exec` 读取。
+    pub(crate) fn enter_hc_remote_dir(&mut self, machine: &str, dir: &str) {
+        let prev_home = match self.overlays.picker.hc_machines().map(|l| &l.stage) {
+            Some(HcMachineStage::BrowseFolder {
+                machine: cur_m,
+                home,
+                ..
+            }) if cur_m == machine => home.clone(),
+            _ => String::new(),
+        };
+        if let Some(list) = self.overlays.picker.hc_machines_mut() {
+            list.stage = HcMachineStage::BrowseFolder {
+                machine: machine.to_owned(),
+                dir: dir.to_owned(),
+                home: prev_home,
+                listing: RemoteDirListing::Loading,
+            };
+        }
+        self.overlays.picker.input.set_text("");
+        self.overlays.picker.selected = 0;
+        self.overlays.picker.scroll = 0.0;
+        self.hc_machines_picker_refresh();
+        self.request_hc_dir_listing(machine, dir);
+        self.request_redraw();
+    }
+
+    fn request_hc_dir_listing(&mut self, machine: &str, dir: &str) {
+        let quoted = shell_single_quote(dir);
+        let script = format!(
+            "h=$(cd ~ 2>/dev/null && pwd -P || pwd); printf 'HOME:%s\\n' \"$h\"; \
+             t={quoted}; \
+             case \"$t\" in \"\"|\"~\") t=\"$h\" ;; \"~/\"*) t=\"$h/${{t#~/}}\" ;; esac; \
+             if ! cd -- \"$t\" 2>/dev/null; then printf 'ERR:cannot access %s\\n' \"$t\"; exit 1; fi; \
+             printf 'CUR:%s\\n' \"$(pwd -P)\"; \
+             for e in * .[!.]* ..?*; do [ -d \"$e\" ] && printf 'DIR:%s\\n' \"$e\"; done"
+        );
+        let req = RpcRequest::MachineExec(winc_agent::ExecParams {
+            on: Some(machine.to_owned()),
+            argv: Vec::new(),
+            line: Some(script),
+            cwd: None,
+            timeout: Some(10),
+        });
+        if let Some(id) = self.agents_hub().borrow_mut().request(self.link.key, req) {
+            self.agents.pending_dir_browse = Some((id, machine.to_owned(), dir.to_owned()));
+        } else if let Some(list) = self.overlays.picker.hc_machines_mut()
+            && let HcMachineStage::BrowseFolder { listing, .. } = &mut list.stage
+        {
+            *listing = RemoteDirListing::Error(t!("agents-missing-title").to_owned());
+        }
+    }
+
     /// 处理远端机器 RPC 应答；若 `id` 属于机器操作则返回 `true`。
     pub(in crate::app) fn receive_machine_response(
         &mut self,
         id: winc_agent::RequestId,
         result: &Result<RpcResponse, String>,
     ) -> bool {
+        if self
+            .agents
+            .pending_dir_browse
+            .as_ref()
+            .is_some_and(|(req_id, _, _)| *req_id == id)
+        {
+            let (_, machine, req_dir) = self.agents.pending_dir_browse.take().unwrap();
+            let parsed = match result {
+                Ok(RpcResponse::Exec(out)) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    if out.timed_out {
+                        Err(t!("agents-hc-browse-timeout").to_owned())
+                    } else if out.code == Some(0) {
+                        parse_remote_dir_output(&stdout)
+                    } else {
+                        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                        match parse_remote_dir_output(&stdout) {
+                            Err(msg) if !msg.is_empty() => Err(msg),
+                            _ if !stderr.is_empty() => Err(stderr),
+                            _ => Err(t!("agents-hc-browse-failed", error = "exit").to_owned()),
+                        }
+                    }
+                }
+                Ok(_) => Err("unexpected response".to_owned()),
+                Err(err) => Err(err.clone()),
+            };
+            if let Some(list) = self.overlays.picker.hc_machines_mut()
+                && let HcMachineStage::BrowseFolder {
+                    machine: cur_m,
+                    dir,
+                    home,
+                    listing,
+                } = &mut list.stage
+                && *cur_m == machine
+            {
+                match parsed {
+                    Ok((new_home, cur_dir, dirs)) => {
+                        if !new_home.is_empty() {
+                            *home = new_home;
+                        }
+                        *dir = cur_dir;
+                        *listing = RemoteDirListing::Ready(dirs);
+                    }
+                    Err(err) => {
+                        if dir.is_empty() {
+                            *dir = req_dir;
+                        }
+                        *listing = RemoteDirListing::Error(err);
+                    }
+                }
+            }
+            if self.overlays.picker.open && self.overlays.picker.hc_machines().is_some() {
+                self.hc_machines_picker_refresh();
+            }
+            self.request_redraw();
+            return true;
+        }
+
         if self
             .agents
             .pending_machine_add
@@ -1037,7 +1268,7 @@ impl App {
                         );
                     }
                 }
-                (MachineOp::Rename, Ok(RpcResponse::Machine(m))) => {
+                (MachineOp::Rename { from }, Ok(RpcResponse::Machine(m))) => {
                     if self
                         .overlays
                         .form_dialog
@@ -1046,6 +1277,13 @@ impl App {
                     {
                         self.close_form_dialog();
                     }
+                    let new_name = m.name.clone();
+                    if let Some(active) = self.agents.active_remote.as_mut()
+                        && active.machine == from
+                    {
+                        active.machine = new_name.clone();
+                    }
+                    self.update_state(move |s| s.agents.rename_hc_machine(&from, &new_name));
                     self.agents_hub().borrow_mut().refresh_machines();
                     self.notify(
                         NoticeKind::Info,
@@ -1059,7 +1297,7 @@ impl App {
                         t!("agents-hc-remove-ok", name = name.as_str()),
                     );
                 }
-                (MachineOp::Rename, Err(err)) => {
+                (MachineOp::Rename { .. }, Err(err)) => {
                     if let Some(dialog) = self
                         .overlays
                         .form_dialog
@@ -1082,6 +1320,212 @@ impl App {
         }
         false
     }
+}
+
+fn shell_single_quote(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('\'');
+    for ch in raw.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+pub(crate) fn join_posix(dir: &str, name: &str) -> String {
+    let norm = winc_config::HcWorkspace::normalized_path(dir);
+    if norm == "/" {
+        format!("/{name}")
+    } else {
+        format!("{norm}/{name}")
+    }
+}
+
+pub(crate) fn parent_posix(dir: &str) -> String {
+    let norm = winc_config::HcWorkspace::normalized_path(dir);
+    if norm == "/" {
+        return "/".to_owned();
+    }
+    match norm.rfind('/') {
+        Some(0) | None => "/".to_owned(),
+        Some(idx) => norm[..idx].to_owned(),
+    }
+}
+
+fn resolve_typed_posix(query: &str, home: &str) -> String {
+    let trimmed = query.trim();
+    if trimmed == "~" {
+        return if home.is_empty() {
+            "~".to_owned()
+        } else {
+            winc_config::HcWorkspace::normalized_path(home)
+        };
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        if home.is_empty() {
+            return trimmed.to_owned();
+        }
+        return join_posix(home, rest.trim_end_matches('/'));
+    }
+    winc_config::HcWorkspace::normalized_path(trimmed)
+}
+
+/// 解析 `machine.exec` 目录探测脚本输出为 `(home, current_dir, sorted_subdirs)`。
+pub(crate) fn parse_remote_dir_output(stdout: &str) -> Result<(String, String, Vec<String>), String> {
+    let mut home = String::new();
+    let mut cur = String::new();
+    let mut dirs = Vec::new();
+    let mut err = None;
+    for line in stdout.lines() {
+        if let Some(v) = line.strip_prefix("HOME:") {
+            home = winc_config::HcWorkspace::normalized_path(v);
+        } else if let Some(v) = line.strip_prefix("CUR:") {
+            cur = winc_config::HcWorkspace::normalized_path(v);
+        } else if let Some(v) = line.strip_prefix("ERR:") {
+            err = Some(v.trim().to_owned());
+        } else if let Some(v) = line.strip_prefix("DIR:")
+            && !v.is_empty()
+            && v != "."
+            && v != ".."
+            && !dirs.iter().any(|existing: &String| existing == v)
+        {
+            dirs.push(v.to_owned());
+        }
+    }
+    if let Some(msg) = err {
+        return Err(msg);
+    }
+    if cur.is_empty() {
+        return Err("missing current directory".to_owned());
+    }
+    dirs.sort_by(|a, b| {
+        let ha = a.starts_with('.');
+        let hb = b.starts_with('.');
+        ha.cmp(&hb).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+    });
+    Ok((home, cur, dirs))
+}
+
+fn build_hc_folder_browse_rows(
+    machine: &str,
+    dir: &str,
+    home: &str,
+    listing: &RemoteDirListing,
+    query_raw: &str,
+    query: &str,
+) -> Vec<HcMachineRow> {
+    let mut rows = Vec::new();
+    let is_abs_or_tilde = query_raw.starts_with('/') || query_raw == "~" || query_raw.starts_with("~/");
+
+    if is_abs_or_tilde {
+        let resolved = resolve_typed_posix(query_raw, home);
+        rows.push(HcMachineRow {
+            kind: HcMachineRowKind::EnterFolder {
+                machine: machine.to_owned(),
+                path: resolved.clone(),
+            },
+            label: t!("agents-hc-browse-goto", path = resolved.as_str()),
+            detail: machine.to_owned(),
+            status: None,
+        });
+        if resolved.starts_with('/') {
+            rows.push(HcMachineRow {
+                kind: HcMachineRowKind::SelectFolder {
+                    machine: machine.to_owned(),
+                    path: resolved.clone(),
+                },
+                label: t!("agents-hc-browse-select-current", path = resolved.as_str()),
+                detail: machine.to_owned(),
+                status: None,
+            });
+        }
+    }
+
+    match listing {
+        RemoteDirListing::Loading => {
+            rows.push(HcMachineRow {
+                kind: HcMachineRowKind::RetryBrowse {
+                    machine: machine.to_owned(),
+                    path: dir.to_owned(),
+                },
+                label: t!("agents-hc-browse-loading", machine = machine),
+                detail: dir.to_owned(),
+                status: None,
+            });
+        }
+        RemoteDirListing::Error(err) => {
+            rows.push(HcMachineRow {
+                kind: HcMachineRowKind::RetryBrowse {
+                    machine: machine.to_owned(),
+                    path: dir.to_owned(),
+                },
+                label: t!("agents-hc-browse-retry").to_owned(),
+                detail: err.clone(),
+                status: Some((
+                    t!("agents-machine-unreachable").to_owned(),
+                    HcMachineTone::Err,
+                )),
+            });
+            rows.push(HcMachineRow {
+                kind: HcMachineRowKind::BackToMachines,
+                label: t!("agents-hc-back").to_owned(),
+                detail: String::new(),
+                status: None,
+            });
+        }
+        RemoteDirListing::Ready(dirs) => {
+            if !is_abs_or_tilde {
+                let norm = winc_config::HcWorkspace::normalized_path(dir);
+                rows.push(HcMachineRow {
+                    kind: HcMachineRowKind::SelectFolder {
+                        machine: machine.to_owned(),
+                        path: norm.clone(),
+                    },
+                    label: t!("agents-hc-browse-select-current", path = norm.as_str()),
+                    detail: machine.to_owned(),
+                    status: None,
+                });
+                if norm != "/" && query.is_empty() {
+                    let parent = parent_posix(&norm);
+                    rows.push(HcMachineRow {
+                        kind: HcMachineRowKind::EnterFolder {
+                            machine: machine.to_owned(),
+                            path: parent,
+                        },
+                        label: "..".to_owned(),
+                        detail: t!("agents-hc-browse-parent").to_owned(),
+                        status: None,
+                    });
+                }
+            }
+            for sub in dirs {
+                if !query.is_empty() && !is_abs_or_tilde && !sub.to_ascii_lowercase().contains(query) {
+                    continue;
+                }
+                let next = join_posix(dir, sub);
+                rows.push(HcMachineRow {
+                    kind: HcMachineRowKind::EnterFolder {
+                        machine: machine.to_owned(),
+                        path: next,
+                    },
+                    label: sub.clone(),
+                    detail: String::new(),
+                    status: None,
+                });
+            }
+            rows.push(HcMachineRow {
+                kind: HcMachineRowKind::BackToMachines,
+                label: t!("agents-hc-back").to_owned(),
+                detail: String::new(),
+                status: None,
+            });
+        }
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -1163,6 +1607,65 @@ mod tests {
         assert!(matches!(&detail.rows[0].kind, HcMachineRowKind::Login(n) if n == "10.36.30.35"));
 
         // 返回列表。
+        assert!(app.hc_machines_picker_back());
+        assert_eq!(
+            app.overlays.picker.hc_machines().unwrap().stage,
+            HcMachineStage::Machines
+        );
+    }
+
+    #[test]
+    fn parses_remote_dir_output_and_posix_helpers() {
+        assert_eq!(join_posix("/", "app"), "/app");
+        assert_eq!(join_posix("/home/u/", "my proj"), "/home/u/my proj");
+        assert_eq!(parent_posix("/home/u/app"), "/home/u");
+        assert_eq!(parent_posix("/app"), "/");
+        assert_eq!(parent_posix("/"), "/");
+        assert_eq!(resolve_typed_posix("~/work/", "/home/u"), "/home/u/work");
+
+        let ok = "HOME:/home/u\nCUR:/home/u/code/\nDIR:.git\nDIR:zeta\nDIR:Alpha\nDIR:Alpha\nDIR:my dir\n";
+        let (home, cur, dirs) = parse_remote_dir_output(ok).unwrap();
+        assert_eq!(home, "/home/u");
+        assert_eq!(cur, "/home/u/code");
+        assert_eq!(dirs, vec!["Alpha", "my dir", "zeta", ".git"]);
+
+        let err = "HOME:/home/u\nERR:cannot access /nope\n";
+        assert_eq!(parse_remote_dir_output(err).unwrap_err(), "cannot access /nope");
+    }
+
+    #[test]
+    fn folder_picker_stage_and_browse_rows() {
+        let mut app = snapshot::blank_app(false);
+        app.config.terminal_enabled = Some(true);
+        app.config.agents_enabled = Some(true);
+        app.agents.connected = true;
+        app.agents_hub()
+            .borrow_mut()
+            .set_machines_for_test(vec![sample_machine("cage", MachineState::Connected)]);
+
+        app.open_hc_folder_picker();
+        assert!(app.overlays.picker.hc_machines().unwrap().pick_folder);
+
+        // 进入浏览层级并直接注入 Ready 目录列表。
+        if let Some(list) = app.overlays.picker.hc_machines_mut() {
+            list.stage = HcMachineStage::BrowseFolder {
+                machine: "cage".into(),
+                dir: "/home/cage".into(),
+                home: "/home/cage".into(),
+                listing: RemoteDirListing::Ready(vec!["proj".into(), "docs".into()]),
+            };
+        }
+        app.hc_machines_picker_refresh();
+        let rows = &app.overlays.picker.hc_machines().unwrap().rows;
+        assert!(matches!(
+            &rows[0].kind,
+            HcMachineRowKind::SelectFolder { machine, path }
+            if machine == "cage" && path == "/home/cage"
+        ));
+        assert!(matches!(
+            &rows[1].kind,
+            HcMachineRowKind::EnterFolder { path, .. } if path == "/home"
+        ));
         assert!(app.hc_machines_picker_back());
         assert_eq!(
             app.overlays.picker.hc_machines().unwrap().stage,

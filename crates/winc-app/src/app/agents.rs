@@ -110,6 +110,10 @@ pub(crate) enum AgentTarget {
     MachineNewTerminal(String),
     /// 在终端中交互登录指定 HC 远端机器。
     MachineLogin(String),
+    /// 点击左侧栏或总览中的某个已固定 HC 远端工作区。
+    HcWorkspace(winc_config::HcWorkspace),
+    /// 在指定 HC 远端工作区中新建持久 shell。
+    HcWorkspaceNewTerminal(winc_config::HcWorkspace),
 }
 
 impl AgentTarget {
@@ -178,6 +182,18 @@ impl AgentTarget {
             Self::MachineLogin(name) => {
                 mix(&mut h, b"machine-login:");
                 mix(&mut h, name.as_bytes());
+            }
+            Self::HcWorkspace(ws) => {
+                mix(&mut h, b"hc-ws:");
+                mix(&mut h, ws.machine.as_bytes());
+                mix(&mut h, b"|");
+                mix(&mut h, ws.path.as_bytes());
+            }
+            Self::HcWorkspaceNewTerminal(ws) => {
+                mix(&mut h, b"hc-ws-term:");
+                mix(&mut h, ws.machine.as_bytes());
+                mix(&mut h, b"|");
+                mix(&mut h, ws.path.as_bytes());
             }
         }
         h
@@ -252,6 +268,12 @@ pub(crate) struct AgentState {
     pub(crate) pending_machine_actions: HashMap<RequestId, (machines::MachineOp, String)>,
     /// 等待用户确认移除的 HC 远端机器名。
     pub(crate) pending_machine_remove: Option<String>,
+    /// 当前激活的 HC 远端工作区；`None` 表示正在查看本机工作区。
+    pub(crate) active_remote: Option<winc_config::HcWorkspace>,
+    /// 进入 HC 远端工作区前本机侧栏是否展开，切回本机时恢复。
+    pub(crate) prev_sidebar_open: Option<bool>,
+    /// 正在等待 `machine.exec` 返回的远端目录浏览请求 `(id, machine, requested_dir)`。
+    pub(crate) pending_dir_browse: Option<(RequestId, String, String)>,
 }
 
 impl Default for AgentState {
@@ -290,6 +312,9 @@ impl Default for AgentState {
             pending_machine_add: None,
             pending_machine_actions: HashMap::new(),
             pending_machine_remove: None,
+            active_remote: None,
+            prev_sidebar_open: None,
+            pending_dir_browse: None,
         }
     }
 }
@@ -434,6 +459,51 @@ impl App {
             let owner = self.agent_owner(&term);
             self.open_or_switch_agent(owner, &term.address);
         }
+    }
+
+    /// 激活一个 HC 远端工作区：记住它、收起本机侧栏并切换到该工作区的 Agent 看板。
+    pub(crate) fn activate_hc_workspace(&mut self, ws: winc_config::HcWorkspace) {
+        if !self.agents_enabled() {
+            return;
+        }
+        let norm = winc_config::HcWorkspace {
+            machine: ws.machine.trim().to_owned(),
+            path: winc_config::HcWorkspace::normalized_path(&ws.path),
+        };
+        if norm.machine.is_empty() {
+            return;
+        }
+        let saved = norm.clone();
+        self.update_state(move |s| s.agents.remember_hc_workspace(&saved.machine, &saved.path));
+        if self.agents.active_remote.is_none() {
+            self.agents.prev_sidebar_open = Some(self.panels.sidebar.visible);
+            self.set_sidebar(false);
+        }
+        self.agents.active_remote = Some(norm);
+        self.agents.overview = false;
+        self.show_agents_board();
+        self.request_redraw();
+    }
+
+    /// 退出当前 HC 远端工作区并恢复之前的本机侧栏状态。
+    pub(crate) fn clear_active_hc_workspace(&mut self) {
+        if self.agents.active_remote.take().is_none() {
+            return;
+        }
+        if let Some(was_open) = self.agents.prev_sidebar_open.take() {
+            self.set_sidebar(was_open);
+        }
+        self.request_redraw();
+    }
+
+    /// 从左侧工作区栏移除指定的 HC 远端工作区（不影响远端运行中的终端）。
+    pub(in crate::app) fn remove_hc_workspace(&mut self, ws: &winc_config::HcWorkspace) {
+        let gone = ws.clone();
+        self.update_state(move |s| s.agents.remove_hc_workspace(&gone.machine, &gone.path));
+        if self.agents.active_remote.as_ref() == Some(ws) {
+            self.clear_active_hc_workspace();
+        }
+        self.request_redraw();
     }
 
     /// 从左侧工作区栏移除工作区（不影响正在运行的 agent）。

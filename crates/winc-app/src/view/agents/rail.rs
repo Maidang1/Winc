@@ -36,6 +36,8 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
             .collect()
     };
     let machines = app.hc_all_machines();
+    let hc_workspaces = app.state.agents.hc_workspaces.clone();
+    let mut hc_ws_counts: Vec<(usize, usize)> = vec![(0, 0); hc_workspaces.len()];
     let mut machine_counts: Vec<(usize, usize)> = vec![(0, 0); machines.len()];
     for term in &candidates {
         let st = term.state();
@@ -45,6 +47,27 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
             total_waiting += 1;
         }
         if let Some(m) = term.machine() {
+            let (root_addr, cwd) = {
+                let hub = app.agents_hub();
+                let hub = hub.borrow();
+                let (r, _, c) = crate::app::agents::ownership::root_info(term, hub.registry());
+                (r, c)
+            };
+            if let Some(owner_ws) =
+                crate::app::agents::ownership::resolve_hc_workspace_owner(
+                    &root_addr,
+                    &cwd,
+                    &hc_workspaces,
+                )
+                && let Some(idx) = hc_workspaces.iter().position(|w| *w == owner_ws)
+            {
+                if waiting {
+                    hc_ws_counts[idx].0 += 1;
+                }
+                if running {
+                    hc_ws_counts[idx].1 += 1;
+                }
+            }
             if let Some(idx) = machines.iter().position(|(name, _)| name == m) {
                 if waiting {
                     machine_counts[idx].0 += 1;
@@ -137,7 +160,9 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
             break;
         }
         let btn_rect = Rect::new(x, y, BTN, BTN);
-        let active = !ov_active && current_canon.as_ref() == Some(&ws_canon);
+        let active = !ov_active
+            && app.agents.active_remote.is_none()
+            && current_canon.as_ref() == Some(&ws_canon);
         let target = AgentTarget::Workspace(ws.clone());
         let hovered = app.pointer.hover == Hover::Agent(target.key());
         if active {
@@ -182,6 +207,81 @@ pub(in crate::view) fn draw_rail(app: &mut App, frame: &mut Frame<'_>) {
             frame.rect_clipped(ring, 5.0, p.frame_bg, rail);
             frame.rect_clipped(dot, 3.75, colors.accent, rail);
         }
+        app.hits.agents.push((btn_rect, target));
+        y += BTN + BTN_GAP;
+    }
+
+    // 已固定的 HC 远端工作区（与本机工作区区分：外框加细边，右下角显示所属机器连接状态点）。
+    for (i, hc_ws) in hc_workspaces.iter().enumerate() {
+        if y + BTN > ws_limit_y {
+            break;
+        }
+        let btn_rect = Rect::new(x, y, BTN, BTN);
+        let active = !ov_active && app.agents.active_remote.as_ref() == Some(hc_ws);
+        let target = AgentTarget::HcWorkspace(hc_ws.clone());
+        let hovered = app.pointer.hover == Hover::Agent(target.key());
+        if active {
+            frame.rect_clipped(btn_rect, 9.0, colors.card, rail);
+            draw_rounded_border(frame, btn_rect, 9.0, colors.border, rail);
+        } else if hovered {
+            frame.rect_clipped(btn_rect, 9.0, colors.hover, rail);
+        }
+        let name = hc_ws.folder_name();
+        let seed_path = std::path::PathBuf::from(format!("hc://{}{}", hc_ws.machine, hc_ws.path));
+        let badge = app.palette.project_badge(name, app.state.badge_color(&seed_path));
+        let tile = Rect::new(
+            (btn_rect.x + (btn_rect.w - TILE) / 2.0).round(),
+            (btn_rect.y + (btn_rect.h - TILE) / 2.0).round(),
+            TILE,
+            TILE,
+        );
+        let (waiting, running) = hc_ws_counts[i];
+        frame.with_opacity(
+            if active || hovered || waiting > 0 || running > 0 {
+                1.0
+            } else {
+                0.85
+            },
+            |frame| {
+                frame.rect_clipped(tile, 6.0, badge.background, rail);
+                draw_rounded_border(frame, tile, 6.0, colors.border, rail);
+                let tw = frame.measure(initials_font, &badge.initials);
+                let tx = tile.x + (tile.w - tw) / 2.0;
+                let ty = tile.y + (tile.h + app.metrics.ui.ascent * 0.72) / 2.0;
+                frame.text(initials_font, (tx, ty), &badge.initials, badge.text, rail);
+            },
+        );
+        if waiting > 0 {
+            draw_count_badge(
+                app,
+                frame,
+                btn_rect,
+                waiting,
+                colors.warn,
+                p.frame_bg,
+                colors.card,
+                rail,
+            );
+        }
+        let m_state = machines
+            .iter()
+            .find(|(n, _)| n == &hc_ws.machine)
+            .and_then(|(_, meta)| meta.as_ref().map(|m| &m.state));
+        let dot_color = if running > 0 {
+            colors.accent
+        } else {
+            match m_state {
+                Some(winc_agent::MachineState::NeedsLogin) => colors.warn,
+                Some(winc_agent::MachineState::Unreachable) => colors.err,
+                Some(winc_agent::MachineState::Connecting) => colors.accent,
+                Some(winc_agent::MachineState::Connected) => colors.ok,
+                _ => colors.soft,
+            }
+        };
+        let ring = Rect::new(btn_rect.right() - 10.0, btn_rect.bottom() - 10.0, 10.0, 10.0);
+        let dot = Rect::new(btn_rect.right() - 8.75, btn_rect.bottom() - 8.75, 7.5, 7.5);
+        frame.rect_clipped(ring, 5.0, p.frame_bg, rail);
+        frame.rect_clipped(dot, 3.75, dot_color, rail);
         app.hits.agents.push((btn_rect, target));
         y += BTN + BTN_GAP;
     }

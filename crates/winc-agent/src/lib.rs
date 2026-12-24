@@ -95,6 +95,34 @@ pub struct MachineAddParams {
     pub temporary: bool,
 }
 
+/// 无终端执行命令的参数（`machine.exec`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecParams {
+    /// 目标远端机器名称；`None` 表示在本机执行。
+    pub on: Option<String>,
+    /// 直接执行的程序与参数（不经 shell）；与 `line` 二选一。
+    pub argv: Vec<String>,
+    /// 在目标机器的 shell 中执行的命令行；与 `argv` 二选一。
+    pub line: Option<String>,
+    /// 工作目录（`None` 使用目标机器默认目录）。
+    pub cwd: Option<String>,
+    /// 超时时间（秒；默认 60，最大 600）。
+    pub timeout: Option<u64>,
+}
+
+/// `machine.exec` 的执行结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecOutput {
+    /// 退出码；被信号终止时为 `None`。
+    pub code: Option<i32>,
+    /// 标准输出原始字节（最多前 1 MB）。
+    pub stdout: Vec<u8>,
+    /// 标准错误原始字节（最多前 1 MB）。
+    pub stderr: Vec<u8>,
+    /// 是否因超时被终止。
+    pub timed_out: bool,
+}
+
 /// 一个由 `hc` 托管的终端记录。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Terminal {

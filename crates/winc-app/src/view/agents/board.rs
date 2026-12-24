@@ -18,12 +18,31 @@ pub(in crate::view) fn draw_board(app: &mut App, frame: &mut Frame<'_>) {
     let colors = AgentColors::of(&p);
     frame.surface(area, colors.bg);
 
+    let active_remote = app.agents.active_remote.clone();
     let (conn_state, counts) = {
         let hub = app.agents_hub();
         let hub = hub.borrow();
         let reg = hub.registry();
+        let saved = &app.state.agents.hc_workspaces;
         let has_local_root = app.editor.root().is_some();
         let counts = winc_agent::tree::counts(reg, |t| {
+            if let Some(ref hc_ws) = active_remote {
+                let (root_addr, _, cwd) = crate::app::agents::ownership::root_info(t, reg);
+                if let Some(owner) =
+                    crate::app::agents::ownership::resolve_hc_workspace_owner(
+                        &root_addr,
+                        &cwd,
+                        saved,
+                    )
+                {
+                    return owner == *hc_ws;
+                }
+                return winc_agent::machine_of(&root_addr) == Some(hc_ws.machine.as_str())
+                    && crate::app::agents::ownership::posix_path_inside(
+                        &cwd.to_string_lossy(),
+                        &hc_ws.path,
+                    );
+            }
             !has_local_root || winc_agent::tree::is_local(&t.address)
         });
         (hub.state().clone(), counts)
@@ -95,6 +114,12 @@ pub(in crate::view) fn draw_board(app: &mut App, frame: &mut Frame<'_>) {
         _ => {}
     }
 
+    if app.agents.active_remote.is_some() && forest.roots.is_empty() {
+        draw_remote_workspace_empty(app, frame, colors, body);
+        app.agents.content = (0.0, 0.0);
+        return;
+    }
+
     if app.editor.workspace.is_none() && forest.roots.is_empty() {
         crate::view::workspace::start::draw_start(app, frame, 0.0);
         return;
@@ -130,6 +155,29 @@ fn draw_header(
     let mut x = header.x + 12.0;
     let pill_h = 28.0;
     let pill_y = (header.y + (header.h - pill_h) / 2.0).round();
+
+    if let Some(ref hc_ws) = app.agents.active_remote {
+        let badge_text = format!("{} · {}", hc_ws.machine, hc_ws.folder_name());
+        let bw = frame.measure(font, &badge_text) + 34.0;
+        let brect = Rect::new(x, pill_y, bw, pill_h);
+        frame.rect_clipped(brect, 7.0, colors.card, header);
+        draw_rounded_border(frame, brect, 7.0, colors.border, header);
+        super::draw_server_icon(
+            frame,
+            (brect.x + 13.0, brect.y + brect.h / 2.0),
+            13.0,
+            colors.muted,
+            header,
+        );
+        frame.text(
+            font,
+            (brect.x + 25.0, brect.y + 6.0 + super::small_ascent(app) * 0.85),
+            &badge_text,
+            colors.text,
+            header,
+        );
+        x = brect.right() + 8.0;
+    }
 
     let filters = [
         (AgentFilter::All, t!("agents-filter-all", count = counts.all)),
@@ -396,6 +444,91 @@ fn draw_status_empty(
             body,
         );
         app.hits.agents.push((btn, target));
+    }
+}
+
+fn draw_remote_workspace_empty(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    colors: AgentColors,
+    body: Rect,
+) {
+    let Some(hc_ws) = app.agents.active_remote.clone() else {
+        return;
+    };
+    let cx = body.x + body.w / 2.0;
+    let cy = body.y + body.h / 2.0 - 30.0;
+    let title_font = Font::ui(app.fonts.ui + 6.0);
+    let desc_font = Font::ui(app.fonts.ui);
+    let title = t!(
+        "agents-hc-empty-title",
+        machine = hc_ws.machine.as_str(),
+        folder = hc_ws.folder_name()
+    );
+    let desc = t!("agents-hc-empty-desc");
+    let tw = frame.measure(title_font, &title);
+    frame.text(title_font, (cx - tw / 2.0, cy), &title, colors.text, body);
+    let dw = frame.measure(desc_font, desc);
+    frame.text(desc_font, (cx - dw / 2.0, cy + 30.0), desc, colors.muted, body);
+
+    let buttons = vec![
+        (
+            t!("agents-hc-new-shell").to_owned(),
+            None,
+            AgentTarget::HcWorkspaceNewTerminal(hc_ws.clone()),
+        ),
+        (
+            t!("agents-launch-kind", name = "claude-code"),
+            Some("claude"),
+            AgentTarget::Launch("claude".to_owned()),
+        ),
+        (
+            t!("agents-launch-kind", name = "codex"),
+            Some("codex"),
+            AgentTarget::Launch("codex".to_owned()),
+        ),
+    ];
+    let by = cy + 60.0;
+    let scale = app.metrics.scale;
+    let widths: Vec<f32> = buttons
+        .iter()
+        .map(|(label, icon, _)| {
+            frame.measure(desc_font, label) + if icon.is_some() { 50.0 } else { 32.0 }
+        })
+        .collect();
+    let total_w: f32 = widths.iter().sum::<f32>() + (buttons.len().saturating_sub(1)) as f32 * 8.0;
+    let mut bx = cx - total_w / 2.0;
+    for (i, ((label, icon, target), w)) in buttons.into_iter().zip(widths).enumerate() {
+        let btn = Rect::new(bx.round(), by, w, 38.0);
+        let hovered = app.pointer.hover == Hover::Agent(target.key());
+        let fill = if i == 0 {
+            if hovered { colors.accent } else { colors.text }
+        } else if hovered {
+            colors.hover
+        } else {
+            colors.card
+        };
+        let fg = if i == 0 { colors.bg } else { colors.text };
+        frame.rect_clipped(btn, 9.0, fill, body);
+        if i != 0 {
+            draw_rounded_border(frame, btn, 9.0, colors.border, body);
+        }
+        let tx = if let Some(icon_kind) = icon {
+            let icon_rect = Rect::new(btn.x + 12.0, btn.y + 10.0, 18.0, 18.0);
+            draw_icon(frame, Some(icon_kind), icon_rect, scale, fg, body);
+            icon_rect.right() + 8.0
+        } else {
+            btn.x + 16.0
+        };
+        frame.text(
+            desc_font,
+            (tx, btn.y + 10.0 + app.metrics.ui.ascent * 0.85),
+            &label,
+            fg,
+            body,
+        );
+        app.hits.agents.push((btn, target));
+        bx = btn.right() + 8.0;
     }
 }
 
