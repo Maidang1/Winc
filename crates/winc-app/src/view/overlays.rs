@@ -263,10 +263,17 @@ fn draw_picker_card(app: &mut App, frame: &mut Frame<'_>) {
     } else if let Some(list) = app.overlays.picker.hc_machines() {
         match list.stage {
             crate::app::agents::machines::HcMachineStage::Machines => {
-                t!("agents-hc-picker-placeholder")
+                if list.pick_folder {
+                    t!("agents-hc-pick-folder-placeholder")
+                } else {
+                    t!("agents-hc-picker-placeholder")
+                }
             }
             crate::app::agents::machines::HcMachineStage::Machine(_) => {
                 t!("agents-hc-machine-placeholder")
+            }
+            crate::app::agents::machines::HcMachineStage::BrowseFolder { .. } => {
+                t!("agents-hc-browse-placeholder")
             }
         }
     } else if let Some(list) = app.overlays.picker.vim_list() {
@@ -664,11 +671,17 @@ fn draw_hc_machine_rows(app: &App, frame: &mut Frame<'_>, parts: &PickerParts) {
                     clip,
                 );
             }
-            (HcMachineRowKind::AddMachine(_), _) => {
+            (HcMachineRowKind::AddMachine(_), _)
+            | (HcMachineRowKind::SelectFolder { .. }, _) => {
                 icons::plus(frame, icon_center, 10.0, p.text_muted, clip);
             }
-            (HcMachineRowKind::RefreshMachines, _) => {
+            (HcMachineRowKind::RefreshMachines, _)
+            | (HcMachineRowKind::RetryBrowse { .. }, _) => {
                 icons::refresh(frame, icon_center, p.text_muted, clip);
+            }
+            (HcMachineRowKind::EnterFolder { .. }, _)
+            | (HcMachineRowKind::BrowseFolders(_), _) => {
+                icons::folder(frame, icon_center, false, p.text_muted, clip);
             }
             (HcMachineRowKind::Terminal(_), _)
             | (HcMachineRowKind::NewShell(_), _)

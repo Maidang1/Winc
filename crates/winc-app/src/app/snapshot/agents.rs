@@ -559,6 +559,27 @@ fn hc_remote_machines_render_in_rail_overview_and_picker() {
         // 验证 3 输入框 + 复选框的添加远端主机对话框在明暗主题下均能正常绘制。
         app.open_hc_machine_add_dialog(Some("u@vps".into()));
         paint(&mut app);
+        app.close_form_dialog();
+
+        // 添加并激活 HC 远端工作区：验证左栏、远端看板与总览泳道。
+        let hc_ws = winc_config::HcWorkspace {
+            machine: "cage".into(),
+            path: "/home/cage".into(),
+        };
+        app.activate_hc_workspace(hc_ws.clone());
+        paint(&mut app);
+        assert!(app
+            .hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::HcWorkspace(w) if w == &hc_ws)));
+        app.agents.overview = true;
+        paint(&mut app);
+        assert!(app
+            .hits
+            .agents
+            .iter()
+            .any(|(_, t)| matches!(t, AgentTarget::HcWorkspace(w) if w == &hc_ws)));
         let _ = std::fs::remove_dir_all(&root_dir);
     }
 }

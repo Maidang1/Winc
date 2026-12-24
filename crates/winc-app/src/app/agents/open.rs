@@ -198,6 +198,10 @@ impl App {
         if !self.agents_enabled() {
             return;
         }
+        if let Some(ws) = self.agents.active_remote.clone() {
+            self.launch_on_hc_machine(&ws.machine, command, Some(ws.path));
+            return;
+        }
         self.ensure_agents_connected();
         let mut argv = match winc_config::split_tool_command(command, None) {
             Ok(argv) => argv,

@@ -12,6 +12,44 @@ pub const MAX_SEEN_AGENTS: usize = 256;
 /// 工作区栏最多保存的工作区数量。
 pub const MAX_WORKSPACES: usize = 32;
 
+/// 持久化在左侧工作区栏中的 HC 远端工作区（机器名 + 远端 POSIX 目录）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HcWorkspace {
+    /// `hc` 中的远端机器名称，例如 `10.36.30.35` 或 `cage`。
+    pub machine: String,
+    /// 远端规范化目录路径（除 `/` 外不带末尾斜杠）。
+    pub path: String,
+}
+
+impl HcWorkspace {
+    /// 规整远端路径：去除首尾空白及多余的末尾 `/`（根目录保留 `/`）。
+    #[must_use]
+    pub fn normalized_path(raw: &str) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == "/" {
+            return "/".to_owned();
+        }
+        let stripped = trimmed.trim_end_matches('/');
+        if stripped.is_empty() {
+            "/".to_owned()
+        } else {
+            stripped.to_owned()
+        }
+    }
+
+    /// 返回用于在界面上展示的目录简称（根目录时回退为机器名）。
+    #[must_use]
+    pub fn folder_name(&self) -> &str {
+        if self.path == "/" {
+            return self.machine.as_str();
+        }
+        self.path
+            .rsplit('/')
+            .find(|seg| !seg.is_empty())
+            .unwrap_or(self.machine.as_str())
+    }
+}
+
 /// Agent 看板的持久化状态。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AgentsState {
@@ -21,13 +59,58 @@ pub struct AgentsState {
     pub panel_open: BTreeMap<PathBuf, bool>,
     /// 各工作区的派发树面板宽度（逻辑像素）。
     pub panel_width: BTreeMap<PathBuf, f32>,
+    /// 固定在左侧工作区栏中的 HC 远端工作区。
+    pub hc_workspaces: Vec<HcWorkspace>,
 }
 
 impl AgentsState {
     /// 是否没有需要写入文件的内容。
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.seen.is_empty() && self.panel_open.is_empty() && self.panel_width.is_empty()
+        self.seen.is_empty()
+            && self.panel_open.is_empty()
+            && self.panel_width.is_empty()
+            && self.hc_workspaces.is_empty()
+    }
+
+    /// 把 `(machine, path)` 加入左侧工作区栏（去重且不超过 [`MAX_WORKSPACES`]）。
+    pub fn remember_hc_workspace(&mut self, machine: &str, path: &str) {
+        let machine = machine.trim();
+        if machine.is_empty() {
+            return;
+        }
+        let ws = HcWorkspace {
+            machine: machine.to_owned(),
+            path: HcWorkspace::normalized_path(path),
+        };
+        if !self.hc_workspaces.contains(&ws) && self.hc_workspaces.len() < MAX_WORKSPACES {
+            self.hc_workspaces.push(ws);
+        }
+    }
+
+    /// 从左侧工作区栏移除指定的 HC 远端工作区。
+    pub fn remove_hc_workspace(&mut self, machine: &str, path: &str) {
+        let norm = HcWorkspace::normalized_path(path);
+        self.hc_workspaces
+            .retain(|w| !(w.machine == machine && w.path == norm));
+    }
+
+    /// 远端机器改名后同步更新已保存的 HC 远端工作区引用。
+    pub fn rename_hc_machine(&mut self, old: &str, new: &str) {
+        let new = new.trim();
+        if new.is_empty() || old == new {
+            return;
+        }
+        let mut next = Vec::with_capacity(self.hc_workspaces.len());
+        for mut ws in self.hc_workspaces.drain(..) {
+            if ws.machine == old {
+                ws.machine = new.to_owned();
+            }
+            if !next.contains(&ws) {
+                next.push(ws);
+            }
+        }
+        self.hc_workspaces = next;
     }
 
     /// 记录 `(address, created_ms)` 在第 `turn` 轮已看过。
@@ -150,10 +233,41 @@ pub(super) fn read_agents_state(root: &BTreeMap<String, Json>) -> AgentsState {
         })
         .unwrap_or_default();
 
+    let mut hc_workspaces = Vec::new();
+    for item in obj
+        .get("hcWorkspaces")
+        .and_then(Json::as_array)
+        .unwrap_or_default()
+    {
+        let Some(entry) = item.as_object() else {
+            continue;
+        };
+        let Some(machine) = entry
+            .get("machine")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let path = entry
+            .get("path")
+            .and_then(Json::as_str)
+            .map_or_else(|| "/".to_owned(), HcWorkspace::normalized_path);
+        let ws = HcWorkspace {
+            machine: machine.to_owned(),
+            path,
+        };
+        if !hc_workspaces.contains(&ws) && hc_workspaces.len() < MAX_WORKSPACES {
+            hc_workspaces.push(ws);
+        }
+    }
+
     AgentsState {
         seen,
         panel_open,
         panel_width,
+        hc_workspaces,
     }
 }
 
@@ -192,6 +306,19 @@ pub(super) fn agents_state_json(state: &AgentsState) -> Option<Json> {
             .map(|(p, w)| (p.to_string_lossy().into_owned(), Json::Number(f64::from(*w))))
             .collect();
         fields.push(("panelWidth", Json::Object(map)));
+    }
+    if !state.hc_workspaces.is_empty() {
+        let entries = state
+            .hc_workspaces
+            .iter()
+            .map(|ws| {
+                Json::object(vec![
+                    ("machine", Json::String(ws.machine.clone())),
+                    ("path", Json::String(ws.path.clone())),
+                ])
+            })
+            .collect();
+        fields.push(("hcWorkspaces", Json::Array(entries)));
     }
     Some(Json::object(fields))
 }
@@ -265,5 +392,26 @@ mod tests {
         let mut after = parsed;
         after.remove_workspace(Path::new("/repo/a"));
         assert_eq!(after.workspaces, vec![PathBuf::from("/repo/b")]);
+    }
+
+    #[test]
+    fn hc_workspaces_roundtrip_rename_and_remove() {
+        let mut state = State::default();
+        state.agents.remember_hc_workspace("10.36.30.35", "/data00/app/");
+        state.agents.remember_hc_workspace("10.36.30.35", "/data00/app");
+        state.agents.remember_hc_workspace("cage", "/");
+        assert_eq!(state.agents.hc_workspaces.len(), 2);
+        assert_eq!(state.agents.hc_workspaces[0].folder_name(), "app");
+        assert_eq!(state.agents.hc_workspaces[1].folder_name(), "cage");
+
+        let parsed = State::parse(&state.to_json());
+        assert_eq!(parsed.agents.hc_workspaces, state.agents.hc_workspaces);
+
+        let mut updated = parsed;
+        updated.agents.rename_hc_machine("10.36.30.35", "devbox");
+        assert_eq!(updated.agents.hc_workspaces[0].machine, "devbox");
+        updated.agents.remove_hc_workspace("devbox", "/data00/app/");
+        assert_eq!(updated.agents.hc_workspaces.len(), 1);
+        assert_eq!(updated.agents.hc_workspaces[0].machine, "cage");
     }
 }

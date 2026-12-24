@@ -244,19 +244,43 @@ impl App {
                 MenuCommand::AgentKill => self.ask_kill_agent(&addr),
                 _ => {}
             },
-            MenuTarget::AgentLaunch => {
-                if let MenuCommand::AgentLaunch(i) = command
-                    && let Some(item) = self.available_agent_commands().get(i).cloned()
-                {
-                    self.launch_agent(&item.command);
+            MenuTarget::AgentLaunch => match command {
+                MenuCommand::AgentLaunch(i) => {
+                    if let Some(item) = self.available_agent_commands().get(i).cloned() {
+                        self.launch_agent(&item.command);
+                    }
                 }
-            }
+                MenuCommand::HcWorkspaceNewTerminal => {
+                    if let Some(ws) = self.agents.active_remote.clone() {
+                        self.launch_on_hc_machine(&ws.machine, "", Some(ws.path));
+                    }
+                }
+                MenuCommand::HcWorkspaceLaunchClaude => {
+                    if let Some(ws) = self.agents.active_remote.clone() {
+                        self.launch_on_hc_machine(&ws.machine, "claude", Some(ws.path));
+                    }
+                }
+                MenuCommand::HcWorkspaceLaunchCodex => {
+                    if let Some(ws) = self.agents.active_remote.clone() {
+                        self.launch_on_hc_machine(&ws.machine, "codex", Some(ws.path));
+                    }
+                }
+                MenuCommand::HcWorkspaceRunCustom => {
+                    if let Some(ws) = self.agents.active_remote.clone() {
+                        self.open_hc_machine_run_dialog(ws.machine);
+                    }
+                }
+                _ => {}
+            },
             MenuTarget::AgentWorkspace(root) => {
                 if command == MenuCommand::AgentRemoveWorkspace {
                     self.remove_agents_workspace(&root);
                 }
             }
             MenuTarget::AgentMachine(machine) => match command {
+                MenuCommand::HcMachineAddFolder => {
+                    self.open_hc_machine_folder_browser(machine);
+                }
                 MenuCommand::HcMachineNewTerminal => {
                     self.launch_on_hc_machine(&machine, "", None);
                 }
@@ -277,6 +301,29 @@ impl App {
                 MenuCommand::HcMachineUpdate => self.update_hc_machine(&machine),
                 MenuCommand::HcMachineRename => self.open_hc_machine_rename_dialog(machine),
                 MenuCommand::HcMachineRemove => self.ask_remove_hc_machine(&machine),
+                _ => {}
+            },
+            MenuTarget::AddWorkspace => match command {
+                MenuCommand::AddLocalWorkspace => self.choose_folder_to_open(),
+                MenuCommand::AddHcWorkspace => self.open_hc_folder_picker(),
+                _ => {}
+            },
+            MenuTarget::AgentHcWorkspace(ws) => match command {
+                MenuCommand::HcWorkspaceNewTerminal => {
+                    self.launch_on_hc_machine(&ws.machine, "", Some(ws.path));
+                }
+                MenuCommand::HcWorkspaceLaunchClaude => {
+                    self.launch_on_hc_machine(&ws.machine, "claude", Some(ws.path));
+                }
+                MenuCommand::HcWorkspaceLaunchCodex => {
+                    self.launch_on_hc_machine(&ws.machine, "codex", Some(ws.path));
+                }
+                MenuCommand::HcWorkspaceRunCustom => {
+                    self.open_hc_machine_run_dialog(ws.machine);
+                }
+                MenuCommand::HcWorkspaceRemove => {
+                    self.remove_hc_workspace(&ws);
+                }
                 _ => {}
             },
             MenuTarget::AuxTab(tab) => match command {

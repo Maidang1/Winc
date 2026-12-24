@@ -111,6 +111,8 @@ impl App {
             }
             AgentTarget::Workspace(root) => {
                 self.agents.overview = false;
+                let had_remote = self.agents.active_remote.is_some();
+                self.clear_active_hc_workspace();
                 let same = self
                     .editor
                     .root()
@@ -128,6 +130,8 @@ impl App {
                             .shared
                             .request(crate::winc::Request::NewWindow(Some(root)));
                     }
+                } else if had_remote {
+                    self.show_agents_board();
                 }
                 self.request_redraw();
             }
@@ -135,7 +139,11 @@ impl App {
                 self.toggle_agents_overview();
             }
             AgentTarget::OpenFolder => {
-                self.choose_folder_to_open();
+                let at = self.pointer.mouse;
+                self.open_context_menu(
+                    crate::app::input::context_menu::MenuTarget::AddWorkspace,
+                    at,
+                );
             }
             AgentTarget::OpenAgent { root, address } => {
                 self.open_or_switch_agent(root, &address);
@@ -154,6 +162,12 @@ impl App {
             }
             AgentTarget::MachineLogin(name) => {
                 self.login_hc_machine(&name);
+            }
+            AgentTarget::HcWorkspace(ws) => {
+                self.activate_hc_workspace(ws);
+            }
+            AgentTarget::HcWorkspaceNewTerminal(ws) => {
+                self.launch_on_hc_machine(&ws.machine, "", Some(ws.path));
             }
         }
     }
@@ -203,7 +217,25 @@ impl App {
                 .cloned()
                 .collect()
         };
-        let owned: Vec<winc_agent::Terminal> = if let Some(ref cur) = cur_root {
+        let owned: Vec<winc_agent::Terminal> = if let Some(ref hc_ws) = self.agents.active_remote {
+            let hub = self.agents_hub();
+            let hub = hub.borrow();
+            let reg = hub.registry();
+            let saved = &self.state.agents.hc_workspaces;
+            candidates
+                .into_iter()
+                .filter(|t| {
+                    let (root_addr, _, cwd) = super::ownership::root_info(t, reg);
+                    if let Some(owner) =
+                        super::ownership::resolve_hc_workspace_owner(&root_addr, &cwd, saved)
+                    {
+                        return owner == *hc_ws;
+                    }
+                    winc_agent::machine_of(&root_addr) == Some(hc_ws.machine.as_str())
+                        && super::ownership::posix_path_inside(&cwd.to_string_lossy(), &hc_ws.path)
+                })
+                .collect()
+        } else if let Some(ref cur) = cur_root {
             let ws_pairs = self.agents_rail_workspaces_canon();
             candidates
                 .into_iter()
@@ -359,6 +391,11 @@ impl App {
                 AgentTarget::Workspace(root) if rect.intersect(rail).contains(x, y) => {
                     Some(MenuTarget::AgentWorkspace(root.clone()))
                 }
+                AgentTarget::HcWorkspace(ws)
+                    if overview || rect.intersect(rail).contains(x, y) =>
+                {
+                    Some(MenuTarget::AgentHcWorkspace(ws.clone()))
+                }
                 AgentTarget::Machine(name)
                     if overview || rect.intersect(rail).contains(x, y) =>
                 {
@@ -397,6 +434,14 @@ impl App {
         &self,
     ) -> Vec<crate::app::input::context_menu::MenuEntry> {
         use crate::app::input::context_menu::{MenuCommand, MenuEntry};
+        if self.agents.active_remote.is_some() {
+            return vec![
+                MenuEntry::Item(MenuCommand::HcWorkspaceNewTerminal, true),
+                MenuEntry::Item(MenuCommand::HcWorkspaceLaunchClaude, true),
+                MenuEntry::Item(MenuCommand::HcWorkspaceLaunchCodex, true),
+                MenuEntry::Item(MenuCommand::HcWorkspaceRunCustom, true),
+            ];
+        }
         let commands = self.available_agent_commands();
         (0..commands.len())
             .map(|i| MenuEntry::Item(MenuCommand::AgentLaunch(i), true))

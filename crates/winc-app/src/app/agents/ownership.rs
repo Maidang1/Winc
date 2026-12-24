@@ -89,6 +89,33 @@ pub(crate) fn root_info(term: &Terminal, reg: &Registry) -> (String, u64, PathBu
     (cur.address.clone(), cur.created_ms, dir)
 }
 
+/// 判断 POSIX 路径 `path` 是否位于 `root` 之下（按路径段边界比较，不做本机磁盘访问）。
+pub(crate) fn posix_path_inside(path: &str, root: &str) -> bool {
+    let norm_path = winc_config::HcWorkspace::normalized_path(path);
+    let norm_root = winc_config::HcWorkspace::normalized_path(root);
+    if norm_root == "/" {
+        return norm_path.starts_with('/');
+    }
+    norm_path == norm_root
+        || (norm_path.starts_with(&norm_root)
+            && norm_path.as_bytes().get(norm_root.len()) == Some(&b'/'))
+}
+
+/// 在已保存的 HC 远端工作区中，按同机器 + 最深 POSIX 前缀匹配远端终端根节点的归属。
+pub(crate) fn resolve_hc_workspace_owner(
+    root_addr: &str,
+    cwd: &Path,
+    hc_workspaces: &[winc_config::HcWorkspace],
+) -> Option<winc_config::HcWorkspace> {
+    let machine = winc_agent::machine_of(root_addr)?;
+    let cwd_str = cwd.to_string_lossy();
+    hc_workspaces
+        .iter()
+        .filter(|ws| ws.machine == machine && posix_path_inside(&cwd_str, &ws.path))
+        .max_by_key(|ws| ws.path.len())
+        .cloned()
+}
+
 /// 使用预规范化的工作区列表 `(原始路径, 规范化路径)` 解析单个根节点的归属工作区；`None` 表示归入「其他目录」。
 pub(crate) fn resolve_owner_canon(
     root_addr: &str,
@@ -217,5 +244,46 @@ mod tests {
             None
         );
         assert!(sticky.is_empty());
+    }
+
+    #[test]
+    fn hc_workspace_ownership_respects_boundary_nesting_and_machine() {
+        let workspaces = vec![
+            winc_config::HcWorkspace {
+                machine: "vps".into(),
+                path: "/data/proj".into(),
+            },
+            winc_config::HcWorkspace {
+                machine: "vps".into(),
+                path: "/data/proj/sub".into(),
+            },
+            winc_config::HcWorkspace {
+                machine: "cage".into(),
+                path: "/".into(),
+            },
+        ];
+        assert!(posix_path_inside("/data/proj", "/data/proj/"));
+        assert!(posix_path_inside("/data/proj/src", "/data/proj"));
+        assert!(!posix_path_inside("/data/proj2", "/data/proj"));
+        assert!(posix_path_inside("/home/cage", "/"));
+
+        assert_eq!(
+            resolve_hc_workspace_owner("vps/t1", Path::new("/data/proj/sub/a"), &workspaces)
+                .map(|w| w.path),
+            Some("/data/proj/sub".into())
+        );
+        assert_eq!(
+            resolve_hc_workspace_owner("vps/t2", Path::new("/data/proj2"), &workspaces),
+            None
+        );
+        assert_eq!(
+            resolve_hc_workspace_owner("cage/t9", Path::new("/home/cage"), &workspaces)
+                .map(|w| (w.machine, w.path)),
+            Some(("cage".into(), "/".into()))
+        );
+        assert_eq!(
+            resolve_hc_workspace_owner("t1", Path::new("/data/proj"), &workspaces),
+            None
+        );
     }
 }

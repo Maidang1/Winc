@@ -1472,7 +1472,7 @@ mod terminal;
 mod widths;
 pub mod writer;
 
-pub use agents::{AgentsState, MAX_WORKSPACES};
+pub use agents::{AgentsState, HcWorkspace, MAX_WORKSPACES};
 pub use aux_layout::{AuxKind, AuxPanel, AuxSearch, AuxSession};
 pub use changelists::{Changelist, ChangelistNameError, RepoChangelists};
 pub use file_pages::PageTab;

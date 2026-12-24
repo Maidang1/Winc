@@ -169,6 +169,22 @@ pub enum MenuCommand {
     HcMachineRename,
     /// 移除 HC 远端机器（其上终端保持运行）。
     HcMachineRemove,
+    /// 从左侧栏 `+` 添加本地文件夹。
+    AddLocalWorkspace,
+    /// 从左侧栏 `+` 从 HC 远程主机添加文件夹。
+    AddHcWorkspace,
+    /// 从 HC 远端机器右键菜单添加远端文件夹。
+    HcMachineAddFolder,
+    /// 在当前或选中的 HC 远端工作区新建持久终端。
+    HcWorkspaceNewTerminal,
+    /// 在当前或选中的 HC 远端工作区启动 `claude`。
+    HcWorkspaceLaunchClaude,
+    /// 在当前或选中的 HC 远端工作区启动 `codex`。
+    HcWorkspaceLaunchCodex,
+    /// 在当前或选中的 HC 远端工作区运行自定义命令。
+    HcWorkspaceRunCustom,
+    /// 从左侧栏移除 HC 远端工作区。
+    HcWorkspaceRemove,
     /// 插件工具栏「更多」菜单中的按钮，参数为打开菜单时记下的按钮标识的序号。
     PluginButton(usize),
     /// 把代码片段复制到用户片段文件（`false`）或项目片段文件（`true`）以便修改。

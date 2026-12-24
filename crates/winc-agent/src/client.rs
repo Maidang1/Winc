@@ -15,10 +15,10 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::{Machine, MachineAddParams, Terminal};
+use crate::{ExecOutput, ExecParams, Machine, MachineAddParams, Terminal};
 use crate::protocol::{
-    self, Event, Message, ReadOutput, RunParams, decode_hello, decode_line, decode_machine,
-    decode_machine_list, decode_read_result, decode_run_result, decode_subscribe,
+    self, Event, Message, ReadOutput, RunParams, decode_exec_result, decode_hello, decode_line,
+    decode_machine, decode_machine_list, decode_read_result, decode_run_result, decode_subscribe,
 };
 
 /// RPC 请求编号。
@@ -99,6 +99,8 @@ pub enum RpcRequest {
         /// 远端机器名称。
         machine: String,
     },
+    /// 无终端在远端或本机执行命令（`machine.exec`）。
+    MachineExec(ExecParams),
 }
 
 /// RPC 请求的成功返回值。
@@ -112,6 +114,8 @@ pub enum RpcResponse {
     Machines(Vec<Machine>),
     /// `machine.add` / `machine.connect` / `machine.rename` 返回的机器记录。
     Machine(Box<Machine>),
+    /// `machine.exec` 返回的命令输出。
+    Exec(ExecOutput),
     /// `terminal.kill` / `terminal.interrupt` / `machine.rm` 成功完成。
     Ok,
 }
@@ -814,6 +818,7 @@ fn encode_rpc(id: RequestId, req: &RpcRequest) -> String {
             protocol::encode_machine_rename(id, machine, new_name)
         }
         RpcRequest::MachineRemove { machine } => protocol::encode_machine_rm(id, machine),
+        RpcRequest::MachineExec(params) => protocol::encode_machine_exec(id, params),
     }
 }
 
@@ -833,6 +838,9 @@ fn decode_rpc(req: &RpcRequest, val: &winc_config::Json) -> Result<RpcResponse, 
         | RpcRequest::MachineRename { .. } => decode_machine(val)
             .map(|m| RpcResponse::Machine(Box::new(m)))
             .ok_or_else(|| "invalid machine response".to_owned()),
+        RpcRequest::MachineExec(_) => decode_exec_result(val)
+            .map(RpcResponse::Exec)
+            .ok_or_else(|| "invalid machine.exec response".to_owned()),
         RpcRequest::Kill { .. }
         | RpcRequest::Interrupt { .. }
         | RpcRequest::MachineRemove { .. } => Ok(RpcResponse::Ok),
@@ -844,6 +852,11 @@ fn rpc_timeout_for(config: &ClientConfig, req: &RpcRequest) -> Duration {
         RpcRequest::MachineAdd(_) | RpcRequest::MachineConnect { .. } => {
             config.request_timeout.saturating_mul(3)
         }
+        RpcRequest::MachineExec(p) => p
+            .timeout
+            .map(|s| Duration::from_secs(s.saturating_add(2)))
+            .unwrap_or(config.request_timeout)
+            .max(config.request_timeout),
         _ => config.request_timeout,
     }
 }
@@ -1266,6 +1279,8 @@ for line in sys.stdin:
         print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"name":p["new_name"],"target":"u@vps","id":"id1","host":"vps-h","version":"0.1.23"}}), flush=True)
     elif m == "machine.rm":
         print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{}}), flush=True)
+    elif m == "machine.exec":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"code":0,"stdout":"b2sK","stderr":"","timed_out":False}}), flush=True)
 "#,
         );
         let cfg = ClientConfig::new(move || Some(script.clone()));
@@ -1306,6 +1321,15 @@ for line in sys.stdin:
                 machine: "box".into(),
             })
             .unwrap();
+        let exec_id = client
+            .request(RpcRequest::MachineExec(ExecParams {
+                on: Some("vps".into()),
+                argv: Vec::new(),
+                line: Some("echo ok".into()),
+                cwd: None,
+                timeout: Some(5),
+            }))
+            .unwrap();
 
         wait_for(Duration::from_secs(6), || {
             all.extend(client.drain());
@@ -1313,7 +1337,8 @@ for line in sys.stdin:
                 all.iter()
                     .any(|e| matches!(e, ClientEvent::Response { id: r, .. } if *r == id))
             };
-            (got(list_id) && got(add_id) && got(conn_id) && got(ren_id) && got(rm_id)).then_some(())
+            (got(list_id) && got(add_id) && got(conn_id) && got(ren_id) && got(rm_id) && got(exec_id))
+                .then_some(())
         });
 
         let find = |id| {
@@ -1329,6 +1354,7 @@ for line in sys.stdin:
         assert!(matches!(find(conn_id), Ok(RpcResponse::Machine(m)) if m.state == crate::MachineState::NeedsLogin));
         assert!(matches!(find(ren_id), Ok(RpcResponse::Machine(m)) if m.name == "prod"));
         assert!(matches!(find(rm_id), Ok(RpcResponse::Ok)));
+        assert!(matches!(find(exec_id), Ok(RpcResponse::Exec(ref out)) if out.code == Some(0) && out.stdout == b"ok\n"));
 
         client.stop();
         let _ = std::fs::remove_dir_all(&dir);

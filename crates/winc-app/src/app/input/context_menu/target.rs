@@ -37,6 +37,10 @@ pub enum MenuTarget {
     AgentWorkspace(PathBuf),
     /// 左侧工作区栏或总览上的一个 HC 远端机器。
     AgentMachine(String),
+    /// 左侧工作区栏底部 `+` 弹出的添加工作区菜单。
+    AddWorkspace,
+    /// 左侧工作区栏或总览上的一个已固定 HC 远端工作区。
+    AgentHcWorkspace(winc_config::HcWorkspace),
     /// 底部面板「搜索」结果列表中的一行。
     SearchDock(usize),
     /// 文件树下方大纲的标题行。
