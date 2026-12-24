@@ -102,5 +102,5 @@ lsp-install-plugin = 安装官方插件
 lsp-install-server = 安装 { $server }
 lsp-install-enable-terminal = 启用终端并安装 { $server }
 lsp-install-requires = 请先安装 { $tool }，再运行「{ $command }」
-lsp-install-path = 安装命令已执行完毕，但 Winc 未找到「{ $server }」。请检查其所在目录是否已加入 PATH。
+lsp-install-path = 安装命令已执行完毕，但 Noel 未找到「{ $server }」。请检查其所在目录是否已加入 PATH。
 lsp-install-with-terminal = 启用终端并安装

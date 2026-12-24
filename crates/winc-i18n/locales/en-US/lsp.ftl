@@ -111,5 +111,5 @@ lsp-install-plugin = Install Official Plugin
 lsp-install-server = Install { $server }
 lsp-install-enable-terminal = Enable Terminal and install { $server }
 lsp-install-requires = Requires { $tool } to run “{ $command }”
-lsp-install-path = The installer finished, but Winc could not find “{ $server }”. Check that its directory is on PATH.
+lsp-install-path = The installer finished, but Noel could not find “{ $server }”. Check that its directory is on PATH.
 lsp-install-with-terminal = Enable Terminal and install

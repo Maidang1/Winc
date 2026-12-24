@@ -20,7 +20,7 @@ const BUNDLE_ID: &str = "com.deeix.winc";
 ///
 /// 应用包（`winc.app`）、可执行文件和命令行命令仍是小写的 `winc`；访达按 `CFBundleDisplayName`
 /// 显示应用的名字，不显示包名。
-const APP_NAME: &str = "Winc";
+const APP_NAME: &str = "Noel";
 
 /// 构建 release，组成临时签名（ad-hoc）的 `target/release/bundle/winc.app`，返回路径和版本号。
 ///
@@ -736,14 +736,14 @@ fn write_png(path: &Path, pixels: &winc_preview::image::Pixels) -> Result<(), St
 }
 
 /// 访达「服务」菜单中的服务名，也是 `ServicesMenu.strings` 中各语言译文的键。
-const SERVICE_TITLE: &str = "Open in Winc";
+const SERVICE_TITLE: &str = "Open in Noel";
 
 /// 写入各语言的服务名（`<语言>.lproj/ServicesMenu.strings`），系统按用户的首选语言显示。
 fn write_services_menu(resources: &Path) -> Result<(), String> {
     for (language, title) in [
         ("en", SERVICE_TITLE),
-        ("zh-Hans", "在 Winc 中打开"),
-        ("zh-Hant", "在 Winc 中開啟"),
+        ("zh-Hans", "在 Noel 中打开"),
+        ("zh-Hant", "在 Noel 中開啟"),
     ] {
         let dir = resources.join(format!("{language}.lproj"));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
@@ -1074,7 +1074,7 @@ fn exported_types() -> String {
     format!(
         "\t\t<dict>\n\
          \t\t\t<key>UTTypeIdentifier</key>\n\t\t\t<string>{PROJECT_TYPE}</string>\n\
-         \t\t\t<key>UTTypeDescription</key>\n\t\t\t<string>Winc Project</string>\n\
+         \t\t\t<key>UTTypeDescription</key>\n\t\t\t<string>Noel Project</string>\n\
          \t\t\t<key>UTTypeIconFile</key>\n\t\t\t<string>{PROJECT_ICON}</string>\n\
          \t\t\t<key>UTTypeConformsTo</key>\n\t\t\t<array>\n\
          \t\t\t\t<string>public.json</string>\n\t\t\t</array>\n\
@@ -1127,7 +1127,7 @@ fn document_types() -> String {
         document_type("Document", "Viewer", "Alternate", types, &documents),
         document_type("Document", "Editor", "Alternate", types, &["public.data"]),
         document_type("Folder", "Editor", "Alternate", types, &["public.folder"]),
-        document_type("Winc Project", "Editor", "Owner", types, &[PROJECT_TYPE]).icon(PROJECT_ICON),
+        document_type("Noel Project", "Editor", "Owner", types, &[PROJECT_TYPE]).icon(PROJECT_ICON),
     ]
     .iter()
     .map(DocumentType::plist)

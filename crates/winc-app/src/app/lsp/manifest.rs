@@ -23,7 +23,7 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 const SOURCE: u64 = u64::MAX;
 
 /// 清单诊断显示的来源名称。
-const SOURCE_NAME: &str = "Winc";
+const SOURCE_NAME: &str = winc_layout::PRODUCT_NAME;
 
 /// 各文档是否按插件清单处理及检查进度。
 #[derive(Default)]

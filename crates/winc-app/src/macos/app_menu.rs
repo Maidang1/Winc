@@ -627,9 +627,11 @@ unsafe fn localize_app_menu(app_menu: &AnyObject) {
             return;
         };
         let name: *mut AnyObject = msg_send![running, localizedName];
-        let Some(name) = name.as_ref().and_then(|s| rust_string(s)) else {
-            return;
-        };
+        let name = name
+            .as_ref()
+            .and_then(|s| rust_string(s))
+            .filter(|n| !n.eq_ignore_ascii_case("winc"))
+            .unwrap_or_else(|| winc_layout::PRODUCT_NAME.to_owned());
         let services: *mut AnyObject = msg_send![shared, servicesMenu];
         let count: isize = msg_send![app_menu, numberOfItems];
         for index in 0..count {
