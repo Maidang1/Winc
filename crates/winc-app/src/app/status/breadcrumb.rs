@@ -269,9 +269,15 @@ impl App {
     /// 文件在已打开的目录内时，从目录名开始逐级列出；不在目录内时为单独一段（主目录显示为 `~`）；
     /// 未命名的文件只有名字一段。
     pub(crate) fn crumbs(&self) -> Vec<Crumb> {
+        if self.agents.overview && self.agents_enabled() {
+            return Vec::new();
+        }
         let Some(doc) = self.editor.active() else {
             return Vec::new();
         };
+        if doc.agents || (doc.terminal && self.agent_address_for_doc(doc.id).is_some()) {
+            return Vec::new();
+        }
 
         match (self.crumb_path(), &self.editor.workspace) {
             (Some(path), Some(ws)) if path.starts_with(&ws.root) => {

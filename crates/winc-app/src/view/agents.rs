@@ -309,20 +309,30 @@ pub(crate) fn measure_diff_badge(
     badge: &crate::app::agents::changes::ChangesBadge,
 ) -> f32 {
     let font = cpui_render::Font::mono((app.fonts.ui_small - 0.5).max(10.0));
-    let add = format!("+{}", badge.added);
-    let del = format!("−{}", badge.deleted);
-    let mut w = frame.measure(font, &add) + 5.0 + frame.measure(font, &del);
+    let ufont = cpui_render::Font::ui(app.fonts.ui_small);
+    let skip_zero = badge.added == 0 && badge.deleted == 0 && badge.untracked > 0;
+    let mut w = 0.0;
+    if !skip_zero {
+        let add = format!("+{}", badge.added);
+        let del = format!("−{}", badge.deleted);
+        w = frame.measure(font, &add) + 5.0 + frame.measure(font, &del);
+    }
     if badge.untracked > 0 {
-        let extra = format!(" · {}", t!("agents-changes-untracked", count = badge.untracked));
-        w += frame.measure(cpui_render::Font::ui(app.fonts.ui_small), &extra);
+        let label = t!("agents-changes-untracked", count = badge.untracked);
+        let extra = if skip_zero {
+            label
+        } else {
+            format!(" · {label}")
+        };
+        w += frame.measure(ufont, &extra);
     }
     if badge.includes_committed {
         let extra = format!(" · {}", t!("agents-changes-committed"));
-        w += frame.measure(cpui_render::Font::ui(app.fonts.ui_small), &extra);
+        w += frame.measure(ufont, &extra);
     }
     if badge.shared {
         let extra = format!(" · {}", t!("agents-changes-shared"));
-        w += frame.measure(cpui_render::Font::ui(app.fonts.ui_small), &extra);
+        w += frame.measure(ufont, &extra);
     }
     w
 }
@@ -339,15 +349,23 @@ pub(crate) fn draw_diff_badge(
 ) -> f32 {
     let mfont = cpui_render::Font::mono((app.fonts.ui_small - 0.5).max(10.0));
     let ufont = cpui_render::Font::ui(app.fonts.ui_small);
-    let add = format!("+{}", badge.added);
-    let del = format!("−{}", badge.deleted);
+    let skip_zero = badge.added == 0 && badge.deleted == 0 && badge.untracked > 0;
     let mut cx = x;
-    frame.text(mfont, (cx, baseline_y), &add, colors.ok, clip);
-    cx += frame.measure(mfont, &add) + 5.0;
-    frame.text(mfont, (cx, baseline_y), &del, colors.err, clip);
-    cx += frame.measure(mfont, &del);
+    if !skip_zero {
+        let add = format!("+{}", badge.added);
+        let del = format!("−{}", badge.deleted);
+        frame.text(mfont, (cx, baseline_y), &add, colors.ok, clip);
+        cx += frame.measure(mfont, &add) + 5.0;
+        frame.text(mfont, (cx, baseline_y), &del, colors.err, clip);
+        cx += frame.measure(mfont, &del);
+    }
     if badge.untracked > 0 {
-        let extra = format!(" · {}", t!("agents-changes-untracked", count = badge.untracked));
+        let label = t!("agents-changes-untracked", count = badge.untracked);
+        let extra = if skip_zero {
+            label
+        } else {
+            format!(" · {label}")
+        };
         frame.text(ufont, (cx, baseline_y), &extra, colors.muted, clip);
         cx += frame.measure(ufont, &extra);
     }
