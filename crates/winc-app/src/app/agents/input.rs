@@ -189,10 +189,11 @@ impl App {
                 .collect()
         };
         let owned: Vec<winc_agent::Terminal> = if let Some(ref cur) = cur_root {
+            let ws_pairs = self.agents_rail_workspaces_canon();
             candidates
                 .into_iter()
                 .filter(|t| {
-                    self.agent_owner(t)
+                    self.agent_owner_in(t, &ws_pairs)
                         .is_some_and(|owner| super::ownership::canonical(&owner) == *cur)
                 })
                 .collect()

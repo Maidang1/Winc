@@ -6,14 +6,65 @@
 //! 4. 不匹配时，查询缓存的 `Git::common_dir` 判断是否属于某个工作区的附属工作树。
 //! 5. 确定归属后保持稳定（除非该工作区被移除），避免 `cd` 导致节点在工作区之间跳动。
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+#[cfg(not(test))]
+use std::time::Duration;
+use std::time::Instant;
 
 use winc_agent::{Registry, Terminal};
 
-/// 规范化路径用于归属比较；失败时原样返回。
+/// 缓存规范化路径的上限，避免长期运行无限增长。
+const CANONICAL_CACHE_MAX: usize = 1024;
+/// 规范化失败时的短 TTL（仅非测试环境），避免对缺失路径每帧做磁盘 syscall。
+#[cfg(not(test))]
+const CANONICAL_NEG_TTL: Duration = Duration::from_secs(2);
+
+/// 规范化路径用于归属比较（带线程局部缓存）；失败时原样返回。
 pub(crate) fn canonical(path: &Path) -> PathBuf {
-    winc_config::files::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    thread_local! {
+        static CACHE: RefCell<HashMap<PathBuf, (PathBuf, Option<Instant>)>> =
+            RefCell::new(HashMap::new());
+    }
+    let now = Instant::now();
+    if let Some(hit) = CACHE.with(|cache| {
+        let map = cache.borrow();
+        let (canon, expiry) = map.get(path)?;
+        match expiry {
+            None => Some(canon.clone()),
+            Some(until) if now < *until => Some(canon.clone()),
+            Some(_) => None,
+        }
+    }) {
+        return hit;
+    }
+    match winc_config::files::canonicalize(path) {
+        Ok(canon) => {
+            CACHE.with(|cache| {
+                let mut map = cache.borrow_mut();
+                if map.len() >= CANONICAL_CACHE_MAX {
+                    map.clear();
+                }
+                map.insert(path.to_path_buf(), (canon.clone(), None));
+            });
+            canon
+        }
+        Err(_) => {
+            #[cfg(not(test))]
+            CACHE.with(|cache| {
+                let mut map = cache.borrow_mut();
+                if map.len() >= CANONICAL_CACHE_MAX {
+                    map.clear();
+                }
+                map.insert(
+                    path.to_path_buf(),
+                    (path.to_path_buf(), Some(now + CANONICAL_NEG_TTL)),
+                );
+            });
+            path.to_path_buf()
+        }
+    }
 }
 
 /// 沿 `parent` 查找 `term` 所在树的根节点（带防环保护），返回 `(根地址, created_ms, 归属判断目录)`。
@@ -38,23 +89,21 @@ pub(crate) fn root_info(term: &Terminal, reg: &Registry) -> (String, u64, PathBu
     (cur.address.clone(), cur.created_ms, dir)
 }
 
-/// 解析单个根节点的归属工作区；`None` 表示归入「其他目录」。
-pub(crate) fn resolve_owner(
+/// 使用预规范化的工作区列表 `(原始路径, 规范化路径)` 解析单个根节点的归属工作区；`None` 表示归入「其他目录」。
+pub(crate) fn resolve_owner_canon(
     root_addr: &str,
     created_ms: u64,
     cwd: &Path,
-    workspaces: &[PathBuf],
+    canon_ws: &[(PathBuf, PathBuf)],
     common_dirs: &HashMap<PathBuf, Option<PathBuf>>,
     sticky: &mut HashMap<(String, u64), PathBuf>,
 ) -> Option<PathBuf> {
     let key = (root_addr.to_owned(), created_ms);
-    let canon_ws: Vec<(&PathBuf, PathBuf)> =
-        workspaces.iter().map(|ws| (ws, canonical(ws))).collect();
 
     if let Some(prev) = sticky.get(&key) {
         let canon_prev = canonical(prev);
         if let Some((ws, _)) = canon_ws.iter().find(|(_, c)| *c == canon_prev) {
-            return Some((*ws).clone());
+            return Some(ws.clone());
         }
         sticky.remove(&key);
     }
@@ -66,7 +115,7 @@ pub(crate) fn resolve_owner(
         .iter()
         .filter(|(_, c)| canon_cwd.starts_with(c))
         .max_by_key(|(_, c)| c.components().count())
-        .map(|(ws, _)| (*ws).clone());
+        .map(|(ws, _)| ws.clone());
     if let Some(ws) = deepest {
         sticky.insert(key, ws.clone());
         return Some(ws);
@@ -74,11 +123,11 @@ pub(crate) fn resolve_owner(
 
     // 规则 4：通过缓存的 Git common_dir 匹配附属工作树。
     if let Some(Some(cwd_cd)) = common_dirs.get(&canon_cwd) {
-        for (ws, cws) in &canon_ws {
+        for (ws, cws) in canon_ws {
             if let Some(Some(ws_cd)) = common_dirs.get(cws)
                 && ws_cd == cwd_cd
             {
-                let chosen = (*ws).clone();
+                let chosen = ws.clone();
                 sticky.insert(key, chosen.clone());
                 return Some(chosen);
             }
@@ -86,6 +135,23 @@ pub(crate) fn resolve_owner(
     }
 
     None
+}
+
+/// 解析单个根节点的归属工作区；`None` 表示归入「其他目录」。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn resolve_owner(
+    root_addr: &str,
+    created_ms: u64,
+    cwd: &Path,
+    workspaces: &[PathBuf],
+    common_dirs: &HashMap<PathBuf, Option<PathBuf>>,
+    sticky: &mut HashMap<(String, u64), PathBuf>,
+) -> Option<PathBuf> {
+    let canon_ws: Vec<(PathBuf, PathBuf)> = workspaces
+        .iter()
+        .map(|ws| (ws.clone(), canonical(ws)))
+        .collect();
+    resolve_owner_canon(root_addr, created_ms, cwd, &canon_ws, common_dirs, sticky)
 }
 
 #[cfg(test)]

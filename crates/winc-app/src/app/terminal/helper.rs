@@ -128,7 +128,7 @@ impl App {
     ///
     /// 终端标签在握手以后、知道面板尺寸时再建
     /// （[`App::sync_terminal`]）。
-    pub(super) fn start_terminal(&mut self) {
+    pub(in crate::app) fn start_terminal(&mut self) {
         self.detect_terminal_shells();
         if self.terminal.client.is_some() {
             return;
@@ -617,9 +617,14 @@ impl App {
         let waiting = !self.terminal.want.is_empty() || !self.terminal.run_queue.is_empty();
         let revealing = !self.terminal.want.is_empty()
             || self.terminal.run_queue.iter().any(|start| !start.quiet);
+        let only_agent_attach = only_agent_attaches(
+            self.terminal.want.len(),
+            &self.terminal.want_attach,
+            self.terminal.run_queue.is_empty(),
+        );
         if !self.terminal.ready
             || self.terminal.client.is_none()
-            || (waiting && self.waiting_for_agent())
+            || (waiting && !only_agent_attach && self.waiting_for_agent())
         {
             self.size_terminal_groups();
             return;
@@ -641,13 +646,20 @@ impl App {
         } else {
             Vec::new()
         };
-        if !self.terminal.want.is_empty() && self.config.terminal_shell_integration != Some(false) {
+        if !self.terminal.want.is_empty()
+            && !only_agent_attach
+            && self.config.terminal_shell_integration != Some(false)
+        {
             self.prepare_terminal_scripts();
         }
-        // 待建标签的目录中有尚未询问过的 Python 环境时先询问，回答之后再建。
-        let python = (!self.terminal.want.is_empty() && self.terminal_awaited_host().is_none())
-            .then(|| self.python_choices())
-            .flatten();
+        // 待建标签的目录中有尚未询问过的 Python 环境时先询问，回答之后再建；纯 `hc attach` 不需要探测。
+        let python = if only_agent_attach {
+            Some(vec![TermPython::Off; self.terminal.want.len()])
+        } else {
+            (!self.terminal.want.is_empty() && self.terminal_awaited_host().is_none())
+                .then(|| self.python_choices())
+                .flatten()
+        };
         let spawn = python.map(|python| {
             (
                 self.terminal_start_dir(),
@@ -1249,6 +1261,18 @@ impl App {
 // 测试用 sh 脚本冒充辅助进程。
 #[cfg(all(test, unix))]
 mod tests;
+
+/// 待建队列是否仅由 `hc attach` 组成（无需等待登录 shell 环境变量或探测 Python 环境）。
+fn only_agent_attaches(
+    want_len: usize,
+    want_attach: &[Option<String>],
+    run_queue_empty: bool,
+) -> bool {
+    want_len > 0
+        && run_queue_empty
+        && want_attach.len() >= want_len
+        && want_attach[..want_len].iter().all(Option::is_some)
+}
 
 /// 两个时刻中较早的；有一个为 `None` 时取另一个。
 fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {

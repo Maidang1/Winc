@@ -222,7 +222,7 @@ impl App {
             .as_ref()
             .map(|w| w.root.clone())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let size = self.editor_terminal_size();
+        let size = self.expected_agent_terminal_size(true);
         let req = RpcRequest::Run(RunParams {
             argv,
             cwd,

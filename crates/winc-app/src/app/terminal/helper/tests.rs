@@ -290,3 +290,21 @@ fn a_docker_container_opens_docker_exec_locally_and_over_ssh() {
     assert!(cmd.starts_with("docker exec -it 'gpu-box' sh -c "));
     assert!(cmd.contains("/srv/app"));
 }
+
+#[test]
+fn only_agent_attaches_detects_pure_attach_batches() {
+    assert!(!only_agent_attaches(0, &[], true));
+    assert!(only_agent_attaches(1, &[Some("t1".into())], true));
+    assert!(only_agent_attaches(
+        2,
+        &[Some("t1".into()), Some("t2".into())],
+        true
+    ));
+    assert!(!only_agent_attaches(
+        2,
+        &[Some("t1".into()), None],
+        true
+    ));
+    assert!(!only_agent_attaches(2, &[Some("t1".into())], true));
+    assert!(!only_agent_attaches(1, &[Some("t1".into())], false));
+}
