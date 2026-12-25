@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Winc Agents 原型</title>
+<meta name="claude:search" content="Winc 桌面编辑器接入 herdr-core 后的可点击界面原型。用连线的树形看板查看十个工作区里 agent 的派发关系，点卡片拉起原生 TUI，查看 AI 改动并直接修改代码，在多个工作区之间切换。外观是代码编辑器窗口，也可称为 agent 看板、多终端监控面板、IDE mockup。">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;
+--page:light-dark(#e8eaee,#060709);
+--frame:light-dark(#f4f5f7,#0e0f12);--card:light-dark(#fff,#15171b);--node:light-dark(#fff,#1d2025);--pop:light-dark(#fff,#24272d);--void:light-dark(#fbfbfc,#121317);
+--ink:light-dark(#17191d,#eceef2);--mute:light-dark(#5c616c,#9a9fab);--soft:light-dark(#71767f,#7f8590);
+--line:light-dark(#e3e5ea,#26292f);--edge:light-dark(#d5d8df,#32363e);--wire:light-dark(#b9bec9,#454a55);
+--hover:light-dark(#eef0f3,#20232a);--sel:light-dark(#e6edfd,#1f2a42);
+--acc:light-dark(#2b62d9,#82a9ff);--fill:light-dark(#1f2329,#eceef2);--onfill:light-dark(#fff,#15171b);
+--ok:light-dark(#28754a,#7cc79a);--warn:light-dark(#8f5a00,#f0c069);--err:light-dark(#bd3344,#ff8591);
+--warnbg:light-dark(#fff8ea,#292318);--warnln:light-dark(#e5c07a,#6d5628);--errbg:light-dark(#fff3f4,#2b1c20);--errln:light-dark(#eba7af,#6e3640);
+--add:light-dark(#e6f5eb,#18301f);--del:light-dark(#fdebed,#3a2025);
+--kw:light-dark(#0033b3,#cf8e6d);--str:light-dark(#057414,#6aab73);--num:light-dark(#1750eb,#2aacb8);--com:light-dark(#707070,#858a92);--fn:light-dark(#00627a,#56a8f5);
+--lift:0 1px 2px light-dark(#1b20300f,#0005);
+--mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.55 Inter,system-ui,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;overflow-x:clip}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0;padding:0;text-align:start}
+:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+svg{flex:none}
+.wrap{max-width:1360px;margin:auto;padding-inline:max(16px,2.5vw)}
+.hero{padding-block:32px 24px}
+h1{font-size:32px;line-height:1.1;letter-spacing:-.02em;font-weight:600;margin:0 0 8px}
+.hero>.wrap>p{margin:0;max-width:66ch;color:var(--mute)}
+.scenes{display:flex;flex-wrap:wrap;gap:4px 22px;margin:18px 0 14px}
+.scenes button{min-height:44px;color:var(--mute);border-bottom:2px solid transparent}
+.scenes button:hover{color:var(--ink)}
+.scenes button[aria-pressed=true]{color:var(--ink);font-weight:600;border-color:var(--ink)}
+
+#win{background:var(--frame);border-radius:14px;border:1px solid var(--edge);box-shadow:0 1px 0 light-dark(#fff,#ffffff0d) inset,0 30px 70px -20px light-dark(#20283c55,#000c);font-size:13px;line-height:1.45;overflow:hidden;position:relative}
+.tools{display:flex;gap:2px;overflow-x:auto}
+.tools button{height:30px;padding:0 11px;border-radius:7px;color:var(--mute);flex:none;font-variant-numeric:tabular-nums}
+.tools button:hover{color:var(--ink)}.tools button[aria-pressed=true]{background:var(--hover);color:var(--ink);font-weight:600}
+.mode{display:flex;background:var(--hover);border-radius:9px;padding:2px;flex:none}
+.mode button{height:28px;padding:0 12px;border-radius:7px;color:var(--mute);white-space:nowrap}
+.mode button[aria-pressed=true]{background:var(--node);color:var(--ink);font-weight:600;box-shadow:var(--lift),0 0 0 1px var(--edge)}
+.pane{background:var(--card);border:1px solid var(--line);border-radius:11px;display:flex;flex-direction:column;overflow:hidden}
+.tile{width:22px;height:22px;border-radius:6px;display:grid;place-items:center;font:600 13px/1 Inter,system-ui;flex:none;background:light-dark(oklch(.93 .035 var(--h)),oklch(.31 .045 var(--h)));color:light-dark(oklch(.42 .1 var(--h)),oklch(.84 .075 var(--h)))}
+.idle .tile{filter:saturate(.25);opacity:.75}
+
+/* 派发树 */
+.board{overflow:auto;flex:1;display:flex;flex-direction:column;--y:23px;--g:5px}
+.board.big{padding:20px;--y:33px;--g:12px}
+.forest{width:max-content;min-width:100%}
+.lane{display:flex;padding:4px 16px 4px 0;border-bottom:1px solid var(--line)}
+.lane:last-child{border:0}
+.wn{position:sticky;left:0;z-index:2;background:var(--card);flex:none;width:176px;height:46px;display:flex;align-items:center;gap:10px;padding-inline-start:14px;font-weight:600;border-radius:8px}.wn:hover{color:var(--acc)}
+.roots,.kids{display:flex;flex-direction:column;gap:var(--g)}
+.big .forest{display:flex;flex-direction:column;gap:22px}
+.tr{display:flex;align-items:flex-start;position:relative;--w:var(--wire)}
+.tr.need{--w:var(--warn)}.tr.bad{--w:var(--err)}.tr.run{--w:var(--acc)}
+.kids{padding-inline-start:40px;position:relative}
+.kids::before{content:"";position:absolute;left:0;top:var(--y);width:20px;border-top:1px solid var(--wire)}
+.kids>.tr::before{content:"";position:absolute;left:-20px;width:20px;top:calc(var(--g)*-1);height:calc(var(--y) + var(--g) + 1px);border:0 solid var(--wire);border-width:0 0 1px 1px;border-bottom-color:var(--w);border-bottom-left-radius:9px}
+.kids>.tr:first-child::before{top:0;height:calc(var(--y) + 1px);border-inline-start:0;border-radius:0}
+.kids>.tr:not(:last-child)::after{content:"";position:absolute;left:-20px;top:calc(var(--g)*-1);bottom:0;border-inline-start:1px solid var(--wire)}
+.kids>.tr:first-child:not(:last-child)::after{top:var(--y)}
+.ag{width:256px;flex:none;position:relative;border-radius:10px;background:var(--node);box-shadow:var(--lift),0 0 0 1px var(--edge);transition:box-shadow .12s,transform .12s}
+.ag:hover{box-shadow:0 6px 18px -6px light-dark(#1b203040,#000a),0 0 0 1px var(--acc)}
+.big .ag{width:344px;border-radius:12px}
+.tr.need>.ag{background:var(--warnbg);box-shadow:var(--lift),0 0 0 1px var(--warnln)}.tr.bad>.ag{background:var(--errbg);box-shadow:var(--lift),0 0 0 1px var(--errln)}
+.ag.ended{background:none;box-shadow:none;outline:1px dashed var(--edge);outline-offset:-1px}.ag.ended b{color:var(--mute);font-weight:500}
+.ag.fresh{animation:in .45s cubic-bezier(.2,.8,.2,1)}@keyframes in{from{opacity:0;transform:translateX(-14px)}}
+.dim{opacity:.3}
+.open{display:flex;flex-direction:column;justify-content:center;width:100%;height:46px;border-radius:inherit;padding:0 11px;gap:1px}.big .open{height:66px;padding:0 15px;gap:4px}
+.hd{display:flex;align-items:center;gap:7px;width:100%;white-space:nowrap}
+.hd b{font-weight:600;overflow:hidden;text-overflow:ellipsis}.big .hd b{font-size:14px}
+.hd span{color:var(--soft);font-variant-numeric:tabular-nums}.hd .push{font-weight:500}
+.job{padding-inline-start:23px;color:var(--mute);width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.has .job{padding-inline-end:74px}
+.pm{font:13px/20px var(--mono);padding:0 7px;border-radius:5px;white-space:nowrap}.pm:hover{background:var(--hover)}
+.pm i{font-style:normal;color:var(--ok)}.pm u{text-decoration:none;color:var(--err)}
+.ag .pm{position:absolute;bottom:3px;right:4px}.big .ag .pm{bottom:11px;right:8px}
+
+/* 空态 */
+.empty{margin:auto;padding:32px 24px;display:grid;justify-items:center;text-align:center;max-width:640px}
+.empty h2{font-size:22px;line-height:1.25;letter-spacing:-.01em;font-weight:600;margin:30px 0 6px}
+.empty p{text-wrap:balance;margin:0;color:var(--mute);font-size:14px;max-width:46ch}
+.go{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:22px 0 26px}
+.go .btn{min-height:40px;padding:0 16px;font-size:14px;border-radius:9px}
+kbd{font:13px/1 Inter,system-ui;opacity:.65;margin-inline-start:6px}
+.empty .hint{font-size:13px;border-top:1px solid var(--line);padding-top:16px}
+.ghost{--y:23px;--g:8px;text-align:start;max-width:100%}
+.ghost .ag{width:190px;background:none;box-shadow:none;outline:1px dashed var(--edge);outline-offset:-1px;height:46px;padding:4px 13px;color:var(--soft)}
+.ghost .ag b{display:block;font-weight:600;color:var(--mute)}
+.ghost .kids .tr:nth-child(2){opacity:.65}.ghost .kids .tr:nth-child(3){opacity:.35}
+.recent{width:min(420px,100%);margin-top:4px;text-align:start}
+.recent button{display:flex;align-items:center;gap:11px;width:100%;padding:9px 10px;border-radius:9px;font-size:14px}.recent button:hover{background:var(--hover)}
+.recent span:last-child{margin-inline-start:auto;color:var(--soft);font-size:13px}
+
+.blocked{color:var(--warn)!important}.error{color:var(--err)!important}.done{color:var(--ok)!important}.working{color:var(--acc)!important}
+.spin{animation:s 1.2s linear infinite;transform-origin:center}@keyframes s{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.spin,.ag.fresh{animation:none}.ag{transition:none}}
+.scr{font:13px/1.55 var(--mono)}.scr>span{display:block;min-height:1.55em}
+.list{overflow:auto;flex:1;padding:6px}
+.list h4{margin:12px 9px 4px;font-size:13px;color:var(--soft);font-weight:500}
+.row{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:1px 8px;width:100%;padding:7px 9px;border-radius:8px;align-items:center}
+.row b{font-weight:600}.row:hover,.file:hover{background:var(--hover)}.row[aria-current=true],.file[aria-current=true]{background:var(--sel)}
+.row small{grid-column:2/4;font-size:13px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row time{color:var(--soft)}
+.sub{margin-inline-start:16px;padding-inline-start:7px;border-inline-start:1.5px solid var(--line)}
+.file{display:flex;gap:8px;align-items:center;padding:6px 9px;width:100%;border-radius:7px;white-space:nowrap}
+.file .pm{padding:0;margin-inline-start:auto}.note{color:var(--mute);margin:0 9px 6px}
+.head{display:flex;align-items:center;gap:4px;padding:6px 8px;min-height:46px;border-bottom:1px solid var(--line);flex:none}
+.seg{height:30px;padding:0 11px;border-radius:7px;color:var(--mute)}.seg:hover{background:var(--hover);color:var(--ink)}
+.seg[aria-pressed=true]{background:var(--hover);color:var(--ink);font-weight:600}
+.info{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:7px 14px;min-height:46px;border-bottom:1px solid var(--line);flex:none}
+.info b{font-size:14px;font-weight:600}.info .meta{color:var(--mute);flex:1 1 150px}
+.btn{min-height:30px;padding:3px 12px;border-radius:7px;border:1px solid var(--edge);background:var(--node);white-space:nowrap}
+.btn:hover{background:var(--hover)}.pri,.pri:hover{background:var(--fill);border-color:var(--fill);color:var(--onfill);font-weight:600}.pri:hover{opacity:.88}
+.tui{flex:1;overflow:auto;padding:14px 16px;background:var(--void);font:13px/1.55 var(--mono);cursor:text}
+.tui .scr{white-space:pre-wrap;overflow-wrap:anywhere}
+.box{display:flex;gap:8px;border:1px solid var(--edge);border-radius:8px;padding:8px 11px;margin-top:12px}
+.box.plain{border-color:transparent;background:var(--hover);border-radius:4px}
+.box input{flex:1;border:0;background:none;outline:0;font:inherit}.box:focus-within{border-color:var(--acc)}
+.pick{cursor:pointer}.pick:hover{background:var(--hover)}
+.code,.diff{flex:1;overflow:auto;font:13px/1.65 var(--mono);font-variant-ligatures:none;padding:8px 0}
+.ln{display:flex;width:max-content;min-width:100%}
+.ln u{flex:none;width:46px;padding-inline-end:12px;text-align:right;text-decoration:none;color:var(--soft);user-select:none}
+.ln s{flex:none;width:3px;margin-inline-end:11px;text-decoration:none}.ln.ai s{background:var(--ok)}.ln.me s{background:var(--acc)}
+.ln code{white-space:pre;font:inherit;outline:0;flex:1;padding-inline-end:20px;min-height:1.65em}
+.ln:focus-within{background:var(--hover)}
+.k{color:var(--kw)}.s{color:var(--str)}.n{color:var(--num)}.c{color:var(--com)}.f{color:var(--fn)}
+.diff>div{min-width:760px}
+.d{display:grid;grid-template-columns:1fr 1fr;width:100%;font:inherit}
+button.d:hover{outline:1px solid var(--acc);outline-offset:-1px}
+.d>span{display:flex;overflow:hidden}.d code{white-space:pre;font:inherit}
+.d u{flex:none;width:40px;text-align:right;padding-inline-end:10px;text-decoration:none;color:var(--soft)}
+.d>span+span{border-inline-start:1px solid var(--line)}
+.a{background:var(--add)}.r{background:var(--del)}.v{background:var(--void)}
+#toast{position:absolute;right:20px;bottom:46px;background:var(--pop);border:1px solid var(--edge);border-radius:10px;padding:9px 10px 9px 15px;box-shadow:0 14px 34px -10px light-dark(#1b203055,#000c);display:flex;gap:12px;align-items:center;max-width:calc(100% - 32px)}
+#toast[hidden]{display:none}
+.dec{padding-block:24px 56px}
+.dec h2{font-size:22px;line-height:1.2;letter-spacing:-.01em;font-weight:600;margin:0 0 6px}
+.dec>p{margin:0 0 18px;color:var(--mute);max-width:80ch}
+fieldset{border:0;margin:0;padding:0;display:grid;gap:8px}
+#note{background:var(--card);border:1px solid var(--edge);border-radius:10px;padding:11px 13px;width:100%;font-size:16px}
+.out{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:12px}.out .btn{min-height:44px;padding-inline:20px}
+@media(max-width:560px){.wn{width:44px}.wn>span:last-child{display:none}.empty{padding-inline:12px}.ghost .ag{width:118px;font-size:0;height:36px;padding:8px 12px}.ghost .ag b{font-size:13px}.ghost{--y:18px}.ghost .kids{padding-inline-start:28px}.ghost .kids::before{width:8px}}
+/* winc 窗口 */
+#win{height:884px;display:grid;grid-template:minmax(0,1fr)/244px minmax(0,1fr);gap:8px;padding:8px;overflow:hidden}
+#win.nos{grid-template-columns:minmax(0,1fr)}
+#win.r{grid-template-columns:56px 244px minmax(0,1fr)}#win.r.nos{grid-template-columns:56px minmax(0,1fr)}
+.rl{display:flex;flex-direction:column;align-items:center;gap:4px;min-height:0;overflow-y:auto;scrollbar-width:none}
+.rl .top{padding:0;gap:7px;height:44px}
+.rl button{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;position:relative;color:var(--mute);flex:none}.rl button:hover{background:var(--hover)}
+.rl button[aria-pressed=true]{background:var(--node);color:var(--ink);box-shadow:var(--lift),0 0 0 1px var(--edge) inset}
+.rl .tile{width:30px;height:30px;border-radius:8px}.rl hr{width:28px;border:0;border-top:1px solid var(--line);margin:3px 0;flex:none}
+.rl em{position:absolute;top:-2px;right:-4px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:var(--warn);color:var(--card);font:600 13px/18px Inter,system-ui;text-align:center;box-shadow:0 0 0 2px var(--frame)}
+.rl u{position:absolute;right:4px;bottom:4px;width:9px;height:9px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 2px var(--frame)}
+.col.over{grid-template-rows:minmax(0,1fr) 28px}.bh h3{margin:0 6px 0 4px;font-size:15px;font-weight:600}
+.sb{position:relative;background:var(--card);border:1px solid var(--line);border-radius:11px;display:flex;flex-direction:column;min-height:0}
+.top{display:flex;align-items:center;gap:8px;height:44px;padding:0 8px 0 14px;flex:none}
+.top i{width:12px;height:12px;border-radius:50%;flex:none}
+.ib{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;color:var(--mute);flex:none;position:relative}.ib:hover{background:var(--hover);color:var(--ink)}
+.views{display:flex;margin-inline-start:auto;background:var(--hover);border-radius:9px;padding:2px}.views .ib{width:30px}.views .ib[aria-pressed=true]{background:var(--node);color:var(--ink);box-shadow:var(--lift),0 0 0 1px var(--edge)}
+.proj{display:flex;align-items:center;height:36px;padding:0 6px 0 8px;flex:none}
+.proj>button:first-child{display:flex;align-items:center;gap:8px;height:30px;padding:0 6px 0 4px;border-radius:7px;flex:0 1 auto;margin-inline-end:auto;font-weight:500}.proj>button:first-child:hover{background:var(--hover)}
+.proj span:not(.tile){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.proj .ib{width:22px;height:24px}
+.menu{position:absolute;z-index:9;background:var(--pop);border:1px solid var(--edge);border-radius:11px;padding:5px;box-shadow:0 18px 44px -12px light-dark(#1b203066,#000d);width:270px}
+.menu button{display:flex;align-items:center;gap:9px;width:100%;height:34px;padding:0 9px;border-radius:7px;white-space:nowrap}.menu button:hover,.menu button[aria-current=true]{background:var(--hover)}
+.menu small{font-size:13px;color:var(--soft);margin-inline-start:auto}.menu small.blocked+small{margin-inline-start:0}.menu hr{border:0;border-top:1px solid var(--line);margin:5px 8px}
+.tree{flex:1;overflow:auto;padding:2px 6px}
+.tree button{display:flex;align-items:center;gap:6px;width:100%;height:26px;border-radius:6px;white-space:nowrap;padding-inline-end:8px}.tree button:hover{background:var(--hover)}.tree button[aria-current=true]{background:var(--sel)}
+.tree svg,.tab svg{color:var(--soft)}.tree .chg{color:var(--warn)}.tree .chg::after{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;margin-inline-start:auto}
+.outl{border-top:1px solid var(--line);flex:none;padding:4px 6px;max-height:190px;overflow:auto}.outl button{display:flex;gap:6px;align-items:center;height:26px;width:100%;color:var(--mute);border-radius:6px;padding:0 4px}.outl button:hover{background:var(--hover)}
+.cm{padding:8px;display:grid;gap:8px;border-top:1px solid var(--line)}.cm textarea,.q{width:100%;border:1px solid var(--edge);border-radius:8px;background:var(--void);padding:7px 10px;font-size:13px;resize:none}.cm>div{display:flex;gap:6px}
+.sb .file{display:flex}.sb .file input{accent-color:var(--acc);margin:0}.sb .file .pm{font-size:13px}
+.col{display:grid;grid-template-rows:36px minmax(0,1fr) 28px;gap:6px;min-height:0}
+.tabs{display:flex;gap:4px;align-items:center;overflow-x:auto;scrollbar-width:none}.tabs .top{height:36px;padding:0 6px 0 8px}
+.tab{display:flex;align-items:center;height:32px;border-radius:9px;color:var(--mute);flex:none;padding-inline-end:4px}.tab:hover{background:var(--hover)}.tab.on{background:var(--node);color:var(--ink);box-shadow:var(--lift),0 0 0 1px var(--edge) inset}
+.tab>button:first-child{display:flex;align-items:center;gap:7px;height:32px;padding:0 6px 0 11px;white-space:nowrap}.tab .ib{width:20px;height:20px;border-radius:5px}
+.logo{width:20px;height:20px;flex:none;display:grid;place-items:center;color:var(--soft)}.tab .logo{width:16px;height:16px}
+.stat{display:flex;align-items:center;gap:12px;padding:0 4px 0 8px;color:var(--mute);white-space:nowrap;overflow:hidden}.stat>span:first-child{overflow:hidden;text-overflow:ellipsis;margin-inline-end:auto}.stat .ics{display:flex;gap:1px}
+.stat .jump{display:flex;gap:6px;align-items:center;height:24px;padding:0 8px;border-radius:6px;color:var(--ink)}.stat .jump:hover{background:var(--hover)}
+.bh{display:flex;align-items:center;gap:12px;padding:7px 10px;border-bottom:1px solid var(--line);flex:none;position:relative}.bh .tools{flex:1}.bh .menu{right:10px;top:42px;width:210px}
+.bh .btn{display:flex;align-items:center;gap:6px}
+.main{display:flex;min-height:0;position:relative}.main>.pane{flex:1}
+.wn{width:156px;padding-inline-start:12px}.ag{width:292px}
+.lane{padding-inline-end:10px}
+.open{display:grid;grid-template-columns:20px minmax(0,1fr);column-gap:10px;row-gap:0;align-content:center;align-items:center;padding:0 10px}.big .open{padding:0 14px;column-gap:12px;row-gap:3px}
+.open .logo{grid-row:1/3}.big .open .logo{width:24px;height:24px;margin-inline-start:-2px}
+.hd b{flex:0 0 auto;max-width:62%}.hd>span:not(.push){overflow:hidden;text-overflow:ellipsis}.hd .push{display:flex;align-items:center;gap:5px;flex:none}.hd .push svg{width:14px;height:14px}
+.job{padding-inline-start:0}.ended .logo{opacity:.45;filter:grayscale(1)}
+.ln.add s{background:var(--ok)}.ln.mod s{background:var(--acc)}
+.veil{position:absolute;inset:0;background:light-dark(#20283c40,#0009);display:grid;place-items:center;z-index:20;padding:16px;border-radius:13px}
+.set{width:min(860px,100%);height:min(600px,100%);background:var(--card);border:1px solid var(--edge);border-radius:14px;box-shadow:0 30px 80px -20px #000a;display:grid;grid-template-columns:186px minmax(0,1fr);overflow:hidden}
+.set nav{background:var(--frame);border-inline-end:1px solid var(--line);padding:10px 8px;overflow:auto}.set nav button{display:block;width:100%;height:32px;padding:0 12px;border-radius:8px}.set nav button:hover{background:var(--hover)}.set nav button[aria-current=true]{background:var(--hover);font-weight:600}
+.set>div{display:flex;flex-direction:column}.set header{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 6px 22px;font-size:15px;font-weight:600}.set section{overflow:auto;padding:4px 22px 20px}
+.opt{display:flex;align-items:center;gap:20px;padding:13px 0;border-bottom:1px solid var(--line)}.opt>div{flex:1}.opt p{margin:1px 0 0;color:var(--mute)}.opt>span{color:var(--mute);border:1px solid var(--edge);border-radius:7px;padding:4px 11px;white-space:nowrap}
+.new{color:var(--acc);font-weight:500;margin-inline-start:7px}
+.sw{width:36px;height:21px;border-radius:11px;background:var(--wire);position:relative;flex:none}.sw::after{content:"";position:absolute;width:17px;height:17px;border-radius:50%;background:#fff;top:2px;left:2px;transition:left .15s}.sw[aria-checked=true]{background:light-dark(#2b62d9,#4a78e0)}.sw[aria-checked=true]::after{left:17px}
+@media(max-width:820px){#win,#win.nos{height:auto;grid-template:auto/minmax(0,1fr)}.sb{height:330px}.col{grid-template-rows:36px 640px auto}.stat{flex-wrap:wrap;overflow:visible;gap:4px 12px}.bh{flex-wrap:wrap}.bh .tools{flex:1 1 100%;order:3}.main>.pane{height:auto;min-height:0}.set{grid-template-columns:112px minmax(0,1fr)}.set nav button{padding:0 8px}.opt{flex-wrap:wrap;gap:8px}}
+@media(max-width:560px){.wn{width:44px}.stat .doc{display:none}}
+@media(max-width:820px){#win{height:auto}}
+.push{margin-inline-start:auto}.go .btn{display:flex;align-items:center;gap:8px}.go kbd{margin:0}.tab small{font-size:13px;color:var(--soft)}
+@media(max-width:820px){#win.r,#win.r.nos{grid-template:auto/minmax(0,1fr)}.rl{flex-direction:row;overflow-x:auto}.rl .top{padding:0 8px}.rl hr{width:0;height:24px;border-top:0;border-inline-start:1px solid var(--line)}.col.over{grid-template-rows:640px auto}}
+@media(max-width:560px){.wn{width:48px}}
+.main{gap:8px}.main>.fam{flex:0 0 292px;animation:fam .2s ease-out}@keyframes fam{from{opacity:0;transform:translateX(16px)}}
+.fam .bh{justify-content:space-between;padding:7px 8px 7px 14px;min-height:46px}.fam .bh b{font-weight:600}.fam .bh span{color:var(--soft);font-weight:400;margin-inline-start:6px}
+.ft{padding:10px;overflow:auto;flex:1;--y:27px}
+.ft .fk{padding-inline-start:22px}.ft .fn{position:relative;--w:var(--wire);padding-top:4px}
+.fn.need{--w:var(--warn)}.fn.bad{--w:var(--err)}.fn.run{--w:var(--acc)}
+.fk>.fn::before{content:"";position:absolute;left:-10px;top:0;width:10px;height:calc(var(--y) + 4px);border:0 solid var(--wire);border-width:0 0 1px 1px;border-bottom-color:var(--w);border-bottom-left-radius:8px}
+.fk>.fn:not(:last-child)::after{content:"";position:absolute;left:-10px;top:0;bottom:0;border-inline-start:1px solid var(--wire)}
+.fc{position:relative;border-radius:9px}.fc:hover{background:var(--hover)}.fc.on{background:var(--sel);box-shadow:0 0 0 1px var(--acc) inset}
+.fc .open{height:54px;padding:0 9px;column-gap:9px;border-radius:9px}.fc .hd{gap:6px}.fc .hd b{max-width:none;flex:0 1 auto}.fc .pm{position:absolute;right:3px;bottom:6px}.fc.ended b{color:var(--mute);font-weight:500}
+@media(prefers-reduced-motion:reduce){.main>.fam{animation:none}}
+@media(max-width:820px){.main{flex-direction:column}.main>.fam{flex:0 0 240px}}
+</style></head><body>
+<div class="hero"><div class="wrap">
+<h1>Winc Agents 原型</h1>
+<p>10 个工作区、18 个 agent 按派发关系连成树，节点标明是哪种 agent、在做什么和当前状态，点一下就进入它原本的 TUI，右侧同时显示它所在的派发树。最左边一栏列出所有工作区，侧栏、编辑器和设置沿用 winc。agent、代码和输出均为示例数据。</p>
+<div class="scenes" id="scenes"></div>
+<div id="win"></div>
+</div></div>
+<div class="wrap dec">
+<h2>还有要改的吗</h2>
+<p>已定：看板按派发关系连成树；已完成的 agent 看过就收起，下面还有要显示的子 agent 时保留；主 agent 退出后留一个虚线节点，不断线；节点显示 agent 种类、任务和状态；打开终端时右侧显示派发树；侧栏、编辑器和设置沿用 winc。</p>
+<fieldset><div><label for="note">补充意见</label></div><textarea id="note" rows="3" placeholder="哪里不对，或者还缺什么"></textarea></fieldset>
+<div class="out"><button class="btn pri" id="copy">复制意见</button><span id="copied" role="status"></span></div>
+</div>
+<script>
+{
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
+const sv=(d,c='',x='')=>`<svg class="${c}" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${x}>${d}</svg>`;
+const mark=s=>({working:sv('<path d="M8 2.5A5.5 5.5 0 1 1 2.5 8"/>','working spin'),blocked:sv('<circle cx="8" cy="8" r="7" fill="currentColor" stroke="none"/><path d="M8 4v5M8 11.6v.1" stroke="var(--card)"/>','blocked'),done:sv('<path d="M3 8.5 6.5 12 13 4.5"/>','done'),error:sv('<path d="M4 4l8 8M12 4l-8 8"/>','error'),idle:sv('<circle cx="8" cy="8" r="5"/>'),ended:sv('<path d="M4 8h8"/>'),unknown:sv('<circle cx="8" cy="8" r="5.5"/>','','stroke-dasharray="2.5 2.5"')}[s]);
+const WORD={working:'工作中',blocked:'等你处理',done:'已完成',error:'出错了',unknown:'未上报状态',ended:'已退出',idle:'空闲'};
+const KW=/(\/\/.*)|("(?:[^"\\]|\\.)*"|'(?:\\.|[^'\\])+')|\b(pub|fn|let|mut|for|in|if|else|use|usize|str|return|Vec|export|function|const|number|new)\b|\b(\d+)\b|\b([a-zA-Z_]+)(?=\()/g;
+const hl=t=>{let o='',i=0;for(const m of t.matchAll(KW)){o+=esc(t.slice(i,m.index))+`<span class="${['c','s','k','n','f'][m.slice(1).findIndex(x=>x!==undefined)]}">${esc(m[0])}</span>`;i=m.index+m[0].length}return o+esc(t.slice(i))};
+// 按行比较：返回 [类型, 旧行, 新行]，类型为 ' ' '-' '+' '~'
+function cmp(a,b){const n=a.length,m=b.length,L=Array.from({length:n+1},()=>new Uint16Array(m+1));for(let i=n;i--;)for(let j=m;j--;)L[i][j]=a[i]===b[j]?L[i+1][j+1]+1:Math.max(L[i+1][j],L[i][j+1]);
+ const o=[];let i=0,j=0,D=[],A=[];const fl=()=>{for(let k=0;k<Math.max(D.length,A.length);k++)o.push(k<D.length?k<A.length?['~',D[k],A[k]]:['-',D[k]]:['+',null,A[k]]);D=[];A=[]};
+ while(i<n||j<m){if(i<n&&j<m&&a[i]===b[j]){fl();o.push([' ',a[i++],b[j++]])}else if(j>=m||(i<n&&L[i+1][j]>=L[i][j+1]))D.push(a[i++]);else A.push(b[j++])}fl();return o}
+const T=s=>s.split('\n');
+const F=(path,old,ai)=>({path,old:T(old),ai:T(ai),now:T(ai),dirty:false});
+const files=()=>({
+'fix-wrap':[F('crates/winc-core/src/wrap.rs',`/// 返回软换行的断点。
+pub fn breaks(line: &str, limit: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut col = 0;
+    for (at, ch) in line.char_indices() {
+        if col >= limit { out.push(at); col = 0; }
+        col += 1;
+    }
+    out
+}`,`/// 返回软换行的断点。
+pub fn breaks(line: &str, limit: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut col = 0;
+    for (at, ch) in line.char_indices() {
+        let w = width(ch);
+        if col + w >= limit { out.push(at); col = 0; }
+        col += w;
+    }
+    out
+}`)],
+'tab-width':[F('crates/winc-core/src/column.rs',`pub fn column(line: &str, tab: usize) -> usize {
+    let mut col = 0;
+    for ch in line.chars() {
+        col += if ch == '\\t' { tab } else { width(ch) };
+    }
+    col
+}`,`pub fn column(line: &str, tab: usize) -> usize {
+    let mut col = 0;
+    for ch in line.chars() {
+        col += if ch == '\\t' { tab - col % tab } else { width(ch) };
+    }
+    col
+}`)],
+'refund':[F('src/refund.ts',`export function refund(total: number, rate: number) {
+  return total * rate;
+}`,`export function refund(cents: number, rate: number) {
+  // 以分为单位计算，避免小数误差
+  return Math.round(cents * rate);
+}`)]});
+const WS=['winc','billing-api','mobile-app','search-index','infra','admin-web','docs-site','data-pipeline','design-tokens','cli-tools'].map(n=>[n,'~/code/'+n]);
+const A=(id,ws,p,cmd,st,t,dir,scr,feed)=>({id,ws,p,cmd,st,t,dir,scr:T(scr),feed:feed||[],k:0});
+const seed=()=>[
+A('plan','winc','','claude','working','14 分','',`> 修好换行和制表符的宽度，并补上 Vim 标记的测试
+
+● 拆成 3 个互不重叠的任务，通过 hc 派发
+$ hc run --bg --name fix-wrap claude "…"
+$ hc run --bg --name tab-width claude "…"
+$ hc run --bg --name vim-marks codex "…"
+● 等待子 agent 完成`,['● tab-width 已完成，检查它的改动','● 改动符合要求，继续等待 fix-wrap']),
+A('fix-wrap','winc','plan','claude','blocked','6 分','agent/fix-wrap',`> 软换行要按显示宽度计算，中日韩字符占两格
+
+● Edit crates/winc-core/src/wrap.rs
+● 运行测试确认结果
+
+Bash command: cargo test -p winc-core
+Do you want to proceed?`),
+A('tab-width','winc','plan','claude','done','9 分','agent/tab-width',`> 制表符应对齐到下一个制表位
+
+● Edit crates/winc-core/src/column.rs
+$ cargo test -p winc-core column
+test result: ok
+● 完成：制表符现在对齐到制表位`),
+A('vim-marks','winc','plan','codex','working','5 分','',`> 为 Vim 标记补充测试
+
+● Read crates/winc-vim/src/marks.rs`,['● 列出需要覆盖的情况','  - 删除行后标记的位置','  - 跨文件的大写标记','● Edit crates/winc-vim/src/marks/tests.rs','$ cargo test -p winc-vim marks','   Compiling winc-vim','test result: ok']),
+A('bench','winc','','cargo xtask bench','unknown','3 分','',`$ cargo xtask bench
+   Compiling winc-app`,['   Compiling winc-layout','   Compiling winc-preview','   Compiling winc-lsp']),
+A('billing-lead','billing-api','','claude','working','31 分','',`> 修复退款金额的小数误差，并更新接口文档
+
+$ hc run --bg --name refund claude "…"
+$ hc run --bg --name api-docs antigravity "…"
+● 等待子 agent 完成`,['● api-docs 报告连接中断','● 先等 refund 的结果']),
+A('refund','billing-api','billing-lead','claude','blocked','8 分','agent/refund',`> 退款金额改用整数计算
+
+● Edit src/refund.ts
+● 运行测试确认结果
+
+Bash command: npm test -- refund
+Do you want to proceed?`),
+A('api-docs','billing-api','billing-lead','antigravity','error','12 分','agent/api-docs',`> 更新退款接口的文档
+
+● Read docs/refund.md
+Error: stream disconnected`),
+A('docs-lead','docs-site','','claude','ended','1 时','',`> 把文档翻译成英文，完成后不用等我
+
+$ hc run --bg --outlive-parent --name translate claude "…"
+● 已派发，退出`),
+A('translate','docs-site','docs-lead','claude','working','18 分','',`> 把安装指南翻译成英文
+
+● Read docs/install.md`,['● 翻译「系统要求」','● 翻译「首次启动」','● 核对链接','● Write docs/en/install.md']),
+A('login-flow','mobile-app','','claude','working','11 分','agent/login-flow',`> 登录失败时保留已填写的邮箱
+
+● Edit src/screens/Login.tsx`,['● 检查其他表单','$ npm test -- login','test result: ok']),
+A('crash-fix','mobile-app','','codex','done','26 分','agent/crash-fix',`> 修复切到后台时的崩溃
+
+● Edit src/lifecycle.ts
+● 完成：后台恢复时不再重复初始化`),
+A('reindex','search-index','','claude','working','42 分','',`> 重建索引并对比排序质量
+
+$ hc run --bg --name rank-eval codex "…"
+● 等待 rank-eval 的结果`,['● 索引进度 64%','● 索引进度 71%','● 索引进度 78%']),
+A('rank-eval','search-index','reindex','codex','working','19 分','agent/rank-eval',`> 对比新旧排序的质量
+
+● 准备评测查询`,['● 运行旧排序','● 运行新排序','● 汇总差异']),
+A('judge','search-index','rank-eval','claude','working','6 分','',`> 逐条判断两组结果哪个更相关
+
+● 已判断 40 / 200`,['● 已判断 65 / 200','● 已判断 90 / 200','● 已判断 120 / 200']),
+A('tf-upgrade','infra','','claude','blocked','4 分','agent/tf-upgrade',`> 升级 Terraform 的 provider 版本
+
+● Edit versions.tf
+● 先查看计划，不应用
+
+Bash command: terraform plan
+Do you want to proceed?`),
+A('table-perf','admin-web','','antigravity','working','7 分','agent/table-perf',`> 大表格滚动卡顿，改成只绘制可见行
+
+● Read src/Table.tsx`,['● Edit src/Table.tsx','$ npm run typecheck','● 对比滚动时的绘制次数']),
+A('backfill','data-pipeline','','python backfill.py','unknown','55 分','',`$ python backfill.py --days 30
+day 12 / 30`,['day 13 / 30','day 14 / 30','day 15 / 30']),
+A('dark-tokens','design-tokens','','claude','done','38 分','agent/dark-tokens',`> 补齐深色主题缺少的颜色变量
+
+● Edit tokens/dark.json
+● 完成：补充了缺少的变量`)];
+let S,timer=0,ime=false;
+const base=()=>({winc:{'crates/winc-app/src/main.rs':'fn main() {\n    winc_app::run();\n}','crates/winc-core/src/column.rs':0,'crates/winc-core/src/lib.rs':'pub mod column;\npub mod wrap;','crates/winc-core/src/wrap.rs':0,'crates/winc-vim/src/marks.rs':['pub fn set(name: char, at: usize) {\n    store(name, at);\n}','pub fn set(name: char, at: usize) {\n    store(name, at);\n}\n\npub fn clear(name: char) {\n    remove(name);\n}'],'Cargo.toml':'[workspace]\nmembers = ["crates/*"]','README.md':'# Winc'},'billing-api':{'docs/refund.md':'# 退款接口','src/refund.ts':0,'package.json':'{ "name": "billing-api" }'}});
+const fresh=()=>({v:10,wl:null,scene:'all',ws:'winc',scope:'all',old:false,filt:'all',view:'files',nos:false,fam:true,menu:'',set:'',mod:true,tg:{},exp:{},outl:false,wt:{},off:{},msg:'',q:'',tabs:{},cur:{},ag:seed(),fs:files(),bs:{},draft:{}});
+S=fresh();
+const ic=(d,w=16)=>`<svg width="${w}" height="${w}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const I={files:'<path d="M5.5 4.5h7v9h-7zM3.5 11.5v-9h7M7.5 7.5h3M7.5 10h3"/>',search:'<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/>',git:'<circle cx="4.5" cy="12" r="1.7"/><circle cx="11.5" cy="4" r="1.7"/><path d="M4.500 10.300V2.500M11.500 5.700c0 3-4 2.500-6 4.700"/>',side:'<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6 3v10"/>',nf:'<path d="M3.500 2.500h6l3 3v8h-9zM8 6.500v4M6 8.500h4"/>',nd:'<path d="M2 4h4l1.500 1.500H14V13H2zM8 7.300v3.500M6.200 9h3.600"/>',re:'<path d="M13 8a5 5 0 1 1-1.500-3.500L13 6M13 3v3h-3"/>',col:'<path d="M3.500 2.500h9M3 5.500h10v8H3zM6 9.500h4"/>',loc:'<circle cx="8" cy="8" r="5"/><path d="M8 1.500v3M8 11.500v3M1.500 8h3M11.500 8h3"/>',dir:'<path d="M2 4h4l1.500 1.500H14V13H2z"/>',dop:'<path d="M2 13V4h4l1.500 1.500H13V8M2 13l2-5h11l-2 5z"/>',file:'<path d="M4 2.500h5l3 3v8H4zM9 2.500v3h3"/>',r:'<path d="m6.500 5 3 3-3 3"/>',d:'<path d="m5 6.500 3 3 3-3"/>',gear:'<circle cx="8" cy="8" r="2"/><path d="M8 1.800v2M8 12.200v2M1.800 8h2M12.200 8h2M3.600 3.600 5 5M11 11l1.400 1.400M3.600 12.400 5 11M11 5l1.400-1.400"/>',term:'<rect x="2" y="3" width="12" height="10" rx="2"/><path d="m4.800 6.300 2 1.700-2 1.700M8.500 10h2.700"/>',hist:'<path d="M3 8a5 5 0 1 1 1.500 3.500M3 5v3h3M8 5.500V8l2 1.500"/>',warn:'<path d="M8 2.500 14 13H2zM8 6.500v3M8 11.200v.1"/>',rem:'<path d="m3 5 3 3-3 3M13 5l-3 3 3 3"/>',bell:'<path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3zM7 14h2"/>',x:'<path d="m5 5 6 6M11 5l-6 6"/>',plus:'<path d="M8 3.500v9M3.500 8h9"/>',tree:'<rect x="1.500" y="5.500" width="4.500" height="5" rx="1"/><rect x="10" y="2" width="4.500" height="4.500" rx="1"/><rect x="10" y="9.500" width="4.500" height="4.500" rx="1"/><path d="M6 8h2M10 4.200H8v7.600h2"/>'};
+const ib=(a,i,l,x='')=>`<button class="ib" data-a="${a}" title="${l}" aria-label="${l}" ${x}>${ic(I[i])}</button>`;
+const AI={claude:'claude-code',codex:'codex',antigravity:'antigravity'},LOGO={"claude": "data:image/svg+xml;base64,PHN2ZyBoZWlnaHQ9IjFlbSIgc3R5bGU9ImZsZXg6bm9uZTtsaW5lLWhlaWdodDoxIiB2aWV3Qm94PSIwIDAgMjQgMjQiIHdpZHRoPSIxZW0iIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHBhdGggZD0iTTQuNzA5IDE1Ljk1NWw0LjcyLTIuNjQ3LjA4LS4yMy0uMDgtLjEyOEg5LjJsLS43OS0uMDQ4LTIuNjk4LS4wNzMtMi4zMzktLjA5Ny0yLjI2Ni0uMTIyLS41NzEtLjEyMUwwIDExLjc4NGwuMDU1LS4zNTIuNDgtLjMyMS42ODYuMDYgMS41Mi4xMDMgMi4yNzguMTU4IDEuNjUyLjA5NyAyLjQ0OS4yNTVoLjM4OWwuMDU1LS4xNTctLjEzNC0uMDk4LS4xMDMtLjA5Ny0yLjM1OC0xLjU5Ni0yLjU1Mi0xLjY4OC0xLjMzNi0uOTcyLS43MjQtLjQ5MS0uMzY0LS40NjItLjE1OC0xLjAwOC42NTYtLjcyMi44ODEuMDYuMjI1LjA2MS44OTMuNjg2IDEuOTA4IDEuNDc2IDIuNDkxIDEuODMzLjM2NS4zMDQuMTQ1LS4xMDMuMDE5LS4wNzMtLjE2NC0uMjc0LTEuMzU1LTIuNDQ2LTEuNDQ2LTIuNDktLjY0NC0xLjAzMi0uMTctLjYxOWEyLjk3IDIuOTcgMCAwMS0uMTA0LS43MjlMNi4yODMuMTM0IDYuNjk2IDBsLjk5Ni4xMzQuNDIuMzY0LjYyIDEuNDE0IDEuMDAyIDIuMjI5IDEuNTU1IDMuMDMuNDU2Ljg5OC4yNDMuODMyLjA5MS4yNTVoLjE1OFY5LjAxbC4xMjgtMS43MDYuMjM3LTIuMDk1LjIzLTIuNjk1LjA4LS43Ni4zNzYtLjkxLjc0Ny0uNDkyLjU4NC4yOC40OC42ODUtLjA2Ny40NDQtLjI4NiAxLjg1MS0uNTU5IDIuOTAzLS4zNjQgMS45NDJoLjIxMmwuMjQzLS4yNDIuOTg1LTEuMzA2IDEuNjUyLTIuMDY0LjczLS44Mi44NS0uOTA0LjU0Ny0uNDMxaDEuMDMzbC43NiAxLjEyOS0uMzQgMS4xNjYtMS4wNjQgMS4zNDctLjg4MSAxLjE0Mi0xLjI2NCAxLjctLjc5IDEuMzYuMDczLjExLjE4OC0uMDIgMi44NTYtLjYwNiAxLjU0My0uMjggMS44NDEtLjMxNS44MzMuMzg4LjA5MS4zOTUtLjMyOC44MDctMS45NjkuNDg2LTIuMzA5LjQ2Mi0zLjQzOS44MTMtLjA0Mi4wMy4wNDkuMDYxIDEuNTQ5LjE0Ni42NjIuMDM2aDEuNjIybDMuMDIuMjI1Ljc5LjUyMi40NzQuNjM4LS4wNzkuNDg1LTEuMjE1LjYyLTEuNjQtLjM4OS0zLjgyOS0uOTEtMS4zMTItLjMyOWgtLjE4MnYuMTFsMS4wOTMgMS4wNjggMi4wMDYgMS44MSAyLjUwOSAyLjMzLjEyNy41NzgtLjMyMi40NTUtLjM0LS4wNDktMi4yMDUtMS42NTctLjg1MS0uNzQ3LTEuOTI2LTEuNjJoLS4xMjh2LjE3bC40NDQuNjQ5IDIuMzQ1IDMuNTIxLjEyMiAxLjA4LS4xNy4zNTMtLjYwOC4yMTMtLjY2OC0uMTIyLTEuMzc0LTEuOTI1LTEuNDE1LTIuMTY3LTEuMTQzLTEuOTQzLS4xNC4wOC0uNjc0IDcuMjU0LS4zMTYuMzctLjcyOS4yOC0uNjA3LS40NjEtLjMyMi0uNzQ3LjMyMi0xLjQ3Ni4zODktMS45MjQuMzE1LTEuNTMuMjg2LTEuOS4xNy0uNjMyLS4wMTItLjA0Mi0uMTQuMDE4LTEuNDM0IDEuOTY3LTIuMTggMi45NDUtMS43MjYgMS44NDUtLjQxNC4xNjQtLjcxNy0uMzcuMDY3LS42NjIuNDAxLS41ODkgMi4zODgtMy4wMzYgMS40NC0xLjg4Mi45My0xLjA4Ni0uMDA2LS4xNThoLS4wNTVMNC4xMzIgMTguNTZsLTEuMTMuMTQ2LS40ODctLjQ1Ni4wNjEtLjc0Ni4yMzEtLjI0MyAxLjkwOC0xLjMxMi0uMDA2LjAwNnoiIGZpbGw9IiNEOTc3NTciIGZpbGwtcnVsZT0ibm9uemVybyI+PC9wYXRoPjwvc3ZnPg==", "codex": "data:image/svg+xml;base64,PHN2ZyBoZWlnaHQ9IjFlbSIgc3R5bGU9ImZsZXg6bm9uZTtsaW5lLWhlaWdodDoxIiB2aWV3Qm94PSIwIDAgMjQgMjQiIHdpZHRoPSIxZW0iIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHBhdGggZD0iTTkuMDY0IDMuMzQ0YTQuNTc4IDQuNTc4IDAgMDEyLjI4NS0uMzEyYzEgLjExNSAxLjg5MS41NCAyLjY3MyAxLjI3NS4wMS4wMS4wMjQuMDE3LjAzNy4wMjFhLjA5LjA5IDAgMDAuMDQzIDAgNC41NSA0LjU1IDAgMDEzLjA0Ni4yNzVsLjA0Ny4wMjIuMTE2LjA1N2E0LjU4MSA0LjU4MSAwIDAxMi4xODggMi4zOTljLjIwOS41MS4zMTMgMS4wNDEuMzE1IDEuNTk1YTQuMjQgNC4yNCAwIDAxLS4xMzQgMS4yMjMuMTIzLjEyMyAwIDAwLjAzLjExNWMuNTk0LjYwNy45ODggMS4zMyAxLjE4MyAyLjE3LjI4OSAxLjQyNS0uMDA3IDIuNzEtLjg4NyAzLjg1NGwtLjEzNi4xNjZhNC41NDggNC41NDggMCAwMS0yLjIwMSAxLjM4OC4xMjMuMTIzIDAgMDAtLjA4MS4wNzZjLS4xOTEuNTUxLS4zODMgMS4wMjMtLjc0IDEuNDk0LS45IDEuMTg3LTIuMjIyIDEuODQ2LTMuNzExIDEuODM4LTEuMTg3LS4wMDYtMi4yMzktLjQ0LTMuMTU3LTEuMzAyYS4xMDcuMTA3IDAgMDAtLjEwNS0uMDI0Yy0uMzg4LjEyNS0uNzguMTQzLTEuMjA0LjEzOGE0LjQ0MSA0LjQ0MSAwIDAxLTEuOTQ1LS40NjYgNC41NDQgNC41NDQgMCAwMS0xLjYxLTEuMzM1Yy0uMTUyLS4yMDItLjMwMy0uMzkyLS40MTQtLjYxN2E1LjgxIDUuODEgMCAwMS0uMzctLjk2MSA0LjU4MiA0LjU4MiAwIDAxLS4wMTQtMi4yOTguMTI0LjEyNCAwIDAwLjAwNi0uMDU2LjA4NS4wODUgMCAwMC0uMDI3LS4wNDggNC40NjcgNC40NjcgMCAwMS0xLjAzNC0xLjY1MSAzLjg5NiAzLjg5NiAwIDAxLS4yNTEtMS4xOTIgNS4xODkgNS4xODkgMCAwMS4xNDEtMS42Yy4zMzctMS4xMTIuOTgyLTEuOTg1IDEuOTMzLTIuNjE4LjIxMi0uMTQxLjQxMy0uMjUxLjYwMS0uMzMuMjE1LS4wODkuNDMtLjE2NC42NDYtLjIyN2EuMDk4LjA5OCAwIDAwLjA2NS0uMDY2IDQuNTEgNC41MSAwIDAxLjgyOS0xLjYxNSA0LjUzNSA0LjUzNSAwIDAxMS44MzctMS4zODh6bTMuNDgyIDEwLjU2NWEuNjM3LjYzNyAwIDAwMCAxLjI3MmgzLjYzNmEuNjM3LjYzNyAwIDEwMC0xLjI3MmgtMy42MzZ6TTguNDYyIDkuMjNhLjYzNy42MzcgMCAwMC0xLjEwNi42MzFsMS4yNzIgMi4yMjQtMS4yNjYgMi4xMzZhLjYzNi42MzYgMCAxMDEuMDk1LjY0OWwxLjQ1NC0yLjQ1NWEuNjM2LjYzNiAwIDAwLjAwNS0uNjRMOC40NjIgOS4yM3oiIGZpbGw9InVybCgjbG9iZS1pY29ucy1jb2RleC1fUl8wXykiPjwvcGF0aD48ZGVmcz48bGluZWFyR3JhZGllbnQgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiIGlkPSJsb2JlLWljb25zLWNvZGV4LV9SXzBfIiB4MT0iMTIiIHgyPSIxMiIgeTE9IjMiIHkyPSIyMSI+PHN0b3Agc3RvcC1jb2xvcj0iI0IxQTdGRiI+PC9zdG9wPjxzdG9wIG9mZnNldD0iLjUiIHN0b3AtY29sb3I9IiM3QTlERkYiPjwvc3RvcD48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMzOTQxRkYiPjwvc3RvcD48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48L3N2Zz4=", "antigravity": "data:image/svg+xml;base64,PHN2ZyBoZWlnaHQ9IjFlbSIgc3R5bGU9ImZsZXg6bm9uZTtsaW5lLWhlaWdodDoxIiB2aWV3Qm94PSIwIDAgMjQgMjQiIHdpZHRoPSIxZW0iIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PG1hc2sgaGVpZ2h0PSIyMyIgaWQ9ImxvYmUtaWNvbnMtYW50aWdyYXZpdHktMC1fUl8wXyIgbWFza1VuaXRzPSJ1c2VyU3BhY2VPblVzZSIgd2lkdGg9IjI0IiB4PSIwIiB5PSIxIj48cGF0aCBkPSJNMjEuNzUxIDIyLjYwN2MxLjM0IDEuMDA1IDMuMzUuMzM1IDEuNTA4LTEuNTA4QzE3LjczIDE1Ljc0IDE4LjkwNCAxIDEyLjAzNyAxIDUuMTcgMSA2LjM0MiAxNS43NC44MTUgMjEuMWMtMi4wMSAyLjAwOS4xNjcgMi41MTEgMS41MDcgMS41MDYgNS4xOTItMy41MTcgNC44NTctOS43MTQgOS43MTUtOS43MTQgNC44NTcgMCA0LjUyMiA2LjE5NyA5LjcxNCA5LjcxNXoiIGZpbGw9IiNmZmYiPjwvcGF0aD48L21hc2s+PGcgbWFzaz0idXJsKCNsb2JlLWljb25zLWFudGlncmF2aXR5LTAtX1JfMF8pIj48ZyBmaWx0ZXI9InVybCgjbG9iZS1pY29ucy1hbnRpZ3Jhdml0eS0xLV9SXzBfKSI+PHBhdGggZD0iTS0xLjAxOC0zLjk5MmMtLjQwOCAzLjU5MSAyLjY4NiA2Ljg5IDYuOTEgNy4zNyA0LjIyNS40OCA3Ljk4LTIuMDQzIDguMzg3LTUuNjMzLjQwOC0zLjU5LTIuNjg2LTYuODktNi45MS03LjM3LTQuMjI1LS40NzktNy45OCAyLjA0My04LjM4NyA1LjYzM3oiIGZpbGw9IiNGRkU0MzIiPjwvcGF0aD48L2c+PGcgZmlsdGVyPSJ1cmwoI2xvYmUtaWNvbnMtYW50aWdyYXZpdHktMi1fUl8wXykiPjxwYXRoIGQ9Ik0xNS4yNjkgNy43NDdjMS4wNTggNC41NTcgNS42OTEgNy4zNzQgMTAuMzQ4IDYuMjkzIDQuNjU3LTEuMDgyIDcuNTc1LTUuNjUzIDYuNTE2LTEwLjIxLTEuMDU4LTQuNTU2LTUuNjkxLTcuMzc0LTEwLjM0OC02LjI5Mi00LjY1NyAxLjA4Mi03LjU3NSA1LjY1My02LjUxNiAxMC4yMXoiIGZpbGw9IiNGQzQxM0QiPjwvcGF0aD48L2c+PGcgZmlsdGVyPSJ1cmwoI2xvYmUtaWNvbnMtYW50aWdyYXZpdHktMy1fUl8wXykiPjxwYXRoIGQ9Ik0tMTIuNDQzIDEwLjgwNGMxLjMzOCA0LjcwMyA3LjM2IDcuMTEgMTMuNDUzIDUuMzc4IDYuMDkyLTEuNzMzIDkuOTQ3LTYuOTUgOC42MS0xMS42NTJDOC4yODItLjE3MyAyLjI2LTIuNTgtMy44MzMtLjg0OC05LjkyNS44ODQtMTMuNzggNi4xLTEyLjQ0MyAxMC44MDR6IiBmaWxsPSIjMDBCOTVDIj48L3BhdGg+PC9nPjxnIGZpbHRlcj0idXJsKCNsb2JlLWljb25zLWFudGlncmF2aXR5LTQtX1JfMF8pIj48cGF0aCBkPSJNLTEyLjQ0MyAxMC44MDRjMS4zMzggNC43MDMgNy4zNiA3LjExIDEzLjQ1MyA1LjM3OCA2LjA5Mi0xLjczMyA5Ljk0Ny02Ljk1IDguNjEtMTEuNjUyQzguMjgyLS4xNzMgMi4yNi0yLjU4LTMuODMzLS44NDgtOS45MjUuODg0LTEzLjc4IDYuMS0xMi40NDMgMTAuODA0eiIgZmlsbD0iIzAwQjk1QyI+PC9wYXRoPjwvZz48ZyBmaWx0ZXI9InVybCgjbG9iZS1pY29ucy1hbnRpZ3Jhdml0eS01LV9SXzBfKSI+PHBhdGggZD0iTS03LjYwOCAxNC43MDNjMy4zNTIgMy40MjQgOS4xMjYgMy4yMDggMTIuODk2LS40ODMgMy43Ny0zLjY5IDQuMTA4LTkuNDU5Ljc1Ni0xMi44ODNDMi42OS0yLjA4Ny0zLjA4My0xLjg3MS02Ljg1MyAxLjgyYy0zLjc3IDMuNjktNC4xMDggOS40NTgtLjc1NSAxMi44ODN6IiBmaWxsPSIjMDBCOTVDIj48L3BhdGg+PC9nPjxnIGZpbHRlcj0idXJsKCNsb2JlLWljb25zLWFudGlncmF2aXR5LTYtX1JfMF8pIj48cGF0aCBkPSJNOS45MzIgMjcuNjE3YzEuMDQgNC40ODIgNS4zODQgNy4zMDMgOS43IDYuMyA0LjMxNi0xLjAwMiA2Ljk3MS01LjQ0OCA1LjkzLTkuOTMtMS4wNC00LjQ4My01LjM4NC03LjMwNC05LjctNi4zMDEtNC4zMTYgMS4wMDItNi45NzEgNS40NDgtNS45MyA5LjkzeiIgZmlsbD0iIzMxODZGRiI+PC9wYXRoPjwvZz48ZyBmaWx0ZXI9InVybCgjbG9iZS1pY29ucy1hbnRpZ3Jhdml0eS03LV9SXzBfKSI+PHBhdGggZD0iTTIuNTcyLTguMTg1Qy4zOTItMy4zMjkgMi43NzggMi40NzIgNy45IDQuNzcxYzUuMTIyIDIuMyAxMS4wNDIuMjI3IDEzLjIyMi00LjYzIDIuMTgtNC44NTUtLjIwNS0xMC42NTYtNS4zMjctMTIuOTU1LTUuMTIyLTIuMy0xMS4wNDItLjIyNy0xMy4yMjIgNC42M3oiIGZpbGw9IiNGQkJDMDQiPjwvcGF0aD48L2c+PGcgZmlsdGVyPSJ1cmwoI2xvYmUtaWNvbnMtYW50aWdyYXZpdHktOC1fUl8wXykiPjxwYXRoIGQ9Ik0tMy4yNjcgMzguNjg2Yy01LjI3Ny0yLjA3MiAzLjc0Mi0xOS4xMTcgNS45ODQtMjQuODMgMi4yNDMtNS43MTIgOC4zNC04LjY2NCAxMy42MTYtNi41OTIgNS4yNzggMi4wNzEgMTEuNTMzIDEzLjQ4MiA5LjI5IDE5LjE5NS0yLjI0MiA1LjcxMy0yMy42MTMgMTQuMjk4LTI4Ljg5IDEyLjIyN3oiIGZpbGw9IiMzMTg2RkYiPjwvcGF0aD48L2c+PGcgZmlsdGVyPSJ1cmwoI2xvYmUtaWNvbnMtYW50aWdyYXZpdHktOS1fUl8wXykiPjxwYXRoIGQ9Ik0yOC43MSAxNy40NzFjLTEuNDEzIDEuNjQ5LTUuMS44MDgtOC4yMzYtMS44NzgtMy4xMzUtMi42ODctNC41MzEtNi4yMDEtMy4xMTgtNy44NSAxLjQxMi0xLjY0OSA1LjEtLjgwOCA4LjIzNSAxLjg3OHM0LjUzMiA2LjIgMy4xMTkgNy44NXoiIGZpbGw9IiM3NDlCRkYiPjwvcGF0aD48L2c+PGcgZmlsdGVyPSJ1cmwoI2xvYmUtaWNvbnMtYW50aWdyYXZpdHktMTAtX1JfMF8pIj48cGF0aCBkPSJNMTguMTYzIDkuMDc3YzUuODEgMy45MyAxMi41MDIgNC4xOSAxNC45NDYuNTc3IDIuNDQzLTMuNjEyLS4yODctOS43MjctNi4wOTgtMTMuNjU4LTUuODEtMy45MzEtMTIuNTAyLTQuMTktMTQuOTQ2LS41NzctMi40NDMgMy42MTIuMjg3IDkuNzI3IDYuMDk4IDEzLjY1OHoiIGZpbGw9IiNGQzQxM0QiPjwvcGF0aD48L2c+PGcgZmlsdGVyPSJ1cmwoI2xvYmUtaWNvbnMtYW50aWdyYXZpdHktMTEtX1JfMF8pIj48cGF0aCBkPSJNLS45MTUgMi42ODRjLTEuNDQgMy40NzMtLjk3IDYuOTY3IDEuMDUgNy44MDQgMi4wMi44MzcgNC44MjQtMS4zIDYuMjY0LTQuNzcyIDEuNDQtMy40NzMuOTctNi45NjctMS4wNS03LjgwNC0yLjAyLS44MzctNC44MjQgMS4zLTYuMjY0IDQuNzcyeiIgZmlsbD0iI0ZGRUU0OCI+PC9wYXRoPjwvZz48L2c+PGRlZnM+PGZpbHRlciBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgaGVpZ2h0PSIxNy41ODciIGlkPSJsb2JlLWljb25zLWFudGlncmF2aXR5LTEtX1JfMF8iIHdpZHRoPSIxOS44MzgiIHg9Ii0zLjI4OCIgeT0iLTExLjkxNyI+PGZlRmxvb2QgZmxvb2Qtb3BhY2l0eT0iMCIgcmVzdWx0PSJCYWNrZ3JvdW5kSW1hZ2VGaXgiPjwvZmVGbG9vZD48ZmVCbGVuZCBpbj0iU291cmNlR3JhcGhpYyIgaW4yPSJCYWNrZ3JvdW5kSW1hZ2VGaXgiIHJlc3VsdD0ic2hhcGUiPjwvZmVCbGVuZD48ZmVHYXVzc2lhbkJsdXIgcmVzdWx0PSJlZmZlY3QxX2ZvcmVncm91bmRCbHVyXzk3N18xMTUiIHN0ZERldmlhdGlvbj0iMS4xMTciPjwvZmVHYXVzc2lhbkJsdXI+PC9maWx0ZXI+PGZpbHRlciBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgaGVpZ2h0PSIzOC41NjUiIGlkPSJsb2JlLWljb25zLWFudGlncmF2aXR5LTItX1JfMF8iIHdpZHRoPSIzOC45IiB4PSI0LjI1MSIgeT0iLTEzLjQ5MyI+PGZlRmxvb2QgZmxvb2Qtb3BhY2l0eT0iMCIgcmVzdWx0PSJCYWNrZ3JvdW5kSW1hZ2VGaXgiPjwvZmVGbG9vZD48ZmVCbGVuZCBpbj0iU291cmNlR3JhcGhpYyIgaW4yPSJCYWNrZ3JvdW5kSW1hZ2VGaXgiIHJlc3VsdD0ic2hhcGUiPjwvZmVCbGVuZD48ZmVHYXVzc2lhbkJsdXIgcmVzdWx0PSJlZmZlY3QxX2ZvcmVncm91bmRCbHVyXzk3N18xMTUiIHN0ZERldmlhdGlvbj0iNS40Ij48L2ZlR2F1c3NpYW5CbHVyPjwvZmlsdGVyPjxmaWx0ZXIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGhlaWdodD0iMzYuNTE3IiBpZD0ibG9iZS1pY29ucy1hbnRpZ3Jhdml0eS0zLV9SXzBfIiB3aWR0aD0iNDAuOTU1IiB4PSItMjEuODg5IiB5PSItMTAuNTkyIj48ZmVGbG9vZCBmbG9vZC1vcGFjaXR5PSIwIiByZXN1bHQ9IkJhY2tncm91bmRJbWFnZUZpeCI+PC9mZUZsb29kPjxmZUJsZW5kIGluPSJTb3VyY2VHcmFwaGljIiBpbjI9IkJhY2tncm91bmRJbWFnZUZpeCIgcmVzdWx0PSJzaGFwZSI+PC9mZUJsZW5kPjxmZUdhdXNzaWFuQmx1ciByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfOTc3XzExNSIgc3RkRGV2aWF0aW9uPSI0LjU5MSI+PC9mZUdhdXNzaWFuQmx1cj48L2ZpbHRlcj48ZmlsdGVyIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBoZWlnaHQ9IjM2LjUxNyIgaWQ9ImxvYmUtaWNvbnMtYW50aWdyYXZpdHktNC1fUl8wXyIgd2lkdGg9IjQwLjk1NSIgeD0iLTIxLjg4OSIgeT0iLTEwLjU5MiI+PGZlRmxvb2QgZmxvb2Qtb3BhY2l0eT0iMCIgcmVzdWx0PSJCYWNrZ3JvdW5kSW1hZ2VGaXgiPjwvZmVGbG9vZD48ZmVCbGVuZCBpbj0iU291cmNlR3JhcGhpYyIgaW4yPSJCYWNrZ3JvdW5kSW1hZ2VGaXgiIHJlc3VsdD0ic2hhcGUiPjwvZmVCbGVuZD48ZmVHYXVzc2lhbkJsdXIgcmVzdWx0PSJlZmZlY3QxX2ZvcmVncm91bmRCbHVyXzk3N18xMTUiIHN0ZERldmlhdGlvbj0iNC41OTEiPjwvZmVHYXVzc2lhbkJsdXI+PC9maWx0ZXI+PGZpbHRlciBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgaGVpZ2h0PSIzNi41OTUiIGlkPSJsb2JlLWljb25zLWFudGlncmF2aXR5LTUtX1JfMF8iIHdpZHRoPSIzNi42MzIiIHg9Ii0xOS4wOTkiIHk9Ii0xMC4yNzgiPjxmZUZsb29kIGZsb29kLW9wYWNpdHk9IjAiIHJlc3VsdD0iQmFja2dyb3VuZEltYWdlRml4Ij48L2ZlRmxvb2Q+PGZlQmxlbmQgaW49IlNvdXJjZUdyYXBoaWMiIGluMj0iQmFja2dyb3VuZEltYWdlRml4IiByZXN1bHQ9InNoYXBlIj48L2ZlQmxlbmQ+PGZlR2F1c3NpYW5CbHVyIHJlc3VsdD0iZWZmZWN0MV9mb3JlZ3JvdW5kQmx1cl85NzdfMTE1IiBzdGREZXZpYXRpb249IjQuNTkxIj48L2ZlR2F1c3NpYW5CbHVyPjwvZmlsdGVyPjxmaWx0ZXIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGhlaWdodD0iMzQuMDg3IiBpZD0ibG9iZS1pY29ucy1hbnRpZ3Jhdml0eS02LV9SXzBfIiB3aWR0aD0iMzMuNTMzIiB4PSIuOTgxIiB5PSI4Ljc1OCI+PGZlRmxvb2QgZmxvb2Qtb3BhY2l0eT0iMCIgcmVzdWx0PSJCYWNrZ3JvdW5kSW1hZ2VGaXgiPjwvZmVGbG9vZD48ZmVCbGVuZCBpbj0iU291cmNlR3JhcGhpYyIgaW4yPSJCYWNrZ3JvdW5kSW1hZ2VGaXgiIHJlc3VsdD0ic2hhcGUiPjwvZmVCbGVuZD48ZmVHYXVzc2lhbkJsdXIgcmVzdWx0PSJlZmZlY3QxX2ZvcmVncm91bmRCbHVyXzk3N18xMTUiIHN0ZERldmlhdGlvbj0iNC4zNjMiPjwvZmVHYXVzc2lhbkJsdXI+PC9maWx0ZXI+PGZpbHRlciBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgaGVpZ2h0PSIzNS4yNzYiIGlkPSJsb2JlLWljb25zLWFudGlncmF2aXR5LTctX1JfMF8iIHdpZHRoPSIzNS45NzgiIHg9Ii02LjE0MyIgeT0iLTIxLjY1OSI+PGZlRmxvb2QgZmxvb2Qtb3BhY2l0eT0iMCIgcmVzdWx0PSJCYWNrZ3JvdW5kSW1hZ2VGaXgiPjwvZmVGbG9vZD48ZmVCbGVuZCBpbj0iU291cmNlR3JhcGhpYyIgaW4yPSJCYWNrZ3JvdW5kSW1hZ2VGaXgiIHJlc3VsdD0ic2hhcGUiPjwvZmVCbGVuZD48ZmVHYXVzc2lhbkJsdXIgcmVzdWx0PSJlZmZlY3QxX2ZvcmVncm91bmRCbHVyXzk3N18xMTUiIHN0ZERldmlhdGlvbj0iMy45NTQiPjwvZmVHYXVzc2lhbkJsdXI+PC9maWx0ZXI+PGZpbHRlciBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgaGVpZ2h0PSI0Ni41MjMiIGlkPSJsb2JlLWljb25zLWFudGlncmF2aXR5LTgtX1JfMF8iIHdpZHRoPSI0NS4xMTQiIHg9Ii0xMS45NiIgeT0iLS40NiI+PGZlRmxvb2QgZmxvb2Qtb3BhY2l0eT0iMCIgcmVzdWx0PSJCYWNrZ3JvdW5kSW1hZ2VGaXgiPjwvZmVGbG9vZD48ZmVCbGVuZCBpbj0iU291cmNlR3JhcGhpYyIgaW4yPSJCYWNrZ3JvdW5kSW1hZ2VGaXgiIHJlc3VsdD0ic2hhcGUiPjwvZmVCbGVuZD48ZmVHYXVzc2lhbkJsdXIgcmVzdWx0PSJlZmZlY3QxX2ZvcmVncm91bmRCbHVyXzk3N18xMTUiIHN0ZERldmlhdGlvbj0iMy41MzEiPjwvZmVHYXVzc2lhbkJsdXI+PC9maWx0ZXI+PGZpbHRlciBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgaGVpZ2h0PSIyNC4wNTQiIGlkPSJsb2JlLWljb25zLWFudGlncmF2aXR5LTktX1JfMF8iIHdpZHRoPSIyNS4wOTQiIHg9IjEwLjQ4NSIgeT0iLjU4Ij48ZmVGbG9vZCBmbG9vZC1vcGFjaXR5PSIwIiByZXN1bHQ9IkJhY2tncm91bmRJbWFnZUZpeCI+PC9mZUZsb29kPjxmZUJsZW5kIGluPSJTb3VyY2VHcmFwaGljIiBpbjI9IkJhY2tncm91bmRJbWFnZUZpeCIgcmVzdWx0PSJzaGFwZSI+PC9mZUJsZW5kPjxmZUdhdXNzaWFuQmx1ciByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfOTc3XzExNSIgc3RkRGV2aWF0aW9uPSIzLjE1OSI+PC9mZUdhdXNzaWFuQmx1cj48L2ZpbHRlcj48ZmlsdGVyIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBoZWlnaHQ9IjMwLjAwNyIgaWQ9ImxvYmUtaWNvbnMtYW50aWdyYXZpdHktMTAtX1JfMF8iIHdpZHRoPSIzMy41MDgiIHg9IjUuODMzIiB5PSItMTIuNDY3Ij48ZmVGbG9vZCBmbG9vZC1vcGFjaXR5PSIwIiByZXN1bHQ9IkJhY2tncm91bmRJbWFnZUZpeCI+PC9mZUZsb29kPjxmZUJsZW5kIGluPSJTb3VyY2VHcmFwaGljIiBpbjI9IkJhY2tncm91bmRJbWFnZUZpeCIgcmVzdWx0PSJzaGFwZSI+PC9mZUJsZW5kPjxmZUdhdXNzaWFuQmx1ciByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfOTc3XzExNSIgc3RkRGV2aWF0aW9uPSIyLjY2OSI+PC9mZUdhdXNzaWFuQmx1cj48L2ZpbHRlcj48ZmlsdGVyIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBoZWlnaHQ9IjI2LjE1MSIgaWQ9ImxvYmUtaWNvbnMtYW50aWdyYXZpdHktMTEtX1JfMF8iIHdpZHRoPSIyMi4xOTQiIHg9Ii04LjM1NSIgeT0iLTguODc2Ij48ZmVGbG9vZCBmbG9vZC1vcGFjaXR5PSIwIiByZXN1bHQ9IkJhY2tncm91bmRJbWFnZUZpeCI+PC9mZUZsb29kPjxmZUJsZW5kIGluPSJTb3VyY2VHcmFwaGljIiBpbjI9IkJhY2tncm91bmRJbWFnZUZpeCIgcmVzdWx0PSJzaGFwZSI+PC9mZUJsZW5kPjxmZUdhdXNzaWFuQmx1ciByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfOTc3XzExNSIgc3RkRGV2aWF0aW9uPSIzLjMwMyI+PC9mZUdhdXNzaWFuQmx1cj48L2ZpbHRlcj48L2RlZnM+PC9zdmc+"};
+const kind=c=>c.split(' ')[0],nameOf=c=>AI[kind(c)]||kind(c);
+const logo=c=>LOGO[kind(c)]?`<img class="logo" src="${LOGO[kind(c)]}" alt="">`:`<span class="logo">${ic(I.term,18)}</span>`;
+const HUE=[255,155,25,300,75,200,345,120,275,50],tile=w=>`<span class="tile" style="--h:${HUE[WS.findIndex(x=>x[0]===w)]}" aria-hidden="true">${(w.includes('-')?w.split('-').map(x=>x[0]).join(''):w.slice(0,2)).toUpperCase()}</span>`;
+const wsl=()=>WS.map(x=>x[0]).filter(w=>!S.wl||S.wl.includes(w));
+const get=id=>S.ag.find(a=>a.id===id),need=a=>a.st==='blocked'||a.st==='error',busy=a=>a.st==='working'||a.st==='unknown',inWs=()=>S.ag.filter(a=>S.scope==='all'||a.ws===S.ws);
+const SC=[['all','所有工作区'],['board','单个工作区'],['spawn','主 agent 派发新任务'],['term','拉起终端'],['edit','看改动并修改'],['set','设置'],['blank','空白工作区'],['first','首次打开']];
+const over=()=>S.mod&&S.scope==='all'&&!!S.ws;
+const cur=()=>{if(over())return 'board';const c=S.ws&&S.cur[S.ws];return c&&(S.mod||c[0]!=='a')&&c!=='board'?c:S.mod?'board':'start'},tabs=()=>S.tabs[S.ws]||=[];
+const go=t=>{if(t!=='board'&&!tabs().includes(t))tabs().push(t);S.cur[S.ws]=t;S.scope='one'};
+const openId=()=>cur()[0]==='a'&&cur()[1]===':'?cur().slice(2):null;
+const gone=a=>a.id!==openId()&&(a.st==='ended'||(a.seen&&a.st==='done'));
+// 当前目录里的文件；工作树里的文件在 S.fs
+function bases(w){if(!S.bs[w]){const o=base()[w]||{'src/index.ts':'export const name = "'+w+'";','package.json':'{ "name": "'+w+'" }','README.md':'# '+w};S.bs[w]=Object.entries(o).map(([p,t])=>{if(t===0)t=Object.values(files()).flat().find(f=>f.path===p).old.join('\n');return Array.isArray(t)?F(p,...t):F(p,t,t)})}return S.bs[w]}
+const doc=k=>{const m=/^[fd]:(w|b):([^:]+):(\d+)$/.exec(k);if(!m)return null;const f=(m[1]==='w'?S.fs[m[2]]:bases(m[2]))[m[3]];return {f,dir:m[1]==='w'?get(m[2]).dir:'dev',name:f.path.split('/').at(-1)}};
+const now=()=>cur()[0]==='f'?doc(cur())?.f:null;
+const stat=f=>{let p=0,m=0;for(const[k]of cmp(f.old,f.now)){if(k!==' '&&k!=='-')p++;if(k!==' '&&k!=='+')m++}return[p,m]};
+const chg=f=>stat(f).some(Boolean);
+const pm=(p,m)=>`<i>+${p}</i> <u>−${m}</u>`;
+const total=id=>(S.fs[id]||[]).reduce((t,f)=>{const x=stat(f);return[t[0]+x[0],t[1]+x[1]]},[0,0]);
+const cls=l=>/^>/.test(l)?'':/^●/.test(l)?'done':/^Error/.test(l)?'error':/^(Do you|Bash command)/.test(l)?'blocked':/^(\$|\s)/.test(l)?'c':'';
+const lines=a=>a.st==='blocked'?[...a.scr,'❯ 1. Yes','  2. No']:a.scr;
+const paint=a=>lines(a).map(l=>{const o=a.st==='blocked'&&/^[❯ ] ([12])\. /.exec(l);return `<span class="${cls(l)}${o?' pick':''}" ${o?`data-a="key:${a.id}:${o[1]}"`:''}>${esc(l)||' '}</span>`}).join('');
+// 节点上的说明取自派发时给它的任务；没有任务的程序显示命令
+const task=a=>a.st==='idle'?'还没有任务，等你输入':(a.scr.find(l=>/^> /.test(l))||'> '+a.cmd).slice(2);
+const FI={all:['全部',a=>a.st!=='ended'],need:['等你处理',need],run:['运行中',busy],done:['已完成',a=>a.st==='done']};
+const kids=(id,ws)=>S.ag.filter(a=>a.ws===ws&&(id?a.p===id:!get(a.p)));
+// 看过的 agent 只有在下面没有还要显示的子 agent 时才收起，避免断开连线
+const shown=a=>S.old||!gone(a)||kids(a.id,a.ws).some(shown);
+function card(a,mini){const t=total(a.id),f=t[0]+t[1],off=a.st==='ended'?S.filt!=='all':!FI[S.filt][1](a),n=nameOf(a.cmd),w=mini&&a.st==='unknown'?'未上报':WORD[a.st];
+ return `<div class="ag ${f?'has':''} ${a.st==='ended'?'ended':''} ${a.fresh?'fresh':''} ${off?'dim':''}"><button class="open" data-a="open:${a.id}" title="${esc(task(a))}（${WORD[a.st]}，${a.t}）" aria-label="打开 ${a.id} 的终端，${n}，${WORD[a.st]}，${esc(task(a))}${a.p?'，由 '+a.p+' 派发':''}">${logo(a.cmd)}<span class="hd"><b>${a.id}</b><span>${esc(n)}</span><span class="push ${need(a)?a.st:''}">${mark(a.st)}${w}${mini?'':' · '+a.t}</span></span><span class="job">${esc(task(a))}</span></button>${f?`<button class="pm" data-a="diff:${a.id}" aria-label="查看 ${a.id} 的改动">${pm(...t)}</button>`:''}</div>`}
+const node=(a,m)=>{const K=kids(a.id,a.ws).filter(shown);return `<div class="tr ${a.st==='blocked'?'need':a.st==='error'?'bad':a.st==='working'?'run':''}">${card(a,m)}${K.length?`<div class="kids">${K.map(k=>node(k,m)).join('')}</div>`:''}</div>`};
+const ghost=`<div class="ghost" aria-hidden="true"><div class="tr"><div class="ag"><b>主 agent</b>听你的目标，拆分任务</div><div class="kids">${[1,2,3].map(()=>'<div class="tr"><div class="ag"><b>子 agent</b>各做一件事</div></div>').join('')}</div></div></div>`;
+const lb=(c,p)=>`<button class="btn ${p?'pri':''}" data-a="launch:${c}">${logo(c)}启动 ${AI[c]}${p?'<kbd>↵</kbd>':''}</button>`;
+function empty(old){
+ if(!wsl().length)return `<div class="empty">${ghost}<h2>打开一个项目，开始第一个任务</h2><p>每个项目是一个工作区。打开后从侧栏顶部的项目名切换。</p><div class="go"><button class="btn pri" data-a="pick:cli-tools">打开目录…</button></div><div class="recent"><p class="note" style="font-size:13px">最近打开</p>${['cli-tools','winc','docs-site'].map(w=>`<button data-a="pick:${w}">${tile(w)}<span>${w}</span><span>~/code/${w}</span></button>`).join('')}</div></div>`;
+ if(S.scope==='all')return '<div class="empty"><h2>现在没有 agent 在运行</h2><p>从左边选一个工作区，在里面启动主 agent。</p></div>';
+ if(old)return `<div class="empty"><h2>这里的结果你都看过了</h2><p>${old} 个已完成的 agent 已经收起。</p><div class="go">${lb('claude',1)}<button class="btn" data-a="old">展开已看过的 ${old} 个</button></div></div>`;
+ return `<div class="empty">${ghost}<h2>在 ${S.ws} 里启动主 agent</h2><p>直接在它的终端里说目标。它派发出去的每个 agent 都会自动出现在这里，并连到它下面。</p><div class="go">${lb('claude',1)}${lb('codex')}${lb('antigravity')}</div><p class="hint">已经有 agent 在跑？只要是用 hc 在这个目录里启动的，会自动显示，不用导入。</p></div>`}
+function board(){
+ const all=S.scope==='all',old=inWs().filter(a=>gone(a)&&a.st!=='ended'&&!kids(a.id,a.ws).some(shown)).length;
+ const h=wsl().filter(w=>all||w===S.ws).map(w=>{const R=kids('',w).filter(shown).map(a=>node(a,all));return !R.length?'':all?`<section class="lane"><button class="wn" data-a="ws:${w}" title="切换到 ${w}">${tile(w)}<span>${w}</span></button><div class="roots">${R.join('')}</div></section>`:R.join('')}).join('');
+ const head=S.ws?`<div class="bh">${all?'<h3>所有工作区</h3>':''}<div class="tools" aria-label="筛选">${Object.entries(FI).map(([k,[l,f]])=>`<button data-a="filt:${k}" aria-pressed="${S.filt===k}">${l} ${inWs().filter(f).length}</button>`).join('')}</div>${all?'':`<button class="btn" data-a="menu:run" aria-expanded="${S.menu==='run'}">${ic(I.plus)}启动 agent</button>`}${S.menu==='run'?`<div class="menu"><p class="note" style="margin:5px 9px">在 ${S.ws} 中启动</p>${Object.keys(AI).map(c=>`<button data-a="launch:${c}">${logo(c)}${AI[c]}</button>`).join('')}</div>`:''}</div>`:'';
+ return `<div class="pane">${head}<div class="board ${all?'':'big'}" id="scroll">${h?`<div class="forest">${h}</div>`:empty(old)}${old&&h?`<p style="margin:8px 12px"><button class="seg" data-a="old" aria-expanded="${S.old}">${S.old?'收起':'展开'}已看过的 ${old} 个</button></p>`:''}</div></div>`}
+// 终端右侧的派发树：从最上层的主 agent 开始，标出正在看的这个
+const root=a=>{while(get(a.p))a=get(a.p);return a};
+const isAgent=a=>!!AI[kind(a.cmd)];
+const famNode=(a,on)=>{const t=total(a.id),f=t[0]+t[1],K=S.ag.filter(x=>x.p===a.id);return `<div class="fn ${a.st==='blocked'?'need':a.st==='error'?'bad':a.st==='working'?'run':''}"><div class="fc ${f?'has':''} ${a.id===on?'on':''} ${a.st==='ended'?'ended':''}"><button class="open" data-a="hop:${a.id}" aria-current="${a.id===on}" title="${esc(task(a))}（${nameOf(a.cmd)}，${WORD[a.st]}，${a.t}）">${logo(a.cmd)}<span class="hd"><b>${a.id}</b><span class="push ${need(a)?a.st:''}">${mark(a.st)}${WORD[a.st]}</span></span><span class="job">${esc(task(a))}</span></button>${f?`<button class="pm" data-a="diff:${a.id}" aria-label="查看 ${a.id} 的改动">${pm(...t)}</button>`:''}</div>${K.length?`<div class="fk">${K.map(k=>famNode(k,on)).join('')}</div>`:''}</div>`};
+function family(a){const R=root(a),n=(function c(x){return 1+S.ag.filter(y=>y.p===x.id).reduce((t,y)=>t+c(y),0)})(R);
+ return `<aside class="pane fam" aria-label="派发树"><div class="bh"><b>派发树<span>${n}</span></b>${ib('fam','x','收起派发树')}</div><div class="ft" id="ft">${famNode(R,a.id)}${n===1?'<p class="note" style="margin:12px 9px">它派发的 agent 会自动出现在这里。</p>':''}</div></aside>`}
+function term(a){const t=total(a.id);
+ return `<div class="pane"><div class="info">${logo(a.cmd)}<b>${a.id}</b><span class="meta">${nameOf(a.cmd)} · ${a.dir||'当前目录'}${a.p?' · 由 '+a.p+' 派发':''}</span>${t[0]+t[1]?`<button class="btn" data-a="diff:${a.id}">查看改动 <span class="pm">${pm(...t)}</span></button>`:''}${isAgent(a)&&!S.fam?`<button class="btn" data-a="fam" style="display:flex;gap:6px;align-items:center">${ic(I.tree)}派发树</button>`:''}</div>
+ <div class="tui" id="tui" tabindex="0" aria-label="${a.id} 的终端"><div class="scr" data-scr="${a.id}">${paint(a)}</div>${a.st==='blocked'||a.st==='unknown'?'':a.st==='ended'?'<p class="note" style="margin:12px 0 0">程序已退出，这里只保留最后的输出。</p>':`<form class="box ${a.cmd==='codex'?'plain':''}" id="say"><span>${a.cmd==='codex'?'›':'>'}</span><input id="sayi" autocomplete="off" spellcheck="false" aria-label="在 ${a.id} 中输入" value="${esc(S.draft[a.id]||'')}"></form>`}</div></div>`}
+function editor(k){const {f,dir}=doc(k),rows=cmp(f.old,f.now),ed='f'+k.slice(1);let l=0,r=0;
+ if(k[0]==='f')return `<div class="pane"><div class="code" id="scroll">${rows.filter(x=>x[0]!=='-').map(([t,,y],i)=>`<div class="ln ${t==='+'?'add':t==='~'?'mod':''}"><u>${i+1}</u><s></s><code contenteditable="plaintext-only" spellcheck="false" data-ln="${i}" aria-label="第 ${i+1} 行">${hl(y)}</code></div>`).join('')}</div></div>`;
+ return `<div class="pane"><div class="info"><span class="meta">${esc(f.path)} · ${dir}</span><button class="btn" data-a="edit:${ed}:0">打开文件</button></div><div class="diff" id="scroll"><div>${rows.map(([t,x,y])=>{const L=t!=='+',R=t!=='-';if(L)l++;if(R)r++;return `<button class="d" data-a="edit:${ed}:${Math.max(0,r-1)}" title="在编辑器中打开这一行"><span class="${t===' '?'':L?'r':'v'}"><u>${L?l:''}</u><code>${L?hl(x):''}</code></span><span class="${t===' '?'':R?'a':'v'}"><u>${R?r:''}</u><code>${R?hl(y):''}</code></span></button>`}).join('')}</div></div></div>`}
+const start=()=>`<div class="pane"><div class="empty"><h2>Winc</h2><div class="recent"><button data-a="soon">${ic(I.nf)}新建文件</button><button data-a="add">${ic(I.dir)}打开文件或目录</button><button data-a="set:通用">${ic(I.gear)}设置</button></div></div></div>`;
+// 侧栏：与 winc 一致，文件、搜索、提交三个视图
+function treeView(){const fs=bases(S.ws),root={};fs.forEach((f,i)=>{let n=root;const p=f.path.split('/');p.slice(0,-1).forEach(d=>n=n[d+'/']||={});n[p.at(-1)]=[f,i]});
+ const dirty=n=>Object.values(n).some(v=>Array.isArray(v)?chg(v[0]):dirty(v));
+ const walk=(n,at,dep)=>Object.entries(n).sort(([a],[b])=>b.endsWith('/')-a.endsWith('/')||a.localeCompare(b)).map(([k,v])=>{const pad=`style="padding-inline-start:${4+dep*16}px"`;
+  if(Array.isArray(v)){const key=`f:b:${S.ws}:${v[1]}`;return `<button ${pad} class="${chg(v[0])?'chg':''}" data-a="edit:${key}:-1" aria-current="${cur()===key}"><span style="width:16px"></span>${ic(I.file)}${k}</button>`}
+  let name=k.slice(0,-1),path=at+k;for(let e;(e=Object.entries(v)).length===1&&e[0][0].endsWith('/');){name+=' / '+e[0][0].slice(0,-1);path+=e[0][0];v=e[0][1]}
+  const o=S.exp[S.ws+':'+path]??(path==='crates/'||path.includes('winc-core')||path==='src/');return `<button ${pad} class="${dirty(v)?'chg':''}" data-a="exp:${path}" aria-expanded="${o}">${ic(o?I.d:I.r)}${ic(o?I.dop:I.dir)}${name}</button>${o?walk(v,path,dep+1):''}`}).join('');
+ return walk(root,'',0)}
+const wtFiles=()=>{const w=S.wt[S.ws]||'';return w?S.fs[w].map((f,i)=>[f,`d:w:${w}:${i}`]):bases(S.ws).map((f,i)=>[f,`d:b:${S.ws}:${i}`])};
+// 工作区栏：始终列出所有打开的工作区，每个工作区各自保留标签页和侧栏状态
+const LI='<i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i>';
+const railBar=()=>{const o=over(),n=S.ag.filter(need).length;return `<nav class="rl" id="rl" aria-label="工作区"><div class="top">${LI}</div>${wsl().length?`<button data-a="scope:all" aria-pressed="${o}" title="所有工作区" aria-label="所有工作区${n?'，'+n+' 个等你处理':''}">${ic(I.tree,20)}</button><hr>`:''}${wsl().map(w=>{const L=S.ag.filter(a=>a.ws===w),q=L.filter(need).length,b=L.filter(busy).length,t=w+(q?`，${q} 个等你处理`:'')+(b?`，${b} 个运行中`:'');return `<button data-a="ws:${w}" aria-pressed="${!o&&w===S.ws}" title="${t}" aria-label="${t}">${tile(w)}${q?`<em>${q}</em>`:''}${b?'<u></u>':''}</button>`}).join('')}<button data-a="add" title="打开目录" aria-label="打开目录">${ic(I.plus,18)}</button></nav>`};
+function side(){
+ const lights=S.mod?'':LI,tog=ib('nos','side',S.nos?'显示侧栏':'隐藏侧栏');
+ if(S.nos)return `<div class="top">${lights}${tog}</div>`;
+ const v=(k,i,l)=>ib('view:'+k,i,l,`aria-pressed="${S.view===k}"`),top=`<div class="top">${lights}${tog}<div class="views">${v('files','files','文件')}${v('search','search','搜索')}${v('commit','git','提交')}</div></div>`;
+ if(!S.ws)return `<div class="sb">${top}<div class="empty"><p>未打开目录</p><div class="go"><button class="btn" data-a="pick:cli-tools">打开目录</button></div></div></div>`;
+ const m=S.menu==='proj'?`<div class="menu" style="top:80px;left:8px">${wsl().map(w=>{const L=S.ag.filter(a=>a.ws===w),n=L.filter(need).length,b=L.filter(busy).length;return `<button data-a="ws:${w}" aria-current="${w===S.ws}">${tile(w)}${w}${S.mod&&n?`<small class="blocked">${n} 等你</small>`:''}${S.mod&&b?`<small>${b} 运行</small>`:''}</button>`}).join('')}<hr><button data-a="add">${ic(I.dir)}打开目录…</button></div>`:'';
+ const tools=S.view==='files'?ib('soon','nf','新建文件')+ib('soon','nd','新建目录')+ib('soon','re','刷新目录')+ib('fold','col','折叠所有目录')+ib('locate','loc','定位当前文件'):'';
+ let b;
+ if(S.view==='files'){const f=now(),fn=f?f.now.flatMap((l,i)=>{const x=/\b(?:fn|function|struct)\s+(\w+)/.exec(l);return x?[[x[1],i]]:[]}):[];
+  b=`<div class="tree" id="sbs">${treeView()}</div><div class="outl"><button data-a="outl" aria-expanded="${S.outl}">${ic(S.outl?I.d:I.r)}大纲</button>${S.outl?fn.map(([n,i])=>`<button data-a="edit:${cur()}:${i}" style="padding-inline-start:26px">${n}</button>`).join('')||'<p class="note">打开文件后在此显示大纲</p>':''}</div>`}
+ else if(S.view==='search'){const R=S.q?bases(S.ws).flatMap((f,i)=>f.now.flatMap((l,n)=>l.toLowerCase().includes(S.q.toLowerCase())?[[f,i,n,l]]:[])):[];
+  b=`<div style="padding:4px 8px"><input class="q" id="q" placeholder="搜索" aria-label="搜索" value="${esc(S.q)}"></div><div class="list" id="sbs">${R.map(([f,i,n,l])=>`<button class="row" style="display:block" data-a="edit:f:b:${S.ws}:${i}:${n}"><b>${f.path.split('/').at(-1)}</b> <time>${n+1}</time><br><span class="note" style="margin:0">${esc(l.trim())}</span></button>`).join('')||`<p class="note">${S.q?'没有匹配的结果':'输入要查找的文字'}</p>`}</div>`}
+ else{const W=S.ag.filter(a=>a.ws===S.ws&&S.fs[a.id]),w=S.wt[S.ws]||'',L=wtFiles().filter(([f])=>chg(f)),on=L.filter(([,k])=>!S.off[k]).length,T0=bases(S.ws).reduce((t,f)=>{const x=stat(f);return[t[0]+x[0],t[1]+x[1]]},[0,0]);
+  const wr=(k,l,t,a)=>`<button class="file" data-a="wt:${k}" aria-current="${w===k}">${a?logo(a.cmd):`<span class="logo">${ic(I.git)}</span>`}${l}${t[0]+t[1]?`<span class="pm">${pm(...t)}</span>`:''}</button>`;
+  b=`<div class="list" id="sbs"><h4>工作树</h4>${wr('','dev（当前目录）',T0)}${W.map(a=>wr(a.id,a.dir,total(a.id),a)).join('')}<h4>更改</h4>${L.map(([f,k])=>`<div class="file" ${cur()===k?'aria-current="true"':''}><input type="checkbox" data-c="${k}" ${S.off[k]?'':'checked'} aria-label="提交 ${f.path}"><button data-a="show:${k}" style="flex:1;overflow:hidden;text-overflow:ellipsis" title="${f.path}">${f.path.split('/').at(-1)}</button><span class="pm">${pm(...stat(f))}</span></div>`).join('')||'<p class="note">没有改动</p>'}</div><div class="cm"><textarea id="msg" rows="3" placeholder="提交信息" aria-label="提交信息">${esc(S.msg)}</textarea><div><button class="btn pri" data-a="commit">${on?`提交 ${on} 个文件`:'提交'}</button><button class="btn" data-a="soon">提交并推送…</button></div></div>`}
+ return `<div class="sb">${top}<div class="proj"><button data-a="menu:proj" aria-expanded="${S.menu==='proj'}" title="切换工作区">${tile(S.ws)}<span>${S.ws}</span>${ic(I.d)}</button>${tools}</div>${m}${b}</div>`}
+const P=[['通用',[['界面语言','','跟随系统'],['自动保存','切换标签页、终端或应用时保存修改','切换时'],['恢复上次的会话','启动时重新打开上次的目录或文件及其标签页',1],['启动页面','无可恢复的内容时，启动和新建窗口打开的页面','开始页'],['代理','联网请求和 Git 使用的代理','系统']]],['外观',[['颜色模式','','跟随系统'],['状态栏','在窗口底部显示光标位置、编码、分支等',1]]],['编辑器',[['自动换行','长行按编辑区宽度折行显示',1]]],['文件'],['Markdown'],['格式化'],['语言服务器'],['插件'],['Git'],['终端',[['默认 Shell','','zsh'],['面板位置','','下方'],['选中时复制','',0],['关闭前确认','',1]]],['调试'],['远程'],['AI',[['服务地址','模型服务的接口地址，包含版本路径','官方地址'],['API 密钥','保存在本机的配置文件中','未设置'],['模型','请求时指定的模型名称','未设置'],['推理强度','请求时指定的推理强度，可用的值取决于模型','模型默认'],['提交信息提示词','自定义后整份替换内置提示词','默认']]],['模块',[['Agent 看板','查看和接管用 hc 启动的 agent。关闭后，winc 和现在完全一样','mod'],['Git','文件状态、分支、提交、日志等 Git 功能',1],['终端','终端面板和编辑器终端，使用时启动辅助进程',1],['SSH 远程','通过 SSH 打开远程目录，会在主机上运行服务进程',0],['语言服务器','诊断、补全、转到定义、重命名等功能，使用时启动已安装的语言服务器',1]]],['快捷键'],['关于']];
+function settings(){const pg=P.find(p=>p[0]===S.set),sw=(l,on)=>`<button class="sw" role="switch" aria-checked="${!!on}" aria-label="${l}" data-a="tg:${l}"></button>`;
+ return `<div class="veil"><div class="set" role="dialog" aria-label="设置"><nav>${P.map(([n])=>`<button data-a="set:${n}" aria-current="${n===S.set}">${n}</button>`).join('')}</nav><div><header>设置 › ${S.set}${ib('set:','x','关闭')}</header><section>${pg[1]?pg[1].map(([l,d,c])=>`<div class="opt"><div>${l}${c==='mod'?'<span class="new">新增</span>':''}${d?`<p>${d}</p>`:''}</div>${c==='mod'?sw(l,S.mod):typeof c==='number'?sw(S.set+'/'+l,S.tg[S.set+'/'+l]??c):`<span>${c}</span>`}</div>`).join(''):'<p class="note" style="margin:12px 0">这一页保持 winc 现在的样子，原型里没有画出来。</p>'}</section></div></div></div>`}
+let seen='';
+function draw(){
+ const e=document.activeElement,ek=e?.dataset?.a,ei=/^(sayi|q|msg)$/.test(e?.id)?e.id:'',el=e?.dataset?.ln,c0=el!=null?caret():ei?e.selectionStart:0,c=cur(),vk=[S.scene,S.ws,S.scope,c].join(),sc=vk===seen?$('scroll')?.scrollTop||0:0,ss=$('sbs')?.scrollTop||0,fs=$('ft')?.scrollTop||0,had=!!$('ft'),q=S.ag.filter(need),a=get(openId()),d=doc(c);
+ $('scenes').innerHTML=SC.map(([k,l])=>`<button data-a="scene:${k}" aria-pressed="${S.scene===k}">${l}</button>`).join('');
+ const tab=(t,i,l,x)=>`<div class="tab ${c===t?'on':''}"><button data-a="tab:${t}" aria-current="${c===t}">${i}${l}</button>${x?`<button class="ib" data-a="close:${t}" aria-label="关闭标签页">${ic(I.x,14)}</button>`:''}</div>`;
+ const T=(S.mod?tab('board',ic(I.tree),'Agent 看板'):'')+(S.ws?tabs().map(t=>{if(t.startsWith('a:')){const x=get(t.slice(2));return S.mod&&x?tab(t,logo(x.cmd),x.id+(need(x)?' '+mark(x.st):''),1):''}const x=doc(t);return tab(t,ic(t[0]==='d'?I.git:I.file),x.name+(t[0]==='d'?'（差异）':'')+(t[2]==='w'&&t[0]==='f'?` <small>${x.dir}</small>`:'')+(x.f.dirty?' ●':''),1)}).join(''):'');
+ const lang=d&&({rs:'Rust',ts:'TypeScript',toml:'TOML',md:'Markdown',json:'JSON'}[d.name.split('.').at(-1)]||'纯文本'),w=inWs().filter(x=>x.st==='working').length;
+ const left=d?`${d.f.path.split('/').join(' › ')}`:a?`${a.ws} › ${a.dir||'当前目录'}`:c==='board'&&S.ws?(w?w+' 个工作中':'没有正在运行的 agent'):S.ws||'未打开目录';
+ const ov=over(),rx=$('rl')?.scrollLeft||0;$('win').className=(S.mod?'r ':'')+(S.nos||ov?'nos':'');
+ $('win').innerHTML=`${S.mod?railBar():''}${S.nos||ov?'':side()}<div class="col ${ov?'over':''}">${ov?'':`<div class="tabs">${S.nos?side():''}${T}${S.ws?ib('soon','plus','新建标签页'):''}</div>`}<div class="main">${c==='board'?board():c==='start'?start():a?term(a)+(S.fam&&isAgent(a)?family(a):''):editor(c)}</div><div class="stat"><span>${left}</span>${d?`<span class="doc">${ic(I.git,13)} ${d.dir}</span><span class="doc" id="pos">1:1</span><span class="doc">LF</span><span class="doc">UTF-8</span><span class="doc">4 空格</span><span class="doc">${lang}</span>`:''}${S.mod&&q.length?`<button class="jump" data-a="next" title="跳到下一个等你处理的 agent">${mark('blocked')}${q.length} 个等你处理</button>`:''}<span class="ics">${ib('soon','bell','最近的提示')}${ib('soon','rem','远程')}${ib('soon','warn','问题')}${ib('soon','hist','显示 Git 面板')}${ib('soon','term','显示终端面板')}${ib('set:通用','gear','设置')}</span></div></div>${S.set?settings():''}<div id="toast" role="status" hidden></div>`;
+ seen=vk;if($('rl'))$('rl').scrollLeft=rx;if($('scroll'))$('scroll').scrollTop=sc;if($('sbs'))$('sbs').scrollTop=ss;if($('ft')){$('ft').scrollTop=fs;if(had)$('ft').parentNode.style.animation='none'}const t=$('tui');if(t)t.scrollTop=t.scrollHeight;
+ document.querySelector('.tab.on')?.scrollIntoView({block:'nearest',inline:'nearest'});
+ for(const x of S.ag)x.fresh=0;
+ if(ei&&$(ei)){$(ei).focus({preventScroll:true});$(ei).setSelectionRange(c0,c0)}
+ else if(el!=null)put(el,c0);else if(ek)document.querySelector(`[data-a="${CSS.escape(ek)}"]`)?.focus({preventScroll:true})}
+function caret(){const s=getSelection(),n=document.activeElement;if(!s.rangeCount)return 0;const r=s.getRangeAt(0).cloneRange();r.selectNodeContents(n);r.setEnd(s.focusNode,s.focusOffset);return r.toString().length}
+function put(ln,c){const n=document.querySelector(`[data-ln="${ln}"]`);if(!n)return;n.focus({preventScroll:true});const w=document.createTreeWalker(n,4);let t,x=c;while(t=w.nextNode()){if(x<=t.length){getSelection().collapse(t,x);return}x-=t.length}getSelection().collapse(n,n.childNodes.length)}
+const ready=()=>{const i=$('sayi')||$('tui');i?.focus({preventScroll:true});if(i?.value)i.setSelectionRange(i.value.length,i.value.length)};
+function toast(m,l,act){const t=$('toast');t.innerHTML=`<span>${esc(m)}</span>${l?`<button class="btn" data-a="${act}">${esc(l)}</button>`:''}`;t.hidden=false;clearTimeout(timer);timer=setTimeout(()=>{const x=$('toast');if(x)x.hidden=true},8000)}
+function say(id,v){const a=get(id);S.draft[id]='';a.k=0;a.scr.push('','> '+v,'');a.st='working';if(a.lead){a.lead=0;a.feed=['● 阅读项目结构','● 拆成两个任务，通过 hc 派发',`$ hc run --bg --name ${a.ws}-code claude "实现功能"`,`$ hc run --bg --name ${a.ws}-tests codex "补充测试"`,'● 等待子 agent 完成'];return}a.seen=0;a.feed=['● 阅读相关代码','● 正在处理','● 完成'];a.end=1}
+function spawn(){if(get('wrap-tests'))return;const p=get('plan');p.scr.push('● 换行还缺少测试，再派一个 agent','$ hc run --bg --name wrap-tests claude "…"');
+ const i=S.ag.findIndex(a=>a.id==='vim-marks');const n=A('wrap-tests','winc','plan','claude','working','刚刚','agent/wrap-tests','> 为软换行补充中日韩文字的测试',['● Read crates/winc-core/src/wrap.rs','● 列出边界情况','● Write crates/winc-core/src/wrap/tests.rs','$ cargo test -p winc-core wrap','   Compiling winc-core']);n.fresh=1;S.ag.splice(i+1,0,n);draw();toast('plan 刚派发了 wrap-tests','打开终端','open:wrap-tests')}
+let st=0;
+const ACT={
+ pick(w){S.wl=[...(S.wl||[]),w];ACT.ws(w)},
+ add(){S.menu='';if(S.wl){const w=['cli-tools','winc','docs-site'].find(w=>!S.wl.includes(w));if(w)return ACT.pick(w)}draw();toast('这里会打开系统的目录选择窗口')},
+ soon(){toast('这是 winc 现有的功能，保持不变，原型里没有做')},
+ launch(cmd){S.menu='';let id=S.ws+'-main',i=2;while(get(id))id=S.ws+'-main-'+i++;const a=A(id,S.ws,'',cmd,'idle','刚刚','',AI[cmd]+'\n~/code/'+S.ws);a.lead=1;S.ag.push(a);ACT.open(id)},
+ scene(k){clearTimeout(st);S=fresh();S.scene=k;if(k!=='all')S.scope='one';if(k==='blank')S.ws='cli-tools';if(k==='first'){S.wl=[];S.ws='';S.ag=[]}
+  if(k==='term')return ACT.open('fix-wrap');if(k==='edit')return ACT.diff('fix-wrap');if(k==='set'){S.set='模块'}draw();if(k==='spawn')st=setTimeout(spawn,1400)},
+ ws(w){S.ws=w;S.scope='one';S.menu='';draw()},scope(k){S.scope=k;S.menu=S.set='';draw()},menu(k){S.menu=S.menu===k?'':k;draw()},
+ view(v){S.view=v;S.menu='';draw();if(v==='search')$('q').focus()},nos(){S.nos=!S.nos;S.menu='';draw()},outl(){S.outl=!S.outl;draw()},
+ exp(p){const b=document.querySelector(`[data-a="exp:${CSS.escape(p)}"]`);S.exp[S.ws+':'+p]=b.getAttribute('aria-expanded')!=='true';draw()},
+ fold(){document.querySelectorAll('[data-a^="exp:"]').forEach(b=>S.exp[S.ws+':'+b.dataset.a.slice(4)]=false);draw()},
+ locate(){const m=/^[fd]:b:[^:]+:(\d+)$/.exec(cur());if(!m)return toast(cur()[0]==='f'?'当前文件不在打开的目录中':'未打开文件');const p=bases(S.ws)[m[1]].path.split('/');p.slice(0,-1).forEach((_,i)=>S.exp[S.ws+':'+p.slice(0,i+1).join('/')+'/']=true);draw()},
+ filt(f){S.filt=f;draw()},old(){S.old=!S.old;draw()},tab(...t){S.cur[S.ws]=t.join(':');draw();if(openId())ready()},
+ close(...r){const t=r.join(':'),L=tabs(),i=L.indexOf(t),was=cur()===t;L.splice(i,1);if(was)S.cur[S.ws]=L[i]||L[i-1]||'board';draw()},
+ open(id){const a=get(id);if(a.st==='done')a.seen=1;S.ws=a.ws;go('a:'+id);draw();ready()},
+ fam(){S.fam=!S.fam;draw();ready()},
+ // 在派发树里切换：没有打开过的 agent 占用当前标签，不越开越多
+ hop(id){const L=tabs(),i=L.indexOf(cur());if(i>=0&&!L.includes('a:'+id))L[i]='a:'+id;ACT.open(id)},
+ next(){const q=S.ag.filter(need),i=q.findIndex(a=>a.id===openId());ACT.open(q[(i+1)%q.length].id)},
+ key(id,n){const a=get(id);if(a?.st!=='blocked')return;const c=(a.scr.find(l=>/^Bash/.test(l))||'').replace('Bash command: ','');a.scr=a.scr.filter(l=>!/^(Bash command|Do you)/.test(l));
+  if(n==='1'){a.scr.push('$ '+c);a.feed=['   正在运行测试','test result: ok','● 完成'];a.end=1;a.st='working'}else{a.scr.push('● 已拒绝，等待你的说明');a.st='done'}a.k=0;draw();ready()},
+ diff(id){const a=get(id);if(a.st==='done')a.seen=1;S.ws=a.ws;S.view='commit';S.nos=false;S.wt[a.ws]=id;go(`d:w:${id}:0`);draw()},
+ wt(id){S.wt[S.ws]=id;const x=wtFiles().find(([f])=>chg(f));if(x)go(x[1]);draw()},show(...k){go(k.join(':'));draw()},
+ edit(...r){const l=+r.pop();go(r.join(':'));draw();if(l>=0){put(l,0);document.activeElement.scrollIntoView({block:'nearest'})}},
+ commit(){const m=S.msg.trim(),L=wtFiles().filter(([f,k])=>chg(f)&&!S.off[k]);if(!L.length)return toast('请先勾选要提交的文件');if(!m)return toast('请先填写提交信息');for(const[f]of L){f.old=[...f.now];f.dirty=false}S.msg='';draw();toast('已提交 a1b2c3d：'+m.split('\n')[0])},
+ set(p){S.set=p;S.menu='';draw();if(p)document.querySelector('.set nav [aria-current=true]').focus()},tg(l){if(l==='Agent 看板')S.mod=!S.mod;else S.tg[l]=document.querySelector(`[data-a="tg:${CSS.escape(l)}"]`).getAttribute('aria-checked')!=='true';draw()}};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b){const[k,...r]=b.dataset.a.split(':');ACT[k]?.(...r)}else if(S.menu&&!e.target.closest('.menu')){S.menu='';draw()}else if(e.target.matches('.veil'))ACT.set('');else if(e.target.closest('#tui')&&!String(getSelection()))ready()});
+document.addEventListener('change',e=>{const k=e.target.dataset?.c;if(k){S.off[k]=!e.target.checked;draw()}});
+const typed=t=>{if(t.id==='sayi')S.draft[openId()]=t.value;if(t.id==='msg')S.msg=t.value;if(t.id==='q'&&!ime){S.q=t.value;draw()}};
+document.addEventListener('compositionstart',()=>ime=true);document.addEventListener('compositionend',e=>{ime=false;typed(e.target)});
+document.addEventListener('input',e=>{typed(e.target);const l=e.target.dataset?.ln,f=now();if(l==null||!f)return;f.now[l]=e.target.textContent.replace(/\n/g,' ');const was=f.dirty;f.dirty=true;e.target.parentNode.className='ln '+(f.old.includes(f.now[l])?'':'mod');if(!was&&!ime)draw()});
+document.addEventListener('focusout',e=>{const l=e.target.dataset?.ln;if(l!=null&&e.target.isConnected){const f=now();if(f?.now[l]!=null)e.target.innerHTML=hl(f.now[l])}});
+document.addEventListener('selectionchange',()=>{const l=document.activeElement?.dataset?.ln;if(l!=null&&$('pos'))$('pos').textContent=(+l+1)+':'+(caret()+1)});
+document.addEventListener('submit',e=>{if(e.target.id!=='say')return;e.preventDefault();const v=$('sayi').value.trim();if(!v)return;say(openId(),v);draw();ready()});
+document.addEventListener('keydown',e=>{const f=now();
+ if(e.key==='Escape'&&(S.set||S.menu)){S.set=S.menu='';draw();return}
+ if((e.metaKey||e.ctrlKey)&&e.key==='s'&&f){e.preventDefault();f.dirty=false;draw();return}
+ const l=e.target.dataset?.ln;
+ if(l!=null&&f&&!e.isComposing){const i=+l,c=caret(),at=(n,x)=>{f.dirty=true;draw();put(n,x)};
+  if(e.key==='Enter'){e.preventDefault();const t=f.now[i],pad=/^\s*/.exec(t)[0].slice(0,c);f.now.splice(i,1,t.slice(0,c),pad+t.slice(c));at(i+1,pad.length)}
+  else if(e.key==='Backspace'&&c===0&&i&&!String(getSelection())){e.preventDefault();const n=f.now[i-1].length;f.now.splice(i-1,2,f.now[i-1]+f.now[i]);at(i-1,n)}
+  else if(e.key==='ArrowUp'&&i){e.preventDefault();put(i-1,c)}else if(e.key==='ArrowDown'&&i<f.now.length-1){e.preventDefault();put(i+1,c)}return}
+ if(S.set||e.target.matches('input,textarea')||e.metaKey||e.ctrlKey||e.altKey)return;
+ if(e.key==='Enter'&&!e.target.closest('button,a')){const b=document.querySelector('.main .empty .pri');if(b){e.preventDefault();b.click()}return}
+ const id=openId();if(id&&(e.key==='1'||e.key==='2')&&get(id)?.st==='blocked'){e.preventDefault();ACT.key(id,e.key)}});
+// 模拟输出：只更新画面，不重画整个窗口
+setInterval(()=>{if(ime)return;let re=0;for(const a of S.ag){if(!busy(a)||a.k>=a.feed.length||Math.random()<.35)continue;const l=a.feed[a.k++];a.scr.push(l);const m=/^\$ hc run --bg --name (\S+-(?:code|tests)) (\S+) "(.+)"/.exec(l);if(m&&!get(m[1])){const c=A(m[1],a.ws,a.id,m[2],'working','刚刚','','> '+m[3],['● 阅读相关代码','● 修改文件','● 运行测试','● 完成']);c.end=1;c.fresh=1;S.ag.push(c);re=1}
+  if(a.end&&a.k>=a.feed.length){a.st='done';a.end=0;re=1;continue}
+  const s=document.querySelector(`[data-scr="${a.id}"]`);if(s){s.innerHTML=paint(a);$('tui').scrollTop=1e6}}
+ if(re)draw()},1600);
+$('copy').addEventListener('click',async()=>{const n=$('note').value.trim(),t='Winc Agents 原型意见\n'+(n||'没有要改的，可以继续');try{await navigator.clipboard.writeText(t);$('copied').textContent='已复制，粘贴到对话里即可'}catch{$('note').value=t;$('note').select();$('copied').textContent='无法自动复制，请从上面的文本框手动复制'}});
+const boot=d=>{if(d?.S?.v===10)S=d.S;if(d?.note)$('note').value=d.note;draw()},hot=window.claude?.hot;
+hot?.snapshot?.(()=>({S,note:$('note').value}));hot?.ready?hot.ready(boot):boot(hot?.data);
+}
+</script></body></html>
