@@ -153,7 +153,7 @@ fn terminal_output_redraws_only_the_changed_rows() {
     use winc_pty::protocol::{Frame, FromHelper, Line};
 
     let line = |text: String| Line {
-        text: text.into(),
+        text,
         ..Line::default()
     };
     let mut app = setup_active_dispatch_app(false);
