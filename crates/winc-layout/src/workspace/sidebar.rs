@@ -170,10 +170,10 @@ pub(crate) fn first_button_x(icon_width: f32, left_end: f32) -> f32 {
 /// 分段控件在计算侧栏最小宽度时最多计入的视图数量，超出后保持固定下限。
 const MAX_MIN_WIDTH_VIEWS: usize = 6;
 
-/// 启用 Agent 模块时侧栏的最小宽度（逻辑像素）：容纳顶部「Agent / 文件」与右侧「搜索 / Git」按钮。
+/// 启用 Agent 模块时侧栏的最小宽度（逻辑像素）：头部放得下窗口按钮、工作区名和等待数量。
 #[must_use]
 pub fn agent_min_panel_width() -> f32 {
-    224.0
+    240.0
 }
 
 /// 本窗口侧栏的最小宽度，`left_end` 同 `first_button_x`，`views` 是视图切换的段数。

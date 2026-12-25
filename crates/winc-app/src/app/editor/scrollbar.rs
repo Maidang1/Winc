@@ -100,13 +100,11 @@ pub(crate) enum ScrollArea {
     Alert,
     /// 侧栏 Agent 列表的竖直滚动条。
     AgentsSidebar,
-    /// 派发树面板的竖直滚动条。
-    AgentsTreePanel,
 }
 
 impl ScrollArea {
     /// 全部区域，遍历时用。浮在其他区域之上的选择面板和查找对话框排在前面，悬停时先匹配。
-    const ALL: [ScrollArea; 37] = [
+    const ALL: [ScrollArea; 36] = [
         ScrollArea::Alert,
         ScrollArea::PluginInput,
         ScrollArea::Picker,
@@ -119,7 +117,6 @@ impl ScrollArea {
         ScrollArea::TreeHorizontal,
         ScrollArea::Panel,
         ScrollArea::AgentsSidebar,
-        ScrollArea::AgentsTreePanel,
         ScrollArea::Commit,
         ScrollArea::CommitHistory,
         ScrollArea::GitPanel,
@@ -179,7 +176,6 @@ impl ScrollArea {
             ScrollArea::DebugConsole => Some(Scrollbar::Debug(DebugPane::Console)),
             ScrollArea::Problems => Some(Scrollbar::Problems),
             ScrollArea::AgentsSidebar => Some(Scrollbar::AgentsSidebar),
-            ScrollArea::AgentsTreePanel => Some(Scrollbar::AgentsTreePanel),
             ScrollArea::Suggest
             | ScrollArea::LspTip
             | ScrollArea::LspHint

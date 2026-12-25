@@ -6,9 +6,15 @@
 pub(crate) mod changes;
 pub(crate) mod hub;
 pub(crate) mod input;
+pub(crate) mod list;
 pub(crate) mod machines;
 pub(crate) mod open;
 pub(crate) mod ownership;
+pub(crate) mod session;
+pub(crate) mod spaces;
+pub(crate) mod swipe;
+pub(crate) mod tint;
+pub(crate) mod work;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -16,7 +22,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use winc_agent::{RequestId, SeenMap, State};
+use winc_agent::{RequestId, SeenKey, SeenMap, State};
 use winc_editor::DocumentId;
 use winc_layout::SidebarView;
 
@@ -30,7 +36,7 @@ pub(crate) use open::AgentLaunchItem;
 /// 侧栏 Agent 列表可见时刷新「已用时间」文字的间隔。
 pub(crate) const ELAPSED_TICK: Duration = Duration::from_secs(60);
 
-/// 侧栏 Agent 列表的过滤范围（由最左侧工作区栏决定）。
+/// 侧栏 Agent 列表的过滤范围（由底栏圆点决定）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum AgentScope {
     /// 当前打开的本机工作区。
@@ -44,37 +50,54 @@ pub(crate) enum AgentScope {
     Machine(String),
 }
 
-/// 侧栏列表、派发树面板、顶栏与工作区栏上登记的可点击目标。
+/// 侧栏、底栏圆点、标签栏与路径行上登记的可点击目标。
 ///
 /// 全部目标均保存终端地址（owned `String`）或语义标识，不保存树节点序号，
 /// 避免按下与松开之间树结构变化导致打开错误的终端。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AgentTarget {
-    /// 点击派发树面板中的节点，在当前槽位切换。
-    HopNode(String),
-    /// 点击侧栏顶部的「N 个等你处理」跳转条。
-    JumpWaiting,
+    /// 点击侧栏头部的「N 个等你处理」，列出它们。
+    WaitingList,
+    /// 点击任务左侧的箭头，折叠或展开它的子 agent。
+    ToggleFold {
+        /// 任务的终端地址。
+        address: String,
+        /// 任务的创建时间，与地址一起构成折叠记录的键。
+        created_ms: u64,
+        /// 点击后是否折叠。
+        fold: bool,
+    },
+    /// 点击侧栏的命令框，打开命令面板。
+    Command,
+    /// 点击分段控件，切到 Agent 或文件列表。
+    ShowList(SidebarView),
+    /// 从搜索、提交等临时页面返回之前的列表。
+    BackToList,
+    /// 切换「只看改动的文件」。
+    ChangedOnly,
+    /// 打开「只看改动的文件」中的一个文件。
+    OpenChanged(PathBuf),
+    /// 点击底栏的「⋯」，列出放不下的工作区。
+    MoreSpaces,
+    /// 点击底栏的设置按钮。
+    Settings,
+    /// 点击会话路径行右端的「⋯」。
+    SessionMenu(String),
     /// 展开或收起指定分组下的「已退出 N」折叠项。
     ToggleExited(String),
     /// 点击顶栏的「改动 +X -Y」标签。
     ChangesTab,
-    /// 点击顶栏右侧的「并排」按钮。
-    ToggleSideBySide,
+    /// 点击标签栏右端的「并排」按钮。
+    ToggleSplit,
     /// 打开「启动 agent」菜单。
     LaunchMenu,
     /// 重新检查 `hc` 可执行文件或立即重连。
     Recheck,
-    /// 切换右侧派发树面板。
-    PanelToggle,
-    /// 关闭右侧派发树面板。
-    PanelClose,
-    /// 拖动右侧派发树面板左边缘调整宽度。
-    PanelDivider,
-    /// 点击左侧工作区栏中的某个本机工作区。
+    /// 点击代表某个本机工作区的圆点。
     Workspace(PathBuf),
-    /// 点击左侧工作区栏顶部的「所有工作区」。
+    /// 点击最左边的「所有工作区」圆点。
     Overview,
-    /// 点击左侧工作区栏的「+ 添加工作区或主机」。
+    /// 点击底栏的「+」，添加工作区或主机。
     OpenFolder,
     /// 点击侧栏中的某个 agent 项（必要时先切工作区再打开）。
     OpenAgent {
@@ -83,11 +106,9 @@ pub(crate) enum AgentTarget {
         /// 目标终端地址。
         address: String,
     },
-    /// 打开 HC 远端机器管理面板。
-    HcMachines,
-    /// 点击左侧栏中的某个 HC 远端机器。
+    /// 点击代表某个 HC 远端机器的圆点。
     Machine(String),
-    /// 点击左侧栏中的某个已固定 HC 远端工作区。
+    /// 点击代表某个已固定 HC 远端工作区的圆点。
     HcWorkspace(winc_config::HcWorkspace),
 }
 
@@ -102,22 +123,41 @@ impl AgentTarget {
             }
         };
         match self {
-            Self::HopNode(a) => {
-                mix(&mut h, b"hop:");
+            Self::WaitingList => mix(&mut h, b"waiting"),
+            Self::ToggleFold {
+                address,
+                created_ms,
+                ..
+            } => {
+                mix(&mut h, b"fold:");
+                mix(&mut h, address.as_bytes());
+                mix(&mut h, &created_ms.to_le_bytes());
+            }
+            Self::Command => mix(&mut h, b"command"),
+            Self::ShowList(view) => {
+                mix(&mut h, b"list:");
+                mix(&mut h, &[u8::from(*view == SidebarView::Files)]);
+            }
+            Self::BackToList => mix(&mut h, b"back"),
+            Self::ChangedOnly => mix(&mut h, b"changed-only"),
+            Self::OpenChanged(path) => {
+                mix(&mut h, b"changed:");
+                mix(&mut h, path.to_string_lossy().as_bytes());
+            }
+            Self::MoreSpaces => mix(&mut h, b"more-spaces"),
+            Self::Settings => mix(&mut h, b"settings"),
+            Self::SessionMenu(a) => {
+                mix(&mut h, b"session-menu:");
                 mix(&mut h, a.as_bytes());
             }
-            Self::JumpWaiting => mix(&mut h, b"jump-wait"),
             Self::ToggleExited(k) => {
                 mix(&mut h, b"exited:");
                 mix(&mut h, k.as_bytes());
             }
             Self::ChangesTab => mix(&mut h, b"chg-tab"),
-            Self::ToggleSideBySide => mix(&mut h, b"side-by-side"),
+            Self::ToggleSplit => mix(&mut h, b"split"),
             Self::LaunchMenu => mix(&mut h, b"lmenu"),
             Self::Recheck => mix(&mut h, b"recheck"),
-            Self::PanelToggle => mix(&mut h, b"ptog"),
-            Self::PanelClose => mix(&mut h, b"pclose"),
-            Self::PanelDivider => mix(&mut h, b"pdiv"),
             Self::Workspace(p) => {
                 mix(&mut h, b"ws:");
                 mix(&mut h, p.to_string_lossy().as_bytes());
@@ -132,7 +172,6 @@ impl AgentTarget {
                 mix(&mut h, b"|");
                 mix(&mut h, address.as_bytes());
             }
-            Self::HcMachines => mix(&mut h, b"hc-machines"),
             Self::Machine(name) => {
                 mix(&mut h, b"machine:");
                 mix(&mut h, name.as_bytes());
@@ -180,22 +219,33 @@ pub(crate) struct AgentState {
     pub(crate) seen: SeenMap,
     /// 鼠标按下时捕获的地址绑定目标与起始坐标。
     pub(crate) pressed: Option<(AgentTarget, (f32, f32))>,
-    /// 派发树右侧面板是否展开。
-    pub(crate) panel_open: bool,
-    /// 进入「并排」前派发树面板是否展开；期间若手动开关派发树则置为 `None`。
-    pub(crate) panel_open_before_side: Option<bool>,
-    /// 顶栏右侧「并排」与「派发树」按钮占用的预留宽度。
-    pub(crate) top_bar_controls_w: f32,
-    /// 派发树右侧面板宽度（逻辑像素）。
-    pub(crate) panel_width: f32,
-    /// 派发树面板竖直滚动位置。
-    pub(crate) panel_scroll: f32,
-    /// 派发树面板内容总高度。
-    pub(crate) panel_content_h: f32,
-    /// 最近一帧绘制的派发树面板区域。
-    pub(crate) panel_area: cpui_render::Rect,
-    /// 正在拖动派发树面板宽度：`(按下 x, 初始宽度)`。
-    pub(crate) panel_resizing: Option<(f32, f32)>,
+    /// 手动折叠（`true`）或展开过的任务；没有记录时按自动规则，见
+    /// [`winc_layout::agents::list::flatten`]。
+    pub(crate) fold: HashMap<SeenKey, bool>,
+    /// 鼠标还在列表里时保持两行高的主任务：点开后标为已看，列表不跳动。
+    pub(crate) held: HashSet<SeenKey>,
+    /// 打开搜索、提交等临时页面之前所在的列表，只会是 `Agents` 或 `Files`。
+    pub(crate) list_view: SidebarView,
+    /// 文件列表只显示有改动的文件。
+    pub(crate) changed_only: bool,
+    /// `sidebar_scroll` 现在属于哪个列表：`true` 为改动的文件，`false` 为 Agent。
+    pub(crate) scroll_is_changed: bool,
+    /// 另一个列表的滚动位置。
+    pub(crate) other_scroll: f32,
+    /// 下一次绘制时滚动到该 agent 所在的行。
+    pub(crate) reveal: Option<String>,
+    /// 「下一个等你处理」上次停在的 agent：`(开始等待的时间, 地址)`。
+    pub(crate) waiting_cursor: Option<(u64, String)>,
+    /// 「会话 + 代码」并排时会话所在的窗格；没有并排时为 `None`。
+    pub(crate) session_split: Option<winc_editor::panes::PaneId>,
+    /// 并排时会话所占的比例。
+    pub(crate) split_ratio: f32,
+    /// 正在进行的横滑。
+    pub(crate) swipe: Option<swipe::Swipe>,
+    /// 切换工作区后新列表滑入的动画：`(方向, 上一个工作区的底色, 时钟)`。
+    pub(crate) arrival: Option<swipe::Arrival>,
+    /// 按工作区底色调整过的主题，以及调整之前的主题。
+    pub(crate) tinted: Option<tint::Tinted>,
     /// 本机检测到以及用户自定义的启动命令列表。
     pub(crate) launch_commands: Vec<AgentLaunchItem>,
     /// 是否已在后台探测过可用 agent 命令。
@@ -242,14 +292,19 @@ impl Default for AgentState {
             next_elapsed_tick: None,
             seen: SeenMap::new(),
             pressed: None,
-            panel_open: true,
-            panel_open_before_side: None,
-            top_bar_controls_w: 0.0,
-            panel_width: winc_layout::agents::PANEL_DEFAULT_W,
-            panel_scroll: 0.0,
-            panel_content_h: 0.0,
-            panel_area: cpui_render::Rect::default(),
-            panel_resizing: None,
+            fold: HashMap::new(),
+            held: HashSet::new(),
+            list_view: SidebarView::Agents,
+            changed_only: false,
+            scroll_is_changed: false,
+            other_scroll: 0.0,
+            reveal: None,
+            waiting_cursor: None,
+            session_split: None,
+            split_ratio: 0.5,
+            swipe: None,
+            arrival: None,
+            tinted: None,
             launch_commands: Vec::new(),
             launch_probed: false,
             pending_launches: HashMap::new(),
@@ -273,13 +328,13 @@ impl App {
         self.config.agents_enabled == Some(true) && self.terminal_enabled()
     }
 
-    /// 左侧工作区栏是否显示。
-    pub(crate) fn agents_rail_visible(&self) -> bool {
+    /// 本窗口是否使用 Agent 工作台布局：侧栏外壳、单张主卡片和工作区底色。
+    pub(crate) fn workbench_shown(&self) -> bool {
         self.agents_enabled() && !self.is_settings_window()
     }
 
-    /// 返回左侧工作区栏展示的工作区列表（保持 `state.workspaces` 顺序，确保当前目录在内）。
-    pub(crate) fn agents_rail_workspaces(&self) -> Vec<PathBuf> {
+    /// 返回底栏圆点代表的本机工作区列表（保持 `state.workspaces` 顺序，确保当前目录在内）。
+    pub(crate) fn agents_workspaces(&self) -> Vec<PathBuf> {
         let mut out = self.state.workspaces.clone();
         if let Some(root) = self.editor.root() {
             let cur = ownership::canonical(root);
@@ -302,9 +357,9 @@ impl App {
             .count()
     }
 
-    /// 返回左栏工作区列表及预规范化路径，供热路径单次计算复用。
-    pub(crate) fn agents_rail_workspaces_canon(&self) -> Vec<(PathBuf, PathBuf)> {
-        self.agents_rail_workspaces()
+    /// 返回工作区列表及预规范化路径，供热路径单次计算复用。
+    pub(crate) fn agents_workspaces_canon(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.agents_workspaces()
             .into_iter()
             .map(|ws| {
                 let canon = ownership::canonical(&ws);
@@ -334,7 +389,7 @@ impl App {
 
     /// 解析 `term` 归属的工作区根目录，并按需触发后台 `Git::common_dir` 查询（不阻塞界面线程）。
     pub(crate) fn agent_owner(&self, term: &winc_agent::Terminal) -> Option<PathBuf> {
-        let canon_ws = self.agents_rail_workspaces_canon();
+        let canon_ws = self.agents_workspaces_canon();
         self.agent_owner_in(term, &canon_ws)
     }
 
@@ -450,42 +505,29 @@ impl App {
         }
     }
 
-    /// 跳转到等待时间最久的 agent（多个等待时优先跳过当前已打开的 agent）。
+    /// 跳转到下一个等用户处理的 agent：从等待最久的开始依次走，走完再从头开始。
+    ///
+    /// 侧栏切到 Agent 列表并滚动到它所在的行。
     pub(in crate::app) fn next_waiting_agent(&mut self) {
         if !self.agents_enabled() {
             return;
         }
-        let current = self
-            .editor
-            .active()
-            .filter(|d| d.terminal)
-            .and_then(|d| self.agent_address_for_doc(d.id))
-            .map(str::to_owned);
-        let picked = {
-            let hub = self.agents_hub();
-            let hub = hub.borrow();
-            let reg = hub.registry();
-            let mut waiting: Vec<&winc_agent::Terminal> = reg
-                .iter()
-                .filter(|t| {
-                    winc_agent::tree::is_candidate(t, reg.terminals())
-                        && t.state().needs_attention()
-                })
-                .collect();
-            waiting.sort_by_key(|t| {
-                let ts = t.status_ms.filter(|&m| m > 0).unwrap_or(t.created_ms);
-                (ts, t.created_ms, t.address.as_str())
-            });
-            let chosen = waiting
-                .iter()
-                .find(|t| current.as_deref() != Some(t.address.as_str()))
-                .or_else(|| waiting.first())
-                .copied();
-            chosen.cloned()
-        };
+        let waiting = self.waiting_agents();
+        let current = self.active_agent_address();
+        let key = |t: &winc_agent::Terminal| (list::waiting_since(t), t.address.clone());
+        let picked = (waiting.iter())
+            .find(|t| {
+                (self.agents.waiting_cursor.as_ref()).is_some_and(|last| key(t) > *last)
+                    && current.as_deref() != Some(t.address.as_str())
+            })
+            .or_else(|| {
+                (waiting.iter()).find(|t| current.as_deref() != Some(t.address.as_str()))
+            })
+            .or(waiting.first())
+            .cloned();
         if let Some(term) = picked {
-            let owner = self.agent_owner(&term);
-            self.open_or_switch_agent(owner, &term.address);
+            self.agents.waiting_cursor = Some(key(&term));
+            self.go_to_agent(&term);
         }
     }
 
@@ -531,7 +573,7 @@ impl App {
         }
     }
 
-    /// 从左侧工作区栏移除指定的 HC 远端工作区（不影响远端运行中的终端）。
+    /// 从底栏移除指定的 HC 远端工作区（不影响远端运行中的终端）。
     pub(in crate::app) fn remove_hc_workspace(&mut self, ws: &winc_config::HcWorkspace) {
         let gone = ws.clone();
         self.update_state(move |s| s.agents.remove_hc_workspace(&gone.machine, &gone.path));
@@ -541,14 +583,14 @@ impl App {
         self.request_redraw();
     }
 
-    /// 从左侧工作区栏移除工作区（不影响正在运行的 agent）。
+    /// 从底栏移除工作区（不影响正在运行的 agent）。
     pub(in crate::app) fn remove_agents_workspace(&mut self, root: &std::path::Path) {
         let gone = root.to_path_buf();
         self.update_state(move |s| s.remove_workspace(&gone));
         self.request_redraw();
     }
 
-    /// 打开工作区时将其记入工作区栏并加载已看过的记录与派发树面板设置。
+    /// 打开工作区时将其记入底栏，并恢复已看过的记录、停在哪个列表和并排比例。
     pub(in crate::app) fn remember_agents_workspace(&mut self, root: &std::path::Path) {
         self.hydrate_agents_from_state(Some(root));
         if self.agents_enabled() {
@@ -557,23 +599,22 @@ impl App {
         }
     }
 
-    /// 从 `self.state.agents` 恢复 `seen` 记录以及指定工作区的派发树面板开关与宽度。
+    /// 从 `self.state.agents` 恢复 `seen` 记录，以及指定工作区停在哪个列表和并排比例。
     pub(in crate::app) fn hydrate_agents_from_state(&mut self, root: Option<&std::path::Path>) {
         self.agents.seen.clear();
         for (addr, created_ms, turn) in &self.state.agents.seen {
             self.agents.seen.insert((addr.clone(), *created_ms), *turn);
         }
-        if let Some(root) = root {
-            if let Some(&open) = self.state.agents.panel_open.get(root) {
-                self.agents.panel_open = open;
-            }
-            if let Some(&w) = self.state.agents.panel_width.get(root) {
-                self.agents.panel_width = w.clamp(
-                    winc_layout::agents::PANEL_MIN_W,
-                    winc_layout::agents::PANEL_MAX_W,
-                );
-            }
+        let Some(root) = root else { return };
+        if let Some(&ratio) = self.state.agents.split_ratio.get(root) {
+            self.agents.split_ratio = ratio;
         }
+        let files = self.state.agents.sidebar_files.get(root) == Some(&true);
+        self.agents.list_view = if files {
+            SidebarView::Files
+        } else {
+            SidebarView::Agents
+        };
     }
 
     /// 收集当前窗口中所有已打开或待连接的 agent 终端地址（用于保存现场）。
@@ -606,11 +647,11 @@ impl App {
             return;
         }
         let pending = std::mem::take(&mut self.agents.pending_restore);
-        for addr in pending {
-            let exists = self.agents_hub().borrow().registry().get(&addr).is_some();
-            if exists {
-                self.open_agent(&addr);
-            }
+        // 会话标签只有一个：现场中记了几个时，恢复最后一个还存在的。
+        let last = (pending.into_iter().rev())
+            .find(|addr| self.agents_hub().borrow().registry().get(addr).is_some());
+        if let Some(addr) = last {
+            self.open_agent(&addr);
         }
     }
 
@@ -620,6 +661,7 @@ impl App {
             return;
         }
         if let Some(addr) = self.agents.pending_open.take() {
+            self.reveal_agent(&addr);
             self.open_agent(&addr);
         }
     }
@@ -631,9 +673,7 @@ impl App {
 
     /// 当前窗口是否正在显示需要随时间或事件刷新的 agent 视图。
     pub(crate) fn agents_view_visible(&self) -> bool {
-        (self.panels.sidebar.visible && self.panels.sidebar.view == SidebarView::Agents)
-            || self.active_agent_address().is_some()
-            || self.agents_dispatch_panel_visible()
+        self.panels.sidebar.visible || self.visible_agent_address().is_some()
     }
 
     /// 当前可见的 agent 视图中是否存在处于 `Working` 状态、需要驱动旋转动画的节点。
@@ -649,67 +689,14 @@ impl App {
                 winc_agent::tree::is_candidate(t, reg.terminals()) && t.state() == State::Working
             });
         }
-        if let Some(addr) = self.active_agent_address() {
-            if reg.get(&addr).is_some_and(|t| t.state() == State::Working) {
-                return true;
-            }
-            if self.agents_dispatch_panel_visible() {
-                let root = winc_agent::tree::root_address(reg, &addr);
-                return reg.iter().any(|t| {
-                    winc_agent::tree::root_address(reg, &t.address) == root
-                        && t.state() == State::Working
-                });
-            }
-        }
-        false
+        self.visible_agent_address()
+            .is_some_and(|addr| reg.get(&addr).is_some_and(|t| t.state() == State::Working))
     }
 
     /// 当前激活编辑器终端对应的 agent 地址；非 agent 终端时返回 `None`。
     pub(crate) fn active_agent_address(&self) -> Option<String> {
         let doc = self.editor.active().filter(|d| d.terminal)?;
         self.agent_address_for_doc(doc.id).map(str::to_owned)
-    }
-
-    /// 统计 `address` 所在派发树的 `(总节点数, 待处理数, 运行中数, 已完成数)`。
-    pub(crate) fn agent_tree_stats(&self, address: &str) -> Option<(usize, usize, usize, usize)> {
-        let hub = self.agents_hub();
-        let hub = hub.borrow();
-        let reg = hub.registry();
-        let term = reg.get(address)?;
-        if !winc_agent::tree::is_candidate(term, reg.terminals()) {
-            return None;
-        }
-        let root = winc_agent::tree::root_address(reg, address);
-        let seen = SeenMap::new();
-        let opts = winc_agent::TreeOptions {
-            show_seen: true,
-            open_address: Some(address),
-            seen: &seen,
-        };
-        let members = reg
-            .iter()
-            .filter(|t| winc_agent::tree::root_address(reg, &t.address) == root);
-        let forest = winc_agent::tree::build_subset(members, reg, &opts);
-        let mut need = 0;
-        let mut run = 0;
-        let mut done = 0;
-        for node in &forest.nodes {
-            if let Some(t) = reg.get(&node.address) {
-                match t.state() {
-                    State::Blocked(_) | State::Error => need += 1,
-                    State::Working => run += 1,
-                    State::Done => done += 1,
-                    _ => {}
-                }
-            }
-        }
-        Some((forest.nodes.len(), need, run, done))
-    }
-
-    /// 当前活动 agent 所在派发树的 `(总节点数, 待处理数, 运行中数, 已完成数)`。
-    pub(crate) fn active_agent_tree_stats(&self) -> Option<(usize, usize, usize, usize)> {
-        let addr = self.active_agent_address()?;
-        self.agent_tree_stats(&addr)
     }
 
     /// 返回当前屏幕可见窗格中的 agent 地址（分栏时即使焦点在右侧改动窗格也能找到左侧 agent）。
@@ -729,83 +716,16 @@ impl App {
         None
     }
 
-    /// 当前屏幕可见 agent 所在派发树的 `(总节点数, 待处理数, 运行中数, 已完成数)`。
-    pub(crate) fn visible_agent_tree_stats(&self) -> Option<(usize, usize, usize, usize)> {
-        let addr = self.visible_agent_address()?;
-        self.agent_tree_stats(&addr)
-    }
-
-    /// 任一可见窗格当前是否正在展开显示右侧派发树面板（分栏时按包含 agent 终端的窗格宽度判断）。
-    pub(crate) fn any_agent_dispatch_panel_visible(&self) -> bool {
-        if !self.editor.panes.is_split() {
-            return self.agents_dispatch_panel_visible();
-        }
-        if !self.agents_enabled() || !self.agents.panel_open {
-            return false;
-        }
-        if !self
-            .visible_agent_tree_stats()
-            .is_some_and(|(total, ..)| total > 1)
-        {
-            return false;
-        }
-        if self.active_agent_address().is_some() {
-            return self.layout.editor.w >= winc_layout::agents::PANEL_AUTO_COLLAPSE_W;
-        }
-        for pane in &self.editor.panes.others {
-            if let Some(doc_id) = pane.active
-                && self.agent_address_for_doc(doc_id).is_some()
-                && let Some(rects) = self.panes.rects.iter().find(|r| r.id == pane.id)
-            {
-                return rects.editor.w >= winc_layout::agents::PANEL_AUTO_COLLAPSE_W;
-            }
-        }
-        false
-    }
-
-    /// 当前激活的标签是否是 Agent 终端且其派发树包含至少 2 个节点（单节点不占右侧栏）。
-    pub(crate) fn agents_dispatch_panel_eligible(&self) -> bool {
-        if !self.agents_enabled() {
-            return false;
-        }
-        self.active_agent_tree_stats()
-            .is_some_and(|(total, ..)| total > 1)
-    }
-
-    /// 右侧派发树面板当前是否实际展开显示。
-    pub(crate) fn agents_dispatch_panel_visible(&self) -> bool {
-        self.agents.panel_open
-            && self.layout.editor.w >= winc_layout::agents::PANEL_AUTO_COLLAPSE_W
-            && self.agents_dispatch_panel_eligible()
-    }
-
-    /// 启用 Agent 模块后在启动/切入工作区时将侧栏默认切到 `Agent` 列表并连接 `hc`。
+    /// 启用 Agent 模块后在启动、切入工作区时让侧栏停在上次的列表（默认为 Agent），并连接 `hc`。
     pub(crate) fn init_agents_sidebar(&mut self) {
         if !self.agents_enabled() || self.is_settings_window() {
             return;
         }
         if self.panels.sidebar.view == SidebarView::Files {
-            self.panels.sidebar.view = SidebarView::Agents;
+            self.panels.sidebar.view = self.agents.list_view;
         }
         self.ensure_agents_connected();
         self.ensure_agent_commands_probed();
-    }
-
-    /// 切换右侧派发树面板展开状态，并在结束时只改变一次终端尺寸。
-    pub(in crate::app) fn toggle_dispatch_tree(&mut self) {
-        if !self.agents_enabled() {
-            return;
-        }
-        self.agents.panel_open = !self.agents.panel_open;
-        // 并排期间手动开关派发树时，退出并排不再强行覆盖用户的新选择。
-        self.agents.panel_open_before_side = None;
-        if let Some(root) = self.editor.root().map(std::path::Path::to_path_buf) {
-            let open = self.agents.panel_open;
-            self.update_state(move |s| s.agents.set_panel_open(&root, open));
-        }
-        self.relayout();
-        self.sync_terminal();
-        self.request_redraw();
     }
 
     /// 在首帧绘制完成后建立与 `hc` 的共享连接；模块关闭、基准测试静默模式或已连接时无操作。
@@ -871,7 +791,9 @@ impl App {
             self.agents.next_elapsed_tick = None;
             self.agents.active_remote = None;
             self.agents.scope = AgentScope::CurrentWorkspace;
-            self.agents.panel_open_before_side = None;
+            self.agents.changed_only = false;
+            self.agents.swipe = None;
+            self.agents.arrival = None;
             if self.panels.sidebar.view == SidebarView::Agents {
                 self.panels.sidebar.view = SidebarView::Files;
             }
@@ -888,9 +810,7 @@ impl App {
             if !board_ids.is_empty() {
                 self.close_tabs(board_ids);
             }
-            if self.agents_side_by_side_active() {
-                self.unsplit_editor();
-            }
+            self.close_session_split();
             self.place_traffic_lights();
             self.relayout();
         } else {
@@ -1146,83 +1066,29 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_panel_hidden_for_single_node_and_shown_for_multi_node() {
-        let mut app = snapshot::blank_app(false);
-        app.config.terminal_enabled = Some(true);
-        app.config.agents_enabled = Some(true);
-        app.agents.panel_open = true;
-        app.layout.editor = cpui_render::Rect::new(0.0, 0.0, 1000.0, 600.0);
-        let solo = sample_terminal("t1", None, 100);
-        app.agents_hub().borrow_mut().replace_for_test(vec![solo], 1);
-        app.attach_agent_tab_for_test("t1");
-        assert!(!app.agents_dispatch_panel_eligible());
-        assert!(!app.agents_dispatch_panel_visible());
-
-        let t1 = sample_terminal("t1", None, 100);
-        let t2 = sample_terminal("t2", Some("t1"), 200);
-        app.agents_hub()
-            .borrow_mut()
-            .replace_for_test(vec![t1, t2], 2);
-        assert!(app.agents_dispatch_panel_eligible());
-        assert!(app.agents_dispatch_panel_visible());
-    }
-
-    #[test]
-    fn side_by_side_toggles_split_and_restores_dispatch_panel_state() {
+    fn session_split_opens_beside_the_file_and_closes_into_one_tab_bar() {
         let mut app = snapshot::blank_app(false);
         app.config.terminal_enabled = Some(true);
         app.config.agents_enabled = Some(true);
         app.agents.connected = true;
         app.agents.launch_probed = true;
-        let dir = std::env::temp_dir().join(format!("noel-sbs-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        app.open_folder_now(&dir);
-        app.git.root = Some(dir.clone());
-        let mut t1 = sample_terminal("t1", None, 100);
-        t1.cwd = dir.clone();
-        let mut t2 = sample_terminal("t2", Some("t1"), 200);
-        t2.cwd = dir.clone();
-        app.agents_hub()
-            .borrow_mut()
-            .replace_for_test(vec![t1, t2], 1);
-        app.agents_hub().borrow_mut().changes.insert_for_test(
-            &dir,
-            winc_editor::git::WorktreeDiffSummary {
-                root: ownership::canonical(&dir),
-                added: 5,
-                deleted: 2,
-                untracked: 0,
-                includes_committed: false,
-                base_ref: "HEAD".into(),
-                files: Vec::new(),
-            },
-        );
+        let t1 = sample_terminal("t1", None, 100);
+        app.agents_hub().borrow_mut().replace_for_test(vec![t1], 1);
+        let file = app.editor.new_untitled();
+        let file = app.editor.documents[file].id;
         app.attach_agent_tab_for_test("t1");
-        app.agents.panel_open = true;
+        assert!(app.can_split_session());
 
-        app.toggle_agent_side_by_side();
-        assert!(app.agents_side_by_side_active());
-        assert!(!app.agents.panel_open);
-        assert_eq!(app.agents.panel_open_before_side, Some(true));
-        // 焦点仍在左侧 agent 终端窗格。
-        assert!(app.active_agent_address().as_deref() == Some("t1"));
+        app.toggle_session_split();
+        assert!(app.session_split_active());
+        // 从会话开始并排，焦点留在会话。
+        assert_eq!(app.active_agent_address().as_deref(), Some("t1"));
 
-        // 关闭并排自动恢复开启前的派发树状态。
-        app.toggle_agent_side_by_side();
-        assert!(!app.agents_side_by_side_active());
-        assert!(app.agents.panel_open);
-        assert_eq!(app.agents.panel_open_before_side, None);
-
-        // 再次开启并排，期间手动切换派发树后关闭并排以手动为准。
-        app.toggle_agent_side_by_side();
-        assert!(!app.agents.panel_open);
-        app.toggle_dispatch_tree();
-        assert!(app.agents.panel_open);
-        assert_eq!(app.agents.panel_open_before_side, None);
-        app.toggle_agent_side_by_side();
-        assert!(app.agents.panel_open);
-
-        let _ = std::fs::remove_dir_all(&dir);
+        app.toggle_session_split();
+        assert!(!app.session_split_active());
+        assert!(!app.editor.panes.is_split());
+        assert!(app.editor.tabs().iter().any(|d| d.id == file));
+        assert_eq!(app.session_tab_index(), Some(0));
     }
 
     #[test]
@@ -1265,7 +1131,7 @@ mod tests {
     }
 
     #[test]
-    fn same_root_keeps_tabs_while_switching_root_closes_other_roots() {
+    fn one_session_tab_is_replaced_when_switching_agents() {
         let mut app = snapshot::blank_app(false);
         app.config.terminal_enabled = Some(true);
         app.config.agents_enabled = Some(true);
@@ -1305,10 +1171,9 @@ mod tests {
         app.terminal.tabs.push(tab);
         assert_eq!(app.agent_address_for_doc(first_doc), Some("t1"));
 
-        // 同一主 agent 树内打开子 agent：保留 t1 并排入 t1_child。
+        // 打开子 agent：会话标签换成它，t1 只断开连接。
         app.open_agent("t1_child");
-        assert!(app.editor.document(first_doc).is_some());
-        assert_eq!(app.find_agent_document("t1"), Some(first_doc));
+        assert!(app.editor.document(first_doc).is_none());
         assert!(
             app.terminal
                 .want_attach
@@ -1317,9 +1182,8 @@ mod tests {
         );
         assert!(app.editor.document(file_doc).is_some());
 
-        // 切换到另一个主 agent t2：关闭 t1，保留普通文件标签。
+        // 切换到另一个主 agent t2：保留普通文件标签。
         app.open_agent("t2");
-        assert!(app.editor.document(first_doc).is_none());
         assert!(
             app.terminal
                 .want_attach
@@ -1365,6 +1229,12 @@ mod tests {
         app.next_waiting_agent();
         // t1 的 status_ms 更早，应优先打开 t1。
         assert_eq!(app.terminal.want_attach, vec![Some("t1".into())]);
+        assert_eq!(app.agents.waiting_cursor, Some((500, "t1".into())));
+        // 再按一次到下一个，走完从头开始。
+        app.next_waiting_agent();
+        assert_eq!(app.agents.waiting_cursor, Some((900, "t2".into())));
+        app.next_waiting_agent();
+        assert_eq!(app.agents.waiting_cursor, Some((500, "t1".into())));
     }
 
     #[test]
@@ -1391,18 +1261,19 @@ mod tests {
     }
 
     #[test]
-    fn seen_and_panel_width_persist_in_state() {
+    fn seen_list_and_split_ratio_persist_in_state() {
         let mut app = snapshot::blank_app(false);
         app.config.terminal_enabled = Some(true);
         app.config.agents_enabled = Some(true);
+        let root = std::path::Path::new("/repo");
         app.state.agents.mark_seen("t5", 100, 2);
-        app.state.agents.set_panel_open(std::path::Path::new("/repo"), false);
-        app.state.agents.set_panel_width(std::path::Path::new("/repo"), 340.0);
+        app.state.agents.set_sidebar_files(root, true);
+        app.state.agents.set_split_ratio(root, 0.4);
 
-        app.hydrate_agents_from_state(Some(std::path::Path::new("/repo")));
+        app.hydrate_agents_from_state(Some(root));
         assert_eq!(app.agents.seen.get(&("t5".into(), 100)), Some(&2));
-        assert!(!app.agents.panel_open);
-        assert!((app.agents.panel_width - 340.0).abs() < f32::EPSILON);
+        assert_eq!(app.agents.list_view, SidebarView::Files);
+        assert!((app.agents.split_ratio - 0.4).abs() < 1e-6);
     }
 
     #[test]

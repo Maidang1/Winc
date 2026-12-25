@@ -8,6 +8,7 @@ mod kinds;
 mod list;
 mod palettes;
 mod veil;
+pub mod tint;
 pub mod vscode;
 mod winc;
 

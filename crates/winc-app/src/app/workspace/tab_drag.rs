@@ -97,6 +97,10 @@ impl App {
             self.tabs.anchor = Some(id);
         }
         self.activate_tab(index);
+        // 会话标签固定在最前，不能拖动。
+        if self.is_session_doc(id) {
+            return;
+        }
         let Some(hit) = self.hits.tabs.iter().find(|h| h.index == index) else {
             return;
         };

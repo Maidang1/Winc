@@ -395,6 +395,15 @@ impl App {
         })
     }
 
+    /// 路径所在的一行：有路径行时是它，否则是状态栏。
+    fn crumb_bar(&self) -> cpui_render::Rect {
+        if self.layout.crumb.h > 0.0 {
+            self.layout.crumb
+        } else {
+            self.layout.status
+        }
+    }
+
     /// 处理对路径第 `index` 段（从 0 起）的点击：弹出该段的目录菜单。
     ///
     /// 当前文件及其上层目录项打勾；子目录展开时才读内容。系统菜单的打勾项对准被点击的段，窗口中
@@ -417,7 +426,7 @@ impl App {
                 crate::app::input::context_menu::MenuTarget::FileOutline,
                 (rect.x - MENU_TITLE_INSET, rect.y),
             );
-            let bar = self.layout.status;
+            let bar = self.crumb_bar();
             self.align_popup(rect.x, Some((bar.y, bar.bottom())));
             return;
         }
@@ -445,7 +454,7 @@ impl App {
             });
             self.overlays.menu_button = Some(MenuButton::Crumb(index));
             // 菜单附在状态栏上方，不遮挡状态栏；文字与被点击的段左对齐。
-            let bar = self.layout.status;
+            let bar = self.crumb_bar();
             self.align_popup(rect.x, Some((bar.y, bar.bottom())));
             self.load_folder_levels();
             self.set_hover(Hover::None);

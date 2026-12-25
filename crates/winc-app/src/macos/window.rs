@@ -134,7 +134,7 @@ struct Lights {
     /// 窗口的 `NSWindow`，由本结构持有一份引用。
     window: Retained<AnyObject>,
     /// 顶栏的高度（逻辑像素），红绿灯在其中垂直居中。
-    bar_height: f64,
+    bar_height: std::cell::Cell<f64>,
     /// 第一个按钮距窗口左边缘的距离（逻辑像素）。
     left: std::cell::Cell<f64>,
     /// 最后一个按钮的右边缘距窗口左边缘的距离（逻辑像素），全屏时为 0。
@@ -172,7 +172,7 @@ impl TrafficLights {
         let fullscreen = style & STYLE_FULL_SCREEN != 0;
         let shared = std::rc::Rc::new(Lights {
             window,
-            bar_height,
+            bar_height: std::cell::Cell::new(bar_height),
             left: std::cell::Cell::new(left),
             end: std::cell::Cell::new(if fullscreen {
                 0.0
@@ -235,6 +235,11 @@ impl TrafficLights {
     /// 设置第一个按钮距窗口左边缘的距离（逻辑像素）。
     pub fn set_left(&self, left: f64) {
         self.shared.left.set(left);
+    }
+
+    /// 设置红绿灯所在顶栏的高度（逻辑像素）。
+    pub fn set_bar_height(&self, height: f64) {
+        self.shared.bar_height.set(height);
     }
 
     /// 设置界面缩放倍数 `zoom`，之后的 [`Self::place`] 按缩放后的顶栏摆放。
@@ -339,7 +344,7 @@ impl Lights {
             // NSView 默认以左下角为原点：容器的底边放在窗口顶部向下 `bar_height` 处，使其占满
             // 顶栏。`AppKit` 可能忽略设置的高度，但按钮相对容器底边摆放，结果相同。
             let zoom = self.zoom.get();
-            let (bar_height, left) = (self.bar_height * zoom, self.left.get() * zoom);
+            let (bar_height, left) = (self.bar_height.get() * zoom, self.left.get() * zoom);
             let window_frame: CGRect = msg_send![ns_window, frame];
             let mut frame: CGRect = msg_send![container, frame];
             frame.size.height = bar_height;

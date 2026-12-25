@@ -363,7 +363,7 @@ impl Action {
             ShowAllWorkspaces => "Show All Workspaces",
             NextWaitingAgent => "Next Waiting Agent",
             NewAgent => "New Agent",
-            ToggleDispatchTree => "Toggle Dispatch Tree",
+            ToggleDispatchTree => "Expand/Collapse Current Task",
             HcMachines => "HC: Remote Machines…",
             HcMachineAdd => "HC: Add Remote Machine…",
             HcMachineTerminal => "HC: New Persistent Terminal on Remote Machine…",

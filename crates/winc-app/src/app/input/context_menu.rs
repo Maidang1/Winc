@@ -151,6 +151,12 @@ pub enum MenuCommand {
     AgentKill,
     /// 启动第 `n` 个可用 agent 命令。
     AgentLaunch(usize),
+    /// 打开第 `n` 个等用户处理的 agent。
+    AgentWaiting(usize),
+    /// 切到第 `n` 个工作区。
+    AgentSpace(usize),
+    /// 管理 HC 远端机器。
+    ManageHcMachines,
     /// 从左侧工作区栏移除工作区。
     AgentRemoveWorkspace,
     /// 在 HC 远端机器上新建持久终端。

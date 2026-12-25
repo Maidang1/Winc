@@ -522,21 +522,6 @@ impl App {
         }
     }
 
-    /// 返回左侧工作区栏当前的实际宽度（逻辑像素）；未显示时为 0。
-    ///
-    /// macOS 非全屏时确保能完整容纳红绿灯按钮，避免红绿灯压到侧栏顶栏。
-    pub(crate) fn agents_rail_width(&self) -> f32 {
-        if !self.agents_rail_visible() {
-            return 0.0;
-        }
-        let base = winc_layout::agents::RAIL_W;
-        if cfg!(target_os = "macos") && !self.is_fullscreen() {
-            (self.left_end() + 4.0).max(base)
-        } else {
-            base
-        }
-    }
-
     /// 把窗口左上角的三个控制按钮放进顶栏并垂直居中（见 `crate::macos::TrafficLights`），
     /// 并按它们的实际位置调整右侧按钮的布局。
     ///
@@ -545,12 +530,18 @@ impl App {
     pub(in crate::app) fn place_traffic_lights(&self) {
         #[cfg(target_os = "macos")]
         if let (Some(window), Some(lights)) = (&self.window.handle, &self.link.traffic_lights) {
-            let left = if self.agents_rail_visible() {
-                10.0
+            if self.workbench_shown() {
+                lights.set_left(18.0);
+                lights.set_bar_height(f64::from(
+                    2.0 * winc_layout::agents::shell::WORKBENCH_GAP
+                        + winc_layout::agents::shell::WORKBENCH_TOP_BAR,
+                ));
             } else {
-                f64::from(winc_theme::TRAFFIC_LIGHT_LEFT)
-            };
-            lights.set_left(left);
+                lights.set_left(f64::from(winc_theme::TRAFFIC_LIGHT_LEFT));
+                lights.set_bar_height(f64::from(
+                    2.0 * winc_theme::ISLAND_MARGIN + winc_theme::TOP_BAR,
+                ));
+            }
             if lights.place() {
                 // 每次重绘都会重新计算布局。
                 window.request_redraw();

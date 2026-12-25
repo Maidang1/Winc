@@ -1,0 +1,190 @@
+//! 会话标签（当前 agent 的终端，固定在标签栏最前）以及「会话 + 代码」并排。
+
+use winc_editor::DocumentId;
+use winc_editor::panes::Axis;
+
+use crate::app::App;
+
+/// 并排时会话所占比例的范围。
+const RATIO: std::ops::RangeInclusive<f32> = 0.25..=0.75;
+
+impl App {
+    /// 文档 `id` 是不是会话：agent 的终端，或已结束 agent 的最后输出。
+    pub(crate) fn is_session_doc(&self, id: DocumentId) -> bool {
+        self.agents_enabled()
+            && (self.agent_address_for_doc(id).is_some()
+                || self.agents.output_docs.contains_key(&id))
+    }
+
+    /// 返回会话 `id` 对应的 agent 地址；不是会话时为 `None`。
+    pub(crate) fn session_address(&self, id: DocumentId) -> Option<String> {
+        if !self.agents_enabled() {
+            return None;
+        }
+        (self.agent_address_for_doc(id).map(str::to_owned))
+            .or_else(|| self.agents.output_docs.get(&id).cloned())
+    }
+
+    /// 会话标签在前台窗格中的序号；这个窗格里没有会话时为 `None`。
+    pub(crate) fn session_tab_index(&self) -> Option<usize> {
+        let id = |d: &winc_editor::Document| self.is_session_doc(d.id);
+        self.editor.tabs().iter().position(id)
+    }
+
+    /// 任意窗格中打开着的会话。
+    pub(crate) fn session_doc(&self) -> Option<DocumentId> {
+        (self.editor.documents.iter())
+            .map(|d| d.id)
+            .find(|&id| self.is_session_doc(id))
+    }
+
+    /// 把会话标签挪到前台窗格标签栏的最前，紧跟在固定的标签之后。
+    pub(in crate::app) fn keep_session_first(&mut self) {
+        if let Some(at) = self.session_tab_index().filter(|&at| at > 0) {
+            self.editor.move_document(at, 0);
+        }
+    }
+
+    /// 是否正在并排显示会话和代码；会话所在的窗格关掉后不算。
+    pub(crate) fn session_split_active(&self) -> bool {
+        (self.agents.session_split)
+            .is_some_and(|pane| self.editor.panes.is_split() && self.editor.panes.tree.contains(pane))
+    }
+
+    /// 是否可以并排：打开着会话，而且还没有用别的方式拆分。
+    pub(crate) fn can_split_session(&self) -> bool {
+        self.agents_enabled() && self.session_doc().is_some() && !self.editor.panes.is_split()
+    }
+
+    /// 并排显示会话和代码，已经并排时恢复成一个。
+    pub(crate) fn toggle_session_split(&mut self) {
+        if self.session_split_active() {
+            self.close_session_split();
+        } else {
+            self.open_session_split();
+        }
+    }
+
+    /// 会话在左，右边是最近的文件；没有打开文件时是改动。
+    fn open_session_split(&mut self) {
+        if !self.can_split_session() {
+            return;
+        }
+        let Some(session) = self.session_doc() else {
+            return;
+        };
+        let others: Vec<DocumentId> = (self.editor.tabs().iter())
+            .map(|d| d.id)
+            .filter(|&id| id != session)
+            .collect();
+        let current = self.editor.active().map(|d| d.id);
+        let shown = current
+            .filter(|id| *id != session)
+            .or_else(|| self.recent_tab_among(&others));
+        if shown.is_none() && self.active_agent_changes_badge().is_none() {
+            return;
+        }
+        if let Some(index) = self.editor.index_of(session) {
+            self.activate_tab(index);
+        }
+        let left = self.editor.panes.focused;
+        self.split_editor(Axis::Row);
+        if !self.editor.panes.is_split() {
+            return;
+        }
+        let right = self.editor.panes.focused;
+        for &id in &others {
+            self.editor.adopt_tab(id, left);
+            self.editor.remove_from_pane(left, id);
+        }
+        match shown.and_then(|id| self.editor.index_of(id)) {
+            Some(index) => self.activate_tab(index),
+            None => self.open_current_changes_tab(),
+        }
+        // 拆分时会话也复制到了右边；右边有了别的标签以后去掉。
+        let copied = self.editor.tabs().iter().position(|d| d.id == session);
+        if let Some(index) = copied
+            && self.editor.tab_count() > 1
+        {
+            self.editor.close(index);
+        } else if copied.is_some() {
+            // 改动没能打开，右边只有会话：不拆。
+            self.unsplit_editor();
+            return;
+        }
+        self.agents.session_split = Some(left);
+        let ratio = self.agents.split_ratio.clamp(*RATIO.start(), *RATIO.end());
+        if let Some(share) = self.editor.panes.tree.share_mut(0) {
+            *share = ratio;
+        }
+        // 从会话开始并排时焦点留在会话，从文件开始时留在文件。
+        if current == Some(session) {
+            self.focus_pane(left);
+        } else {
+            self.focus_pane(right);
+        }
+        self.relayout();
+        self.sync_terminal();
+        self.request_redraw();
+    }
+
+    /// 恢复成一个窗格，标签都回到同一条标签栏，当前标签不变。没有并排时什么也不做。
+    pub(crate) fn close_session_split(&mut self) {
+        if !self.session_split_active() {
+            self.agents.session_split = None;
+            return;
+        }
+        self.remember_split_ratio();
+        self.agents.session_split = None;
+        self.unsplit_editor();
+        self.keep_session_first();
+        self.relayout();
+        self.sync_terminal();
+        self.request_redraw();
+    }
+
+    /// 记下拖动后的并排比例，下次并排时沿用。
+    pub(crate) fn remember_split_ratio(&mut self) {
+        if !self.session_split_active() {
+            return;
+        }
+        let Some(share) = self.editor.panes.tree.share_mut(0).map(|s| *s) else {
+            return;
+        };
+        if (share - self.agents.split_ratio).abs() < 0.001 {
+            return;
+        }
+        self.agents.split_ratio = share;
+        if let Some(root) = self.editor.root().map(std::path::Path::to_path_buf) {
+            self.update_state(move |s| s.agents.set_split_ratio(&root, share));
+        }
+    }
+
+    /// `⌘W` 落在会话标签上时改为切到最近的其他标签：agent 仍在运行，会话不关闭。
+    ///
+    /// 当前标签不是会话时返回 `false`。
+    pub(in crate::app) fn leave_session_tab(&mut self) -> bool {
+        let Some(session) = (self.editor.active().map(|d| d.id)).filter(|&id| self.is_session_doc(id))
+        else {
+            return false;
+        };
+        let others: Vec<DocumentId> = (self.editor.tabs().iter())
+            .map(|d| d.id)
+            .filter(|&id| id != session)
+            .collect();
+        if let Some(index) = (self.recent_tab_among(&others)).and_then(|id| self.editor.index_of(id))
+        {
+            self.activate_tab(index);
+            self.request_redraw();
+        }
+        true
+    }
+
+    /// 返回 `among` 中最近用过的标签；都没有用过时返回最后一个。
+    fn recent_tab_among(&self, among: &[DocumentId]) -> Option<DocumentId> {
+        (self.tab_switch.recent().iter())
+            .find(|id| among.contains(id))
+            .or(among.last())
+            .copied()
+    }
+}

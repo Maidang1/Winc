@@ -102,17 +102,20 @@ impl TreeRow {
         icon: Option<RowIcon<'_>>,
     ) {
         let (p, clip) = (&*app.palette, self.clip);
+        let chrome = app
+            .workbench_shown()
+            .then(|| crate::view::agents::shell::WorkbenchChrome::of(p));
         let indent = self.indent();
         draw_tree_indent_guides(app, frame, indent, self.depth, self.rect, clip);
 
         let (x, cy) = self.icon_at(app);
         if let Some(open) = arrow {
             let center = (indent + self.depth as f32 * TREE_INDENT + 4.0, cy);
-            icons::chevron_turned(frame, center, 6.0, open * FRAC_PI_2, p.text_dim, clip);
+            icons::chevron_turned(frame, center, 6.0, open * FRAC_PI_2, chrome.map_or(p.text_dim, |c| c.dim), clip);
         }
         match icon {
             Some(RowIcon::Folder(open)) => {
-                icons::folder(frame, (x, (cy - 6.0).round()), open, p.folder, clip);
+                icons::folder(frame, (x, (cy - 6.0).round()), open, chrome.map_or(p.folder, |c| c.mute), clip);
             }
             Some(RowIcon::File(name)) => {
                 draw_file_icon(frame, app, (x + 1.5, cy), name, clip);

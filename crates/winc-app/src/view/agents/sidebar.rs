@@ -1,20 +1,24 @@
-//! 侧栏 Agent 列表绘制：对照原型 `prototypes/noel-agent-list.html` 的 `.sidebar` 区域。
+//! 侧栏列表绘制：Agent 列表（派发树嵌在任务下面），以及只有改动的文件列表。
 
 use std::path::PathBuf;
 
-use cpui_render::{Color, Font, Frame, Rect};
-use winc_agent::{ConnectionState, State, Terminal, TreeOptions};
+use cpui_render::{Color, Font, Frame, Rect, StrokeStyle};
+use winc_agent::{ConnectionState, RootOrder, State, Terminal, TreeOptions};
 use winc_i18n::t;
-use winc_layout::agents::{SIDEBAR_FOLD_H, SIDEBAR_GROUP_H, SIDEBAR_ROW_H};
+use winc_layout::agents::list::{
+    FoldState, GROUP_H, INDENT, ROW_GAP, Row, RowKind, Weight, expanded_groups, flatten,
+    rows_height,
+};
+use winc_layout::agents::shell::SIDE_PAD;
 use winc_layout::scrollbar_thumb;
-use winc_theme::TOP_BAR_END;
 
+use super::shell::WorkbenchChrome;
 use super::{
-    AgentColors, draw_diff_nums, draw_icon, draw_rounded_border, draw_status_mark, format_elapsed,
+    AgentColors, draw_diff_nums, draw_icon, draw_rounded_border, format_elapsed,
     measure_diff_nums, now_ms, small_ascent, state_word, truncate_text,
 };
 use crate::app::agents::{AgentScope, AgentTarget};
-use crate::app::{App, Focus, Hover, ScrollArea};
+use crate::app::{App, Hover, ScrollArea};
 
 /// 一个侧栏分组的数据。
 struct SidebarGroup {
@@ -28,110 +32,36 @@ struct SidebarGroup {
     include_live_shells: bool,
 }
 
-/// 扁平化统计一棵树中所有节点及其待处理数。
-fn count_subtree(forest: &winc_agent::Forest, idx: usize, reg: &winc_agent::Registry) -> (usize, usize) {
-    let mut total = 0usize;
-    let mut need = 0usize;
-    for &c in &forest.nodes[idx].children {
-        total += 1;
-        if reg
-            .get(&forest.nodes[c].address)
-            .is_some_and(|t| t.state().needs_attention())
-        {
-            need += 1;
-        }
-        let (ct, cn) = count_subtree(forest, c, reg);
-        total += ct;
-        need += cn;
-    }
-    (total, need)
-}
-
-fn subtree_contains(forest: &winc_agent::Forest, idx: usize, target: &str) -> bool {
-    if forest.nodes[idx].address == target {
-        return true;
-    }
-    forest.nodes[idx]
-        .children
-        .iter()
-        .any(|&c| subtree_contains(forest, c, target))
-}
-
-fn subtree_size(forest: &winc_agent::Forest, idx: usize) -> usize {
-    1 + forest.nodes[idx]
-        .children
-        .iter()
-        .map(|&c| subtree_size(forest, c))
-        .sum::<usize>()
-}
-
 /// 绘制整个侧栏 Agent 视图（模式栏以下）。
 pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>) {
     let sidebar = app.layout.sidebar;
     let clip = sidebar;
     let p = app.palette.clone();
+    let chrome = WorkbenchChrome::of(&p);
     let colors = AgentColors::of(&p);
-    let mut y = TOP_BAR_END;
+    let mut y = app.layout.sidebar_top();
 
-    // 1. 范围标题 + 右侧 `+` 启动按钮。
-    let scope_h = 30.0;
-    let scope_rect = Rect::new(sidebar.x, y, sidebar.w, scope_h);
-    let scope_title = scope_title(app);
     let ui_font = Font::ui(app.fonts.ui);
     let small_font = Font::ui(app.fonts.ui_small);
-    let ascent = app.metrics.ui.ascent;
     let s_ascent = small_ascent(app);
-    let plus_size = 26.0;
-    let plus_rect = Rect::new(
-        (sidebar.right() - 8.0 - plus_size).round(),
-        (scope_rect.y + (scope_h - plus_size) / 2.0 - 1.0).round(),
-        plus_size,
-        plus_size,
-    );
-    let title_max = (plus_rect.x - 8.0 - (sidebar.x + 12.0)).max(0.0);
-    let shown_scope = truncate_text(frame, ui_font, &scope_title, title_max);
-    frame.text(
-        ui_font,
-        (sidebar.x + 12.0, scope_rect.y + (scope_h + ascent * 0.72) / 2.0 - 1.0),
-        &shown_scope,
-        colors.text,
-        clip,
-    );
-    // 稍微加粗模拟 600 字重。
-    frame.text(
-        ui_font,
-        (sidebar.x + 12.4, scope_rect.y + (scope_h + ascent * 0.72) / 2.0 - 1.0),
-        &shown_scope,
-        colors.text,
-        clip,
-    );
-    let launch_target = AgentTarget::LaunchMenu;
-    let launch_hover = app.pointer.hover == Hover::Agent(launch_target.key());
-    if launch_hover {
-        frame.rect_clipped(plus_rect, 7.0, colors.hover, clip);
-    }
-    crate::icons::plus(
-        frame,
-        (plus_rect.x + plus_rect.w / 2.0, plus_rect.y + plus_rect.h / 2.0),
-        10.5,
-        if launch_hover { colors.text } else { colors.muted },
-        clip,
-    );
-    app.hits.agents.push((plus_rect.intersect(clip), launch_target));
-    y += scope_h + 2.0;
 
     let conn_state = app.agents_hub().borrow().state().clone();
     // 断线提示条。
     if matches!(conn_state, ConnectionState::Lost { .. }) {
-        let banner = Rect::new(sidebar.x + 10.0, y, (sidebar.w - 20.0).max(0.0), 26.0);
-        frame.rect_clipped(banner, 6.0, colors.warn_bg, clip);
-        draw_rounded_border(frame, banner, 6.0, colors.warn_border, clip);
+        let banner = Rect::new(
+            sidebar.x + SIDE_PAD,
+            y,
+            (sidebar.w - 2.0 * SIDE_PAD).max(0.0),
+            26.0,
+        );
+        frame.rect_clipped(banner, 7.0, chrome.need_bg, clip);
+        draw_rounded_border(frame, banner, 7.0, chrome.need_dot.alpha(0.35), clip);
         let msg = truncate_text(frame, small_font, t!("agents-disconnected"), (banner.w - 16.0).max(0.0));
         frame.text(
             small_font,
             (banner.x + 8.0, banner.y + (banner.h + s_ascent * 0.72) / 2.0),
             &msg,
-            colors.warn,
+            chrome.need,
             clip,
         );
         y += 32.0;
@@ -155,14 +85,14 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
         };
         let cy = y + 64.0;
         let tw = frame.measure(ui_font, title);
-        frame.text(ui_font, (sidebar.x + (sidebar.w - tw) / 2.0, cy), title, colors.text, clip);
+        frame.text(ui_font, (sidebar.x + (sidebar.w - tw) / 2.0, cy), title, chrome.ink, clip);
         let shown_desc = truncate_text(frame, small_font, &desc, (sidebar.w - 28.0).max(0.0));
         let dw = frame.measure(small_font, &shown_desc);
         frame.text(
             small_font,
             (sidebar.x + (sidebar.w - dw) / 2.0, cy + 24.0),
             &shown_desc,
-            colors.muted,
+            chrome.mute,
             clip,
         );
         let label = t!("agents-recheck");
@@ -170,96 +100,23 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
         let btn = Rect::new((sidebar.x + (sidebar.w - bw) / 2.0).round(), cy + 48.0, bw, 28.0);
         let target = AgentTarget::Recheck;
         let hovered = app.pointer.hover == Hover::Agent(target.key());
-        frame.rect_clipped(btn, 7.0, if hovered { colors.hover } else { colors.card }, clip);
-        draw_rounded_border(frame, btn, 7.0, colors.edge, clip);
+        frame.rect_clipped(btn, 8.0, if hovered { chrome.hover } else { chrome.sel }, clip);
+        draw_rounded_border(frame, btn, 8.0, chrome.sel_border, clip);
         frame.text(
             small_font,
             (btn.x + 12.0, btn.y + (btn.h + s_ascent * 0.72) / 2.0),
             label,
-            colors.text,
+            chrome.ink,
             clip,
         );
         app.hits.agents.push((btn.intersect(clip), target));
         return;
     }
 
-    // 2. 等待处理跳转条（.jump）。
-    let waiting = app.agents_waiting_count();
-    if waiting > 0 {
-        let jump = Rect::new(sidebar.x + 10.0, y, (sidebar.w - 20.0).max(0.0), 32.0);
-        let target = AgentTarget::JumpWaiting;
-        let hovered = app.pointer.hover == Hover::Agent(target.key());
-        let bg = if hovered {
-            colors.warn_bg.mix(colors.warn, if p.dark { 0.08 } else { 0.06 })
-        } else {
-            colors.warn_bg
-        };
-        frame.rect_clipped(jump, 7.0, bg, clip);
-        draw_rounded_border(frame, jump, 7.0, colors.warn_border, clip);
-        let turn = 0.0;
-        draw_status_mark(
-            frame,
-            State::Blocked(None),
-            (jump.x + 17.0, jump.y + jump.h / 2.0),
-            14.0,
-            turn,
-            colors,
-            clip,
-        );
-        let label = t!("agents-status-waiting", count = waiting);
-        frame.text(
-            ui_font,
-            (jump.x + 30.0, jump.y + (jump.h + ascent * 0.72) / 2.0),
-            &label,
-            colors.warn,
-            clip,
-        );
-        crate::icons::chevron(
-            frame,
-            (jump.right() - 14.0, jump.y + jump.h / 2.0),
-            6.5,
-            crate::icons::Direction::Right,
-            colors.warn,
-            clip,
-        );
-        app.hits.agents.push((jump.intersect(clip), target));
-        y += jump.h + 8.0;
-    }
+    // 与设计稿一致：分段控件下面直接是 Agent 列表，筛选和启动走顶部的命令框。
+    app.agents.query_rect = Rect::default();
 
-    // 3. 筛选输入框（.q）。
-    let q_rect = Rect::new(sidebar.x + 10.0, y, (sidebar.w - 20.0).max(0.0), 28.0);
-    app.agents.query_rect = q_rect.intersect(clip);
-    let mut query_field = std::mem::take(&mut app.agents.query);
-    let placeholder = t!("agents-sidebar-filter-placeholder");
-    let focused = app.focus == Focus::AgentQuery;
-    let q_bg = if p.dark {
-        Color::hex(0x1B1B1C)
-    } else {
-        p.sidebar_bg.mix(Color::hex(0x000000), 0.04)
-    };
-    frame.rect_clipped(q_rect, 7.0, q_bg, clip);
-    draw_rounded_border(
-        frame,
-        q_rect,
-        7.0,
-        if focused { colors.wire } else { colors.border },
-        clip,
-    );
-    crate::icons::magnifier(
-        frame,
-        (q_rect.x + 14.0, q_rect.y + q_rect.h / 2.0),
-        colors.soft,
-        q_rect,
-    );
-    let text_area = Rect::new(q_rect.x + 26.0, q_rect.y, (q_rect.w - 32.0).max(0.0), q_rect.h);
-    let caret = crate::view::draw_bar_field(app, frame, text_area, &mut query_field, placeholder, focused);
-    if focused {
-        app.ime.cursor = caret;
-    }
-    app.agents.query = query_field;
-    y += q_rect.h + 8.0;
-
-    // 4. 可滚动列表区域。
+    // 可滚动列表区域。
     let list_area = Rect::new(
         sidebar.x,
         y,
@@ -274,356 +131,172 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
         .active_agent_address()
         .or_else(|| app.agents.current_address.clone());
     let now = now_ms();
-    let scale = app.metrics.scale;
     let spin_turn = if cfg!(test) || !app.animations_on() {
         0.0
     } else {
         crate::icons::spin_turn()
     };
-    let hover = app.pointer.hover;
+    app.release_held_rows();
 
     let hub = app.agents_hub();
     let hub = hub.borrow();
     let reg = hub.registry();
 
-    // 第一遍：预计算各分组布局高度，先 clamp 滚动偏移再用合法 scroll 绘制，避免筛选/折叠后出现一帧越界空白。
-    enum PreparedGroup {
-        Search {
-            group_idx: usize,
-            matched: Vec<Terminal>,
-        },
-        Normal {
-            group_idx: usize,
-            forest: winc_agent::Forest,
-            live_roots: Vec<usize>,
-            exited_roots: Vec<usize>,
-            show_header: bool,
-            is_open: bool,
-        },
-    }
-
-    let mut prepared = Vec::new();
+    // 先排出每一组的行，滚动位置限制在内容以内以后再画，筛选、折叠后不出现一帧空白。
+    let mut lists: Vec<Listed> = Vec::new();
     let mut total_h = 0.0_f32;
     let mut rendered_any = false;
-
-    for (group_idx, group) in groups.iter().enumerate() {
-        if !query_lower.is_empty() {
-            let mut matched: Vec<Terminal> = group
-                .members
-                .iter()
-                .filter(|t| {
-                    let job = winc_agent::describe::job(t).unwrap_or_default();
-                    let name = winc_agent::describe::name(t);
-                    let st = state_word(t.state());
-                    let hay = format!("{job} {name} {} {st}", t.address).to_lowercase();
-                    hay.contains(&query_lower)
-                })
-                .cloned()
-                .collect();
-            if matched.is_empty() {
-                continue;
-            }
-            matched.sort_by_key(|t| {
-                let ts = t.status_ms.unwrap_or(t.created_ms);
-                std::cmp::Reverse((ts, t.created_ms))
-            });
-            rendered_any = true;
-            if show_headers {
-                total_h += SIDEBAR_GROUP_H;
-            }
-            total_h += matched.len() as f32 * (SIDEBAR_ROW_H + 1.0);
-            prepared.push(PreparedGroup::Search { group_idx, matched });
-            continue;
-        }
-
-        let seen = winc_agent::SeenMap::new();
-        let opts = TreeOptions {
-            show_seen: true,
-            open_address: active_addr.as_deref(),
-            seen: &seen,
-        };
-        let forest = if group.include_live_shells {
-            let mut sorted = group.members.clone();
-            sorted.sort_by_key(|t| {
-                let ts = t.status_ms.unwrap_or(t.created_ms);
-                std::cmp::Reverse((t.live, ts, t.created_ms))
-            });
-            let mut f = winc_agent::Forest::default();
-            for t in &sorted {
-                let idx = f.nodes.len();
-                f.nodes.push(winc_agent::Node {
-                    address: t.address.clone(),
-                    depth: 0,
-                    children: Vec::new(),
-                    ghost: !t.live,
-                    missing_parent: false,
-                });
-                f.roots.push(idx);
-            }
-            f
+    for (at, group) in groups.iter().enumerate() {
+        let searching = !query_lower.is_empty();
+        let forest = if searching {
+            let matched = group.members.iter().filter(|t| matches_query(t, &query_lower));
+            flat_forest(matched.cloned().collect())
+        } else if group.include_live_shells {
+            flat_forest(group.members.clone())
         } else {
+            let seen = winc_agent::SeenMap::new();
+            let opts = TreeOptions {
+                show_seen: true,
+                open_address: active_addr.as_deref(),
+                seen: &seen,
+                order: RootOrder::Created,
+            };
             winc_agent::tree::build_subset(group.members.iter(), reg, &opts)
         };
-
-        let show_header = show_headers && (!forest.roots.is_empty() || group.remote_dot.is_some());
-        if show_headers && !show_header {
+        let show_header = show_headers
+            && (!forest.roots.is_empty() || (!searching && group.remote_dot.is_some()));
+        if forest.roots.is_empty() && !show_header {
             continue;
         }
-        if show_header {
-            total_h += SIDEBAR_GROUP_H;
-        }
-
-        let mut live_roots = Vec::new();
-        let mut exited_roots = Vec::new();
-        for &ridx in &forest.roots {
-            let addr = &forest.nodes[ridx].address;
-            let state = reg.get(addr).map_or(State::Exited, Terminal::state);
-            let keep_live = state != State::Exited || !forest.nodes[ridx].children.is_empty();
-            if keep_live {
-                live_roots.push(ridx);
-            } else {
-                exited_roots.push(ridx);
-            }
-        }
-        if !live_roots.is_empty() || !exited_roots.is_empty() {
-            rendered_any = true;
-        }
-        total_h += live_roots.len() as f32 * (SIDEBAR_ROW_H + 1.0);
-        let is_open = app.agents.exited_open.contains(&group.key);
-        if !exited_roots.is_empty() {
-            total_h += SIDEBAR_FOLD_H + 5.0;
-            if is_open {
-                total_h += exited_roots.len() as f32 * (SIDEBAR_ROW_H + 1.0);
-            }
-        }
-        prepared.push(PreparedGroup::Normal {
-            group_idx,
+        let state = FoldState {
+            fold: &app.agents.fold,
+            open: active_addr.as_deref(),
+            // 搜索到的已退出 agent 直接列出。
+            exited_open: searching || app.agents.exited_open.contains(&group.key),
+            held: &app.agents.held,
+        };
+        let facts = |address: &str| {
+            (reg.get(address)).map_or_else(Default::default, |term| app.agent_facts(term))
+        };
+        let rows = flatten(&forest, facts, &state);
+        rendered_any |= !rows.is_empty();
+        let header_h = if show_header { GROUP_H } else { 0.0 };
+        let y = total_h + header_h;
+        total_h = y + rows_height(&rows);
+        lists.push(Listed {
+            at,
             forest,
-            live_roots,
-            exited_roots,
+            rows,
             show_header,
-            is_open,
+            y,
         });
     }
 
     app.agents.sidebar_content_h = total_h + 10.0;
     let max_scroll = (app.agents.sidebar_content_h - list_area.h).max(0.0);
+    // 跳到某个 agent 后把它的行滚进可见范围，列表里还没有它时留到下一帧。
+    if let Some(address) = app.agents.reveal.clone() {
+        let found = lists.iter().find_map(|list| {
+            let row = list.rows.iter().find(|row| {
+                matches!(row.kind, RowKind::Agent { node, .. }
+                    if list.forest.nodes[node].address == address)
+            })?;
+            Some((list.y + row.y, row.h))
+        });
+        if let Some((top, h)) = found {
+            let scroll = &mut app.agents.sidebar_scroll;
+            let margin = GROUP_H;
+            if top - margin < *scroll {
+                *scroll = top - margin;
+            } else if top + h + margin > *scroll + list_area.h {
+                *scroll = top + h + margin - list_area.h;
+            }
+            app.agents.reveal = None;
+        }
+    }
     app.agents.sidebar_scroll = app.agents.sidebar_scroll.clamp(0.0, max_scroll);
     let scroll = app.agents.sidebar_scroll.round();
-    let mut cur_y = 0.0_f32;
 
-    // 第二遍：使用已 clamp 的 scroll 绘制各分组。
-    for entry in &prepared {
-        match entry {
-            PreparedGroup::Search { group_idx, matched } => {
-                let group = &groups[*group_idx];
-                if show_headers {
-                    draw_group_header(app, frame, colors, list_area, cur_y - scroll, group);
-                    cur_y += SIDEBAR_GROUP_H;
-                }
-                for term in matched {
-                    let row = Rect::new(
-                        list_area.x + 6.0,
-                        list_area.y + cur_y - scroll,
-                        (list_area.w - 12.0).max(0.0),
-                        SIDEBAR_ROW_H,
-                    );
-                    let parent_name = term
-                        .parent
-                        .as_deref()
-                        .and_then(|pa| reg.get(pa))
-                        .map(winc_agent::describe::name);
-                    let subtitle = if let Some(pn) = parent_name {
-                        t!("agents-dispatched-by", parent = pn)
-                    } else if winc_agent::describe::job(term).is_some() {
-                        winc_agent::describe::name(term)
-                    } else {
-                        state_word(term.state()).to_owned()
-                    };
-                    let target = AgentTarget::OpenAgent {
-                        root: group.owner_root.clone(),
-                        address: term.address.clone(),
-                    };
-                    let selected = active_addr.as_deref() == Some(term.address.as_str());
-                    let hovered = hover == Hover::Agent(target.key());
-                    if row.intersect(list_area).h > 0.0 {
-                        draw_agent_row(
-                            app,
-                            frame,
-                            colors,
-                            row,
-                            term,
-                            &subtitle,
-                            None,
-                            now,
-                            selected,
-                            hovered,
-                            spin_turn,
-                            scale,
-                            list_area,
-                        );
-                        app.hits.agents.push((row.intersect(list_area), target));
-                    }
-                    cur_y += SIDEBAR_ROW_H + 1.0;
+    // 横滑、切换工作区时整个列表平移并淡出、淡入。
+    let (dx, opacity) = app.list_shift();
+    let moved = Rect::new(list_area.x + dx, list_area.y, list_area.w, list_area.h);
+    let paint = RowPaint {
+        chrome,
+        accent: p.accent,
+        now,
+        spin_turn,
+        clip: list_area,
+        flat: !query_lower.is_empty(),
+    };
+    frame.with_opacity(opacity, |frame| {
+        for list in &lists {
+            let group = &groups[list.at];
+            if list.show_header {
+                let top = list.y - GROUP_H - scroll;
+                draw_group_header(app, frame, chrome, colors, list_area, (dx, top), group);
+            }
+            let row_x = moved.x + SIDE_PAD;
+            let row_w = (moved.w - 2.0 * SIDE_PAD).max(0.0);
+            // 展开的子任务树先画一层柔和的圆角分组底色（`.tree.kids`）。
+            for (g_top, g_bottom) in expanded_groups(&list.rows) {
+                let g_rect = Rect::new(
+                    row_x,
+                    moved.y + list.y + g_top - scroll,
+                    row_w,
+                    (g_bottom - g_top).max(0.0),
+                );
+                if g_rect.intersect(list_area).h > 0.0 {
+                    frame.rect_clipped(g_rect, 11.0, chrome.group, list_area);
                 }
             }
-            PreparedGroup::Normal {
-                group_idx,
-                forest,
-                live_roots,
-                exited_roots,
-                show_header,
-                is_open,
-            } => {
-                let group = &groups[*group_idx];
-                if *show_header {
-                    draw_group_header(app, frame, colors, list_area, cur_y - scroll, group);
-                    cur_y += SIDEBAR_GROUP_H;
+            for row in &list.rows {
+                let rect = Rect::new(
+                    row_x,
+                    moved.y + list.y + row.y - scroll,
+                    row_w,
+                    row.h,
+                );
+                if rect.intersect(list_area).h <= 0.0 {
+                    continue;
                 }
-
-                for &ridx in live_roots {
-                    let addr = &forest.nodes[ridx].address;
-                    let Some(term) = reg.get(addr) else {
-                        continue;
-                    };
-                    let row = Rect::new(
-                        list_area.x + 6.0,
-                        list_area.y + cur_y - scroll,
-                        (list_area.w - 12.0).max(0.0),
-                        SIDEBAR_ROW_H,
-                    );
-                    let (child_count, need_count) = count_subtree(forest, ridx, reg);
-                    let base_sub = if child_count > 0 {
-                        t!("agents-children-count", count = child_count)
-                    } else if winc_agent::describe::job(term).is_some() {
-                        winc_agent::describe::name(term)
-                    } else {
-                        state_word(term.state()).to_owned()
-                    };
-                    let need_suffix = (need_count > 0)
-                        .then(|| t!("agents-children-need", count = need_count));
-                    let selected = active_addr
-                        .as_deref()
-                        .is_some_and(|a| subtree_contains(forest, ridx, a));
-                    let target = AgentTarget::OpenAgent {
-                        root: group.owner_root.clone(),
-                        address: term.address.clone(),
-                    };
-                    let hovered = hover == Hover::Agent(target.key());
-                    if row.intersect(list_area).h > 0.0 {
+                match &row.kind {
+                    RowKind::ExitedFold { count, open } => {
+                        draw_exited_fold(app, frame, &paint, rect, &group.key, (*count, *open));
+                    }
+                    RowKind::Agent { node, .. } => {
+                        let node = &list.forest.nodes[*node];
+                        let Some(term) = reg.get(&node.address) else {
+                            // 上级已经删除：只留一行说明，子 agent 仍挂在下面。
+                            crate::view::ui_text(
+                                frame,
+                                app,
+                                rect.x + 34.0,
+                                rect,
+                                t!("agents-missing-parent"),
+                                chrome.dim,
+                                list_area,
+                            );
+                            continue;
+                        };
+                        let selected = active_addr.as_deref() == Some(term.address.as_str());
+                        let parent = (term.parent.as_deref())
+                            .and_then(|p| reg.get(p))
+                            .map(winc_agent::describe::name);
                         draw_agent_row(
                             app,
                             frame,
-                            colors,
+                            &paint,
+                            rect,
+                            (term, parent),
                             row,
-                            term,
-                            &base_sub,
-                            need_suffix.as_deref(),
-                            now,
+                            group.owner_root.as_ref(),
                             selected,
-                            hovered,
-                            spin_turn,
-                            scale,
-                            list_area,
                         );
-                        app.hits.agents.push((row.intersect(list_area), target));
-                    }
-                    cur_y += SIDEBAR_ROW_H + 1.0;
-                }
-
-                if !exited_roots.is_empty() {
-                    let total_exited: usize = exited_roots
-                        .iter()
-                        .map(|&ridx| subtree_size(forest, ridx))
-                        .sum();
-                    let fold_rect = Rect::new(
-                        list_area.x + 9.0,
-                        list_area.y + cur_y - scroll + 3.0,
-                        (list_area.w - 18.0).max(0.0),
-                        SIDEBAR_FOLD_H,
-                    );
-                    let fold_target = AgentTarget::ToggleExited(group.key.clone());
-                    let fold_hover = hover == Hover::Agent(fold_target.key());
-                    if fold_rect.intersect(list_area).h > 0.0 {
-                        let fclip = fold_rect.intersect(list_area);
-                        let label = t!("agents-exited-fold", count = total_exited);
-                        let pill_w = (frame.measure(small_font, &label) + 26.0).min(fold_rect.w);
-                        let pill = Rect::new(fold_rect.x, fold_rect.y, pill_w, fold_rect.h);
-                        if fold_hover {
-                            frame.rect_clipped(pill, 5.0, colors.hover, fclip);
-                        }
-                        let dir = if *is_open {
-                            crate::icons::Direction::Down
-                        } else {
-                            crate::icons::Direction::Right
-                        };
-                        crate::icons::chevron(
-                            frame,
-                            (pill.x + 9.0, pill.y + pill.h / 2.0),
-                            5.5,
-                            dir,
-                            if fold_hover { colors.text } else { colors.soft },
-                            fclip,
-                        );
-                        frame.text(
-                            small_font,
-                            (pill.x + 19.0, pill.y + (pill.h + s_ascent * 0.72) / 2.0),
-                            &label,
-                            if fold_hover { colors.text } else { colors.soft },
-                            fclip,
-                        );
-                        app.hits.agents.push((pill.intersect(list_area), fold_target));
-                    }
-                    cur_y += SIDEBAR_FOLD_H + 5.0;
-
-                    if *is_open {
-                        for &ridx in exited_roots {
-                            let addr = &forest.nodes[ridx].address;
-                            let Some(term) = reg.get(addr) else {
-                                continue;
-                            };
-                            let row = Rect::new(
-                                list_area.x + 6.0,
-                                list_area.y + cur_y - scroll,
-                                (list_area.w - 12.0).max(0.0),
-                                SIDEBAR_ROW_H,
-                            );
-                            let base_sub = if winc_agent::describe::job(term).is_some() {
-                                winc_agent::describe::name(term)
-                            } else {
-                                state_word(term.state()).to_owned()
-                            };
-                            let selected = active_addr.as_deref() == Some(term.address.as_str());
-                            let target = AgentTarget::OpenAgent {
-                                root: group.owner_root.clone(),
-                                address: term.address.clone(),
-                            };
-                            let hovered = hover == Hover::Agent(target.key());
-                            if row.intersect(list_area).h > 0.0 {
-                                draw_agent_row(
-                                    app,
-                                    frame,
-                                    colors,
-                                    row,
-                                    term,
-                                    &base_sub,
-                                    None,
-                                    now,
-                                    selected,
-                                    hovered,
-                                    spin_turn,
-                                    scale,
-                                    list_area,
-                                );
-                                app.hits.agents.push((row.intersect(list_area), target));
-                            }
-                            cur_y += SIDEBAR_ROW_H + 1.0;
-                        }
                     }
                 }
             }
         }
-    }
+    });
 
     drop(hub);
 
@@ -639,7 +312,7 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
             ui_font,
             (list_area.x + (list_area.w - mw) / 2.0, my),
             msg,
-            colors.muted,
+            chrome.mute,
             list_area,
         );
         if query_lower.is_empty() {
@@ -647,14 +320,14 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
             let bw = frame.measure(small_font, label) + 24.0;
             let btn = Rect::new((list_area.x + (list_area.w - bw) / 2.0).round(), my + 24.0, bw, 28.0);
             let target = AgentTarget::LaunchMenu;
-            let hovered = hover == Hover::Agent(target.key());
-            frame.rect_clipped(btn, 7.0, if hovered { colors.hover } else { colors.card }, list_area);
-            draw_rounded_border(frame, btn, 7.0, colors.edge, list_area);
+            let hovered = app.pointer.hover == Hover::Agent(target.key());
+            frame.rect_clipped(btn, 8.0, if hovered { chrome.hover } else { chrome.sel }, list_area);
+            draw_rounded_border(frame, btn, 8.0, chrome.sel_border, list_area);
             frame.text(
                 small_font,
                 (btn.x + 12.0, btn.y + (btn.h + s_ascent * 0.72) / 2.0),
                 label,
-                colors.text,
+                chrome.ink,
                 list_area,
             );
             app.hits.agents.push((btn.intersect(list_area), target));
@@ -675,12 +348,18 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
 fn draw_group_header(
     app: &App,
     frame: &mut Frame<'_>,
+    chrome: WorkbenchChrome,
     colors: AgentColors,
     list_area: Rect,
-    top_y: f32,
+    (dx, top_y): (f32, f32),
     group: &SidebarGroup,
 ) {
-    let rect = Rect::new(list_area.x + 12.0, list_area.y + top_y, (list_area.w - 24.0).max(0.0), SIDEBAR_GROUP_H);
+    let rect = Rect::new(
+        list_area.x + dx + SIDE_PAD + 10.0,
+        list_area.y + top_y,
+        (list_area.w - 2.0 * (SIDE_PAD + 10.0)).max(0.0),
+        GROUP_H,
+    );
     if rect.intersect(list_area).h <= 0.0 {
         return;
     }
@@ -706,125 +385,444 @@ fn draw_group_header(
         }
     }
     let title = truncate_text(frame, small_font, &group.title, (right - x).max(0.0));
-    frame.text(small_font, (x, baseline), &title, colors.muted, clip);
+    frame.text(small_font, (x, baseline), &title, chrome.dim, clip);
 }
 
+/// 一组排好的行。
+struct Listed {
+    /// 在 `groups` 中的下标。
+    at: usize,
+    forest: winc_agent::Forest,
+    rows: Vec<Row>,
+    show_header: bool,
+    /// 第一行的上沿，从列表内容的顶端算起。
+    y: f32,
+}
+
+/// 绘制各行共用的参数。
+struct RowPaint {
+    chrome: WorkbenchChrome,
+    accent: Color,
+    now: u64,
+    spin_turn: f32,
+    clip: Rect,
+    /// 搜索结果：不按派发关系缩进，写明由谁派发。
+    flat: bool,
+}
+
+/// 任务名、名称、地址或状态是否包含 `query`（小写）。
+fn matches_query(term: &Terminal, query: &str) -> bool {
+    let job = winc_agent::describe::job(term).unwrap_or_default();
+    let name = winc_agent::describe::name(term);
+    let state = state_word(term.state());
+    format!("{job} {name} {} {state}", term.address)
+        .to_lowercase()
+        .contains(query)
+}
+
+/// 不分上下级的列表：仍在运行的在前，新建的在前。
+fn flat_forest(mut terms: Vec<Terminal>) -> winc_agent::Forest {
+    terms.sort_by_key(|t| std::cmp::Reverse((t.live, t.created_ms)));
+    let mut forest = winc_agent::Forest::default();
+    for term in terms {
+        forest.roots.push(forest.nodes.len());
+        forest.nodes.push(winc_agent::Node {
+            address: term.address,
+            depth: 0,
+            children: Vec::new(),
+            ghost: !term.live,
+            missing_parent: false,
+        });
+    }
+    forest
+}
+
+/// 绘制「已退出 N」。
+fn draw_exited_fold(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    paint: &RowPaint,
+    rect: Rect,
+    key: &str,
+    (count, open): (usize, bool),
+) {
+    let (chrome, clip) = (paint.chrome, paint.clip);
+    let target = AgentTarget::ToggleExited(key.to_owned());
+    let hovered = app.pointer.hover == Hover::Agent(target.key());
+    if hovered {
+        frame.rect_clipped(rect, 8.0, chrome.hover, clip);
+    }
+    let color = if hovered { chrome.mute } else { chrome.dim };
+    let dir = if open {
+        crate::icons::Direction::Down
+    } else {
+        crate::icons::Direction::Right
+    };
+    let at = (rect.x + 17.0, rect.y + rect.h / 2.0);
+    crate::icons::chevron(frame, at, 5.5, dir, color, clip);
+    let label = t!("agents-exited-fold", count = count);
+    crate::view::ui_text_small(frame, app, rect.x + 34.0, rect, &label, color, clip);
+    app.hits.agents.push((rect.intersect(clip), target));
+}
+
+/// 主任务第二行的文字：等你处理时是卡在哪里，运行中是正在做什么（不含耗时，耗时在右侧）。
+fn detail(term: &Terminal, weight: Weight) -> String {
+    let message = (term.status.as_ref())
+        .and_then(|s| s.msg.as_deref())
+        .and_then(|m| m.lines().map(str::trim).find(|l| !l.is_empty()));
+    let title = (term.status.as_ref())
+        .and_then(|s| s.title.as_deref())
+        .and_then(|m| m.lines().map(str::trim).find(|l| !l.is_empty()));
+    match (weight, message, title) {
+        (Weight::Need, Some(message), _) => message.to_owned(),
+        (Weight::Running | Weight::Fresh, Some(message), _) => message.to_owned(),
+        (Weight::Running | Weight::Fresh, None, Some(title)) => title.to_owned(),
+        _ => state_word(term.state()).to_owned(),
+    }
+}
+
+/// 绘制一个 agent：整行等宽，内容按缩进右移；有子 agent 时悬停图标变成折叠箭头。
 #[allow(clippy::too_many_arguments)]
 fn draw_agent_row(
-    app: &App,
+    app: &mut App,
     frame: &mut Frame<'_>,
-    colors: AgentColors,
-    row: Rect,
-    term: &Terminal,
-    base_sub: &str,
-    need_suffix: Option<&str>,
-    now: u64,
+    paint: &RowPaint,
+    rect: Rect,
+    (term, parent): (&Terminal, Option<String>),
+    row: &Row,
+    owner: Option<&PathBuf>,
     selected: bool,
-    hovered: bool,
-    spin_turn: f32,
-    scale: f32,
-    clip: Rect,
 ) {
-    let state = term.state();
-    let is_exit = state == State::Exited;
+    let RowKind::Agent {
+        tall,
+        descendants,
+        needs,
+        folded,
+        ..
+    } = row.kind
+    else {
+        return;
+    };
+    let (chrome, clip) = (paint.chrome, paint.clip);
+    let open = AgentTarget::OpenAgent {
+        root: owner.cloned(),
+        address: term.address.clone(),
+    };
+    let fold = folded.map(|folded| AgentTarget::ToggleFold {
+        address: term.address.clone(),
+        created_ms: term.created_ms,
+        fold: !folded,
+    });
+    let on_fold = (fold.as_ref()).is_some_and(|f| app.pointer.hover == Hover::Agent(f.key()));
+    let hovered = on_fold || app.pointer.hover == Hover::Agent(open.key());
     if selected {
-        frame.rect_clipped(row, 7.0, colors.selected, clip);
-    } else if hovered {
-        frame.rect_clipped(row, 7.0, colors.hover, clip);
-    }
-
-    let icon_rect = Rect::new(row.x + 8.0, (row.y + (row.h - 18.0) / 2.0).round(), 18.0, 18.0);
-    frame.with_opacity(if is_exit { 0.55 } else { 1.0 }, |frame| {
-        draw_icon(
-            frame,
-            winc_agent::describe::icon_kind(term),
-            icon_rect,
-            scale,
-            colors.muted,
+        // 选中的一行浮起（浅色白底带轻微阴影，深色亮透白底），加半像素描边。
+        if let Some(shadow) = chrome.sel_shadow {
+            let covered = frame.covered(rect, 9.0);
+            frame.shadow(rect, 9.0, 5.0, 1.0, shadow, Some(covered));
+        }
+        frame.rect_clipped(rect, 9.0, chrome.sel, clip);
+        frame.stroke_rounded(
+            rect.inset(0.25, 0.25),
+            8.75,
+            StrokeStyle::new(0.5),
+            chrome.sel_border,
             clip,
         );
-    });
+    } else if hovered {
+        frame.rect_clipped(rect, 9.0, chrome.hover, clip);
+    }
 
-    let text_x = icon_rect.right() + 9.0;
-    let right = row.right() - 8.0;
-    let ui_font = Font::ui(app.fonts.ui);
-    let small_font = Font::ui(app.fonts.ui_small);
-    let row1_y = row.y + 6.0 + app.metrics.ui.ascent * 0.90;
-    let row2_y = row.y + 24.0 + small_ascent(app) * 0.95;
-
-    // 第一行右：状态图标（13px）。
-    let mark_cx = right - 7.0;
-    let mark_cy = row.y + 13.0;
-    let mark_colors = if selected {
-        colors.on_selected()
+    let facts = app.agent_facts(term);
+    let gone = facts.weight == Weight::Exited;
+    let hidden_need = folded == Some(true) && needs > 0;
+    let effective_need = facts.weight == Weight::Need || hidden_need;
+    let pad_left = 10.0 + f32::from(row.indent) * INDENT;
+    let line = if tall {
+        Rect::new(rect.x, rect.y + 6.0, rect.w, 18.0)
     } else {
-        colors
+        rect
     };
-    draw_status_mark(
-        frame,
-        state,
-        (mark_cx, mark_cy),
-        13.0,
-        spin_turn,
-        mark_colors,
-        clip,
-    );
-
-    // 第一行左：任务标题或名称。
-    let title = winc_agent::describe::job(term).unwrap_or_else(|| winc_agent::describe::name(term));
-    let title_color = if is_exit { colors.muted } else { colors.text };
-    let shown_title = truncate_text(frame, ui_font, &title, (mark_cx - 12.0 - text_x).max(0.0));
-    frame.text(ui_font, (text_x, row1_y), &shown_title, title_color, clip);
-
-    // 第二行右：耗时。
-    let elapsed = format_elapsed(winc_agent::describe::elapsed_ms(term, now));
-    let ew = frame.measure(small_font, &elapsed);
-    let sub_color = if selected { colors.muted } else { colors.soft };
-    frame.text(small_font, (right - ew, row2_y), &elapsed, sub_color, clip);
-
-    // 第二行左：子 agent 计数（可附琥珀「N 待处理」）/ 名称 / 状态词。
-    let max_sub_w = (right - ew - 8.0 - text_x).max(0.0);
-    let sub_clip = clip.intersect(Rect::new(text_x, row.y, max_sub_w, row.h));
-    if let Some(need) = need_suffix {
-        let sep = " · ";
-        let sep_w = frame.measure(small_font, sep);
-        let need_w = frame.measure(small_font, need);
-        if max_sub_w <= need_w {
-            let shown_need = truncate_text(frame, small_font, need, max_sub_w);
-            frame.text(small_font, (text_x, row2_y), &shown_need, colors.warn, sub_clip);
+    let size = 16.0;
+    let icon = Rect::new(
+        rect.x + pad_left,
+        (if tall {
+            rect.y + (rect.h - size) / 2.0
         } else {
-            let head = truncate_text(
+            line.y + (line.h - size) / 2.0
+        })
+        .round(),
+        size,
+        size,
+    );
+    app.hits.agents.push((rect.intersect(clip), open));
+    if let Some(fold) = fold {
+        let area = Rect::new(rect.x + pad_left - 8.0, rect.y, 26.0, rect.h);
+        app.hits.agents.push((area.intersect(clip), fold));
+    }
+    let row_alpha = if gone { 0.62 } else { 1.0 };
+    frame.with_opacity(row_alpha, |frame| {
+        if hovered && folded.is_some() {
+            let dir = if folded == Some(true) {
+                crate::icons::Direction::Right
+            } else {
+                crate::icons::Direction::Down
+            };
+            let color = if on_fold { chrome.ink } else { chrome.dim };
+            crate::icons::chevron(frame, crate::view::center(icon), 7.0, dir, color, clip);
+        } else {
+            draw_icon(
                 frame,
-                small_font,
-                base_sub,
-                (max_sub_w - sep_w - need_w).max(0.0),
+                winc_agent::describe::icon_kind(term),
+                icon,
+                app.metrics.scale,
+                chrome.mute,
+                clip,
             );
-            let mut sx = text_x;
-            if !head.is_empty() {
-                frame.text(small_font, (sx, row2_y), &head, sub_color, sub_clip);
-                sx += frame.measure(small_font, &head);
-                frame.text(small_font, (sx, row2_y), sep, sub_color, sub_clip);
-                sx += sep_w;
-            }
-            frame.text(small_font, (sx, row2_y), need, colors.warn, sub_clip);
         }
+
+        let mut right = rect.right() - 10.0;
+        let mark_weight = if hidden_need {
+            Weight::Need
+        } else {
+            facts.weight
+        };
+        let mark_y = if tall {
+            rect.y + rect.h / 2.0
+        } else {
+            line.y + line.h / 2.0
+        };
+        right = draw_mark(
+            frame,
+            paint,
+            mark_weight,
+            term.state(),
+            (right, mark_y),
+        );
+        // 右侧辅助文字：等你处理时只留琥珀圆点；收起有子任务时写数量；否则写经过的时间。
+        let small = Font::ui(app.fonts.ui_small);
+        let right_row = if tall { rect } else { line };
+        if !effective_need {
+            let meta = if folded == Some(true) && descendants > 0 {
+                t!("agents-children-count", count = descendants)
+            } else {
+                format_elapsed(winc_agent::describe::elapsed_ms(term, paint.now))
+            };
+            let w = frame.measure(small, &meta);
+            if right - w > icon.right() + 72.0 {
+                crate::view::ui_text_small(frame, app, right - w, right_row, &meta, chrome.dim, clip);
+                right -= w + 7.0;
+            }
+        }
+
+        let x = icon.right() + 9.0;
+        let name =
+            winc_agent::describe::job(term).unwrap_or_else(|| winc_agent::describe::name(term));
+        let name = match parent.filter(|_| paint.flat) {
+            Some(parent) => format!("{name} · {}", t!("agents-dispatched-by", parent = parent)),
+            None => name,
+        };
+        let shown = truncate_text(frame, Font::ui(app.fonts.ui), &name, (right - x).max(0.0));
+        let color = if gone {
+            chrome.mute
+        } else if row.indent == 0 || selected {
+            chrome.ink
+        } else {
+            chrome.mute
+        };
+        crate::view::ui_text(frame, app, x, line, &shown, color, clip);
+
+        if tall {
+            let text = if hidden_need {
+                t!("agents-children-need-detail", count = needs)
+            } else {
+                detail(term, facts.weight)
+            };
+            let shown = truncate_text(frame, small, &text, (right - x).max(0.0));
+            let second = Rect::new(rect.x, rect.y + 25.0, rect.w, 17.0);
+            let sub_color = if effective_need {
+                chrome.need
+            } else {
+                chrome.dim
+            };
+            crate::view::ui_text_small(frame, app, x, second, &shown, sub_color, clip);
+        }
+    });
+}
+
+/// 在 `right` 左边绘制极简状态标记，返回名称可用到的右端。
+fn draw_mark(
+    frame: &mut Frame<'_>,
+    paint: &RowPaint,
+    weight: Weight,
+    state: State,
+    (right, cy): (f32, f32),
+) -> f32 {
+    let (chrome, clip) = (paint.chrome, paint.clip);
+    let at = (right - 6.0, cy);
+    match weight {
+        Weight::Need => {
+            draw_need_dot(frame, chrome, at, matches!(state, State::Error), clip);
+        }
+        Weight::Running => {
+            draw_soft_spinner(frame, chrome.dot, at, paint.spin_turn, clip);
+        }
+        Weight::Fresh => {
+            let dot = Rect::new(at.0 - 3.5, at.1 - 3.5, 7.0, 7.0);
+            frame.rect_clipped(dot, 3.5, paint.accent, clip);
+        }
+        Weight::Quiet if state == State::Done => {
+            let check = [
+                cpui_render::Stroke::Line(at.0 - 3.6, at.1 + 0.3, at.0 - 1.2, at.1 + 2.7),
+                cpui_render::Stroke::Line(at.0 - 1.2, at.1 + 2.7, at.0 + 3.8, at.1 - 2.4),
+            ];
+            frame.stroke(&check, 1.2, chrome.dim, clip);
+        }
+        Weight::Quiet | Weight::Exited => return right,
+    }
+    right - 19.0
+}
+
+/// 绘制带柔和光环的琥珀色等待标记（出错时内嵌小叉号以区分）。
+pub(in crate::view) fn draw_need_dot(
+    frame: &mut Frame<'_>,
+    chrome: WorkbenchChrome,
+    (cx, cy): (f32, f32),
+    is_error: bool,
+    clip: Rect,
+) {
+    let halo = Rect::new(cx - 6.5, cy - 6.5, 13.0, 13.0);
+    frame.rect_clipped(halo, 6.5, chrome.need_bg, clip);
+    if is_error {
+        let cross = [
+            cpui_render::Stroke::Line(cx - 2.6, cy - 2.6, cx + 2.6, cy + 2.6),
+            cpui_render::Stroke::Line(cx + 2.6, cy - 2.6, cx - 2.6, cy + 2.6),
+        ];
+        frame.stroke(&cross, 1.35, chrome.need_dot, clip);
     } else {
-        let shown_sub = truncate_text(frame, small_font, base_sub, max_sub_w);
-        frame.text(small_font, (text_x, row2_y), &shown_sub, sub_color, sub_clip);
+        let dot = Rect::new(cx - 3.5, cy - 3.5, 7.0, 7.0);
+        frame.rect_clipped(dot, 3.5, chrome.need_dot, clip);
     }
 }
 
-fn scope_title(app: &App) -> String {
-    match &app.agents.scope {
-        AgentScope::All => t!("agents-all-workspaces").to_owned(),
-        AgentScope::RemoteWorkspace(ws) => ws.folder_name().to_owned(),
-        AgentScope::Machine(name) => name.clone(),
-        AgentScope::CurrentWorkspace => app
-            .editor
-            .root()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| t!("agents-all-workspaces").to_owned()),
+/// 绘制中性灰的细线旋转指示器（四分之一圆弧，与设计稿一致）。
+pub(in crate::view) fn draw_soft_spinner(
+    frame: &mut Frame<'_>,
+    dot_ink: Color,
+    (cx, cy): (f32, f32),
+    turn: f32,
+    clip: Rect,
+) {
+    let r = 4.75;
+    frame.stroke_rounded(
+        Rect::new(cx - r, cy - r, r * 2.0, r * 2.0),
+        r,
+        StrokeStyle::new(1.5),
+        dot_ink.alpha(0.16),
+        clip,
+    );
+    let angle = -std::f32::consts::FRAC_PI_2 + turn * std::f32::consts::TAU;
+    let arc = cpui_render::Stroke::Arc(cx, cy, r, angle, angle + std::f32::consts::FRAC_PI_2);
+    frame.stroke(&[arc], 1.5, dot_ink.alpha(0.60), clip);
+}
+
+/// 绘制「只看改动的文件」一行；数量为 0 时仍可点击，便于退出。
+pub(in crate::view) fn draw_changed_toggle(app: &mut App, frame: &mut Frame<'_>) {
+    let rect = app.layout.shell.changed;
+    if rect.h <= 0.0 {
+        return;
+    }
+    let chrome = WorkbenchChrome::of(&app.palette);
+    let target = AgentTarget::ChangedOnly;
+    let hovered = app.pointer.hover == Hover::Agent(target.key());
+    let on = app.agents.changed_only;
+    if hovered {
+        frame.rect_clipped(rect, 8.0, chrome.hover, rect);
+    }
+    let color = if on {
+        app.palette.accent
+    } else if hovered {
+        chrome.mute
+    } else {
+        chrome.dim
+    };
+    let count = app.changed_files().len();
+    let label = t!("agents-changed-only", count = count);
+    crate::view::ui_text_small(frame, app, rect.x + 10.0, rect, &label, color, rect);
+    app.hits.agents.push((rect, target));
+}
+
+/// 绘制只有改动的文件列表。
+pub(in crate::view) fn draw_changed_files(app: &mut App, frame: &mut Frame<'_>) {
+    let side = app.layout.sidebar;
+    let top = app.layout.shell.changed.bottom() + 4.0;
+    let area = Rect::new(side.x, top, side.w, (side.bottom() - top).max(0.0));
+    let chrome = WorkbenchChrome::of(&app.palette);
+    let files = app.changed_files();
+    app.agents.sidebar_area = area;
+    app.agents.query_rect = Rect::default();
+    let row_h = 26.0;
+    let step = row_h + ROW_GAP;
+    app.agents.sidebar_content_h = files.len() as f32 * step + 10.0;
+    let most = (app.agents.sidebar_content_h - area.h).max(0.0);
+    app.agents.sidebar_scroll = app.agents.sidebar_scroll.clamp(0.0, most);
+    if files.is_empty() {
+        let label = t!("agents-changed-none");
+        let w = frame.measure(Font::ui(app.fonts.ui), label);
+        let row = Rect::new(area.x, area.y + 28.0, area.w, 24.0);
+        let x = area.x + (area.w - w) / 2.0;
+        crate::view::ui_text(frame, app, x, row, label, chrome.dim, area);
+        return;
+    }
+    let scroll = app.agents.sidebar_scroll.round();
+    let root = app.editor.root().map(std::path::Path::to_path_buf);
+    let current = app.editor.active().and_then(|d| d.path.clone());
+    for (i, (path, change)) in files.into_iter().enumerate() {
+        let y = area.y + i as f32 * step - scroll;
+        let row = Rect::new(
+            area.x + SIDE_PAD,
+            y,
+            (area.w - 2.0 * SIDE_PAD).max(0.0),
+            row_h,
+        );
+        if row.intersect(area).h <= 0.0 {
+            continue;
+        }
+        let target = AgentTarget::OpenChanged(path.clone());
+        let is_cur = current.as_ref() == Some(&path);
+        if is_cur {
+            frame.rect_clipped(row, 7.0, chrome.sel, area);
+        } else if app.pointer.hover == Hover::Agent(target.key()) {
+            frame.rect_clipped(row, 7.0, chrome.hover, area);
+        }
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let letter = change.letter().to_string();
+        let small = Font::ui(app.fonts.ui_small);
+        let letter_w = frame.measure(small, &letter);
+        let change_color = crate::view::workspace::sidebar::git_color(&app.palette, change);
+        let right = row.right() - 10.0;
+        crate::view::ui_text_small(frame, app, right - letter_w, row, &letter, change_color, area);
+        let name_right = right - letter_w - 8.0;
+        let cy = row.y + row.h / 2.0;
+        let x = crate::view::draw_file_icon(frame, app, (row.x + 10.0, cy), &name, area);
+        let shown = truncate_text(frame, Font::ui(app.fonts.ui), &name, (name_right - x - 6.0).max(0.0));
+        let text_color = if is_cur { chrome.ink } else { chrome.mute };
+        let end = crate::view::ui_text(frame, app, x + 6.0, row, &shown, text_color, area);
+        let dir = (path.parent())
+            .map(|dir| root.as_ref().and_then(|r| dir.strip_prefix(r).ok()).unwrap_or(dir))
+            .map_or_else(String::new, |dir| dir.to_string_lossy().into_owned());
+        if name_right - end > 40.0 && !dir.is_empty() {
+            let dir = truncate_text(frame, small, &dir, name_right - end - 6.0);
+            crate::view::ui_text_small(frame, app, end + 6.0, row, &dir, chrome.dim, area);
+        }
+        app.hits.agents.push((row.intersect(area), target));
+    }
+    let (at, height) = (app.agents.sidebar_scroll, app.agents.sidebar_content_h);
+    if let Some(thumb) = scrollbar_thumb(area, at, height) {
+        let look = app.scrollbar_look(ScrollArea::AgentsSidebar, 0, at, Some(area));
+        crate::view::draw_thumb(frame, &app.palette, thumb, look);
     }
 }
 
@@ -845,7 +843,7 @@ fn machine_dot_color(app: &App, machine: &str) -> Color {
 }
 
 fn build_groups(app: &App) -> Vec<SidebarGroup> {
-    let ws_pairs = app.agents_rail_workspaces_canon();
+    let ws_pairs = app.agents_workspaces_canon();
     let hc_workspaces = app.state.agents.hc_workspaces.clone();
     let machines = app.hc_all_machines();
     let all_terms: Vec<Terminal> = {
@@ -885,7 +883,7 @@ fn build_groups(app: &App) -> Vec<SidebarGroup> {
                 key: cur_root
                     .as_ref()
                     .map_or_else(|| "current".into(), |p| p.to_string_lossy().into_owned()),
-                title: scope_title(app),
+                title: app.agent_scope_title(),
                 owner_root: cur_root,
                 remote_dot: None,
                 diff_badge: None,

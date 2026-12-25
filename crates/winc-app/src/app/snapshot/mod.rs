@@ -628,7 +628,7 @@ pub(super) fn click(app: &mut App, (x, y): (f32, f32)) {
 ///
 /// zlib 流只使用存储块（stored block，每块最多 `0xffff` 字节），无需压缩库；截图文件体积因此较大，
 /// 但测试场景可以接受。
-fn write_png(path: &Path, image: &Snapshot) -> std::io::Result<()> {
+pub(super) fn write_png(path: &Path, image: &Snapshot) -> std::io::Result<()> {
     let (w, h) = (image.width as usize, image.height as usize);
     let mut raw = Vec::with_capacity((w * 4 + 1) * h);
 

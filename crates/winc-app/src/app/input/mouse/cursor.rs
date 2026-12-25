@@ -291,8 +291,7 @@ impl App {
             } else {
                 CursorIcon::ColResize
             }
-        } else if self.agents.panel_resizing.is_some()
-            || matches!(
+        } else if matches!(
                 self.pointer.drag,
                 Drag::Splitter { .. }
                     | Drag::LogDivider { .. }
@@ -304,7 +303,6 @@ impl App {
             || matches!(
                 self.pointer.hover,
                 Hover::Splitter
-                    | Hover::AgentPanelDivider
                     | Hover::Log(crate::app::git::log::LogTarget::Divider)
                     | Hover::Log(crate::app::git::log::LogTarget::BranchesEdge)
                     | Hover::Log(crate::app::git::log::LogTarget::AuthorEdge)

@@ -49,8 +49,6 @@ pub(crate) enum ScrollTarget {
     Debug(DebugPane),
     /// 侧栏 Agent 列表。
     AgentsSidebar,
-    /// 派发树右侧面板。
-    AgentsTreePanel,
     /// 问题面板的列表。
     Problems,
     /// 全局搜索的结果列表。
@@ -279,8 +277,6 @@ impl App {
             ScrollTarget::Table
         } else if self.in_log_files(x, y) {
             ScrollTarget::LogFiles
-        } else if self.agents_dispatch_panel_visible() && self.agents.panel_area.contains(x, y) {
-            ScrollTarget::AgentsTreePanel
         } else if l.editor.contains(x, y)
             && let Some(doc) = self.editor.active()
         {
@@ -429,7 +425,6 @@ impl App {
             | ScrollTarget::LogRail
             | ScrollTarget::LogFiles => self.scroll_pane_by(target, dy),
             ScrollTarget::AgentsSidebar => self.agents_scroll_sidebar(-dy),
-            ScrollTarget::AgentsTreePanel => self.agents_scroll_panel(-dy),
         }
         if target.moves_rows() {
             self.set_hover(self.hover_at(self.pointer.mouse.0, self.pointer.mouse.1));

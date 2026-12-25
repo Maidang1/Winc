@@ -17,6 +17,10 @@ impl App {
             self.sync_snippet();
         }
         self.sync_editor_terminal_focus();
+        self.sync_workbench_tint();
+        if self.agents_enabled() {
+            self.keep_session_first();
+        }
         self.track_recent_tabs();
         self.note_terminal_tab_position();
         self.sync_project_offer();
@@ -81,24 +85,17 @@ impl App {
         };
         let (panel, shown) = (self.panels.sidebar.width, self.sidebar_shown());
         let sidebar_views = self.sidebar_view_count();
-        if self.agents_rail_visible() {
-            let rail_w = self.agents_rail_width();
-            self.layout = Layout::compute(
-                (w - rail_w).max(0.0),
+        if self.workbench_shown() {
+            // 状态行在主卡片里面，侧栏通高贴边，主卡片四周留出统一边距。
+            self.layout = Layout::compute_workbench(
+                w,
                 h,
                 panel,
                 shown,
                 rows,
                 self.gutter_width(),
-                status_height,
-                ((self.left_end() - rail_w).max(0.0), sidebar_views),
+                self.left_end(),
             );
-            // Noel 列表中侧栏模式栏不再放折叠按钮，标签直接从卡片左边 TAB_INSET 开始。
-            self.layout.sidebar_button = Rect::default();
-            let tabs_x = self.layout.top_bar.x + TAB_INSET;
-            self.layout.tabs.x = tabs_x;
-            self.layout.tabs.w = (self.layout.top_bar.right() - 8.0 - tabs_x).max(0.0);
-            self.layout.shift_right(rail_w);
         } else {
             self.layout = Layout::compute(
                 w,
@@ -116,6 +113,18 @@ impl App {
         self.layout.minimap_row_height = (MINIMAP_ROW * scale).floor().max(2.0) / scale;
 
         self.place_git_and_plugin_panels();
+        if self.workbench_shown() {
+            let status = if self.status_bar_shown() || self.vim_prompt_open() {
+                STATUS_HEIGHT
+            } else {
+                0.0
+            };
+            self.layout.place_shell_footer();
+            self.layout.place_card_status(status);
+            if self.panels.sidebar.view == SidebarView::Files {
+                self.layout.place_shell_changed();
+            }
+        }
         self.place_terminal();
         self.place_docked_outline();
         self.place_window_controls();
@@ -138,7 +147,7 @@ impl App {
         self.sync_plugin_buttons();
         // 快速打开面板至少显示一行，最多显示 `PICKER_MAX_ROWS` 行，且不能延伸到状态栏。
         if self.overlays.picker.open {
-            let top = TOP_BAR_END;
+            let top = self.layout.top_bar.bottom();
             let room = (h - status_height - top - BAR_HEIGHT - 2.0 * PICKER_PAD - 16.0).max(0.0);
             let most = ((room / PICKER_ROW).floor() as usize).clamp(1, PICKER_MAX_ROWS);
             self.layout
@@ -156,6 +165,7 @@ impl App {
             self.layout.picker.y = bottom - self.layout.picker.h;
         }
 
+        self.sync_list_scroll();
         self.place_open_editors();
         self.place_sections();
         self.place_outline();
@@ -164,7 +174,8 @@ impl App {
         if matches!(
             self.panels.sidebar.view,
             SidebarView::Agents | SidebarView::Search | SidebarView::Plugin(_)
-        ) {
+        ) || self.changed_list_shown()
+        {
             let tree = self.layout.tree;
             self.layout.tree = Rect::new(tree.x, tree.y, 0.0, 0.0);
         }
@@ -193,39 +204,21 @@ impl App {
         self.place_minimap();
     }
 
-    /// 启用 Agent 模块且当前窗格顶栏贴着编辑区右边缘时，在标签栏右端预留「并排」与折叠后「派发树」按钮宽度。
+    /// 可以并排（或正在并排）时，在最右边窗格的标签栏右端留出「并排」按钮。
     fn place_agent_top_controls(&mut self) {
-        self.agents.top_bar_controls_w = 0.0;
-        if !self.agents_enabled() {
+        self.layout.shell.split = Rect::default();
+        if !self.can_split_session() && !self.session_split_active() {
             return;
         }
-        let card_right = self.editor_card().right();
-        if (self.layout.top_bar.right() - card_right).abs() > 2.0 {
+        let bar = self.layout.tabs;
+        let at_right = self.panes.rects.is_empty()
+            || (self.layout.editor.right() - self.editor_card().right()).abs() <= 2.0;
+        if !at_right || bar.w < BUTTON * 4.0 {
             return;
         }
-        let mut reserved = 0.0_f32;
-        let has_changes =
-            self.active_agent_changes_badge().is_some() || self.agents_side_by_side_active();
-        if has_changes {
-            let side_w = if winc_i18n::t!("agents-side-by-side").is_ascii() {
-                116.0
-            } else {
-                72.0
-            };
-            reserved += side_w + 6.0;
-        }
-        if let Some((total, need, ..)) = self.visible_agent_tree_stats()
-            && total > 1
-            && !self.any_agent_dispatch_panel_visible()
-        {
-            let digits = if need > 0 { need } else { total };
-            let extra = if digits >= 10 { 8.0 } else { 0.0 };
-            reserved += 44.0 + extra + 6.0;
-        }
-        if reserved > 0.0 && self.layout.tabs.w > reserved + TAB_WIDTH_MIN {
-            self.agents.top_bar_controls_w = reserved;
-            self.layout.tabs.w = (self.layout.tabs.w - reserved).max(0.0);
-        }
+        let y = bar.y + (bar.h - BUTTON) / 2.0;
+        self.layout.shell.split = Rect::new(bar.right() - BUTTON, y, BUTTON, BUTTON);
+        self.layout.tabs.w -= BUTTON + TAB_GAP;
     }
 
     /// 当前标签是终端或日志时，在标签栏右端留出「移至面板」按钮；Agent 终端不显示此按钮。
@@ -422,6 +415,26 @@ impl App {
                 }
             }
         }
+        // 右边的面板占去一栏以后，状态行只到主卡片的右边。
+        if self.workbench_shown() && self.layout.top_bar.w > 0.0 {
+            self.layout.status.w = self.layout.top_bar.w;
+        }
+    }
+
+    /// 工作台的主卡片：标签栏、编辑区、下面的面板和状态行合在一起；圆角只修整它的四角。
+    pub(crate) fn workbench_card(&self) -> Rect {
+        let card = self.editor_card();
+        let mut bottom = card.bottom();
+        for dock in [self.layout.terminal, self.layout.other_terminal] {
+            let below = dock.h > 0.0 && dock.w > 0.0 && dock.y >= card.bottom();
+            if below && (dock.x - card.x).abs() < 1.0 {
+                bottom = bottom.max(dock.bottom());
+            }
+        }
+        if self.layout.status.h > 0.0 {
+            bottom = bottom.max(self.layout.status.bottom());
+        }
+        Rect::new(card.x, card.y, card.w, bottom - card.y)
     }
 
     /// 按露出比例和最大化进度划出面板的卡片与可拖动的间距。
@@ -438,8 +451,16 @@ impl App {
                 Rect::default(),
             );
         }
+        // 工作台里下面的面板在主卡片以内：与编辑区只隔一条线，不再是另一张卡片。
+        let inside = self.workbench_shown() && !right;
+        let space = if inside { 1.0 } else { ISLAND_GAP };
+        let status = if self.workbench_shown() {
+            self.layout.status.h
+        } else {
+            0.0
+        };
         let l = &mut self.layout;
-        let gap = if shown < 1.0 { 0.0 } else { ISLAND_GAP };
+        let gap = if shown < 1.0 { 0.0 } else { space };
         let (card, divider) = if right {
             let room = l.editor.w - terminal::EDITOR_MIN_WIDTH - ISLAND_GAP;
             if room < terminal::MIN_WIDTH {
@@ -457,13 +478,14 @@ impl App {
             // 查找条贴着编辑区右边。
             l.search.x -= shrink;
             let top = l.top_bar.y;
-            let h = l.editor.bottom() - top;
+            // 状态行在主卡片里，右边的面板是另一张卡片，一直伸到底。
+            let h = l.editor.bottom() + status - top;
             (
                 Rect::new(l.editor.right() + ISLAND_GAP, top, w, h),
                 Rect::new(l.editor.right(), top, gap, h),
             )
         } else {
-            let room = l.editor.h - terminal::EDITOR_MIN - ISLAND_GAP;
+            let room = l.editor.h - terminal::EDITOR_MIN - space;
             if room < terminal::MIN_HEIGHT {
                 return (Rect::default(), Rect::default());
             }
@@ -472,13 +494,17 @@ impl App {
                 _ => terminal::DEFAULT_HEIGHT,
             };
             let h = h.clamp(terminal::MIN_HEIGHT, room);
-            let shrink = ((h + ISLAND_GAP) * shown).round();
+            let shrink = ((h + space) * shown).round();
             for rect in [&mut l.editor, &mut l.gutter, &mut l.text] {
                 rect.h = (rect.h - shrink).max(0.0);
             }
             (
-                Rect::new(l.editor.x, l.editor.bottom() + ISLAND_GAP, l.editor.w, h),
-                Rect::new(l.editor.x, l.editor.bottom(), l.editor.w, gap),
+                Rect::new(l.editor.x, l.editor.bottom() + space, l.editor.w, h),
+                if inside && gap > 0.0 {
+                    Rect::new(l.editor.x, l.editor.bottom() - 3.0, l.editor.w, 7.0)
+                } else {
+                    Rect::new(l.editor.x, l.editor.bottom(), l.editor.w, gap)
+                },
             )
         };
         // 最大化、还原途中：编辑区按平常的大小排好不动，面板在平常的位置和整栏之间伸缩，

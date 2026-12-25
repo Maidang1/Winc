@@ -37,6 +37,11 @@ impl App {
         let top = card.y - window.y;
         let right = window.right() - card.right();
         let bottom = window.bottom() - card.bottom();
+        let fallback = if self.workbench_shown() {
+            9.0
+        } else {
+            RADIUS_ISLAND
+        };
         // 卡片可能因舍入越出窗口边缘不到半个逻辑像素，仍按贴边处理。
         let corner = |outer: f32, dx: f32, dy: f32| {
             let outer = outer / zoom;
@@ -44,7 +49,7 @@ impl App {
             if outer > 0.0 && near(dx) && near(dy) {
                 (outer - dx.max(dy).max(0.0)).max(outer * MIN_CONCENTRIC)
             } else {
-                RADIUS_ISLAND
+                fallback
             }
         };
         let [top_left, top_right, bottom_right, bottom_left] = self.window.corner_radii;

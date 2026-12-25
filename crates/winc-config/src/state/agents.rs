@@ -1,5 +1,5 @@
-//! Agent 看板与工作区栏的持久化状态：已看过的记录、每个工作区的派发树面板开关与宽度、
-//! 工作区栏顺序，以及现场中保存的 agent 终端地址。
+//! Agent 工作台的持久化状态：已看过的记录、每个工作区停在哪个列表、底色和并排比例、
+//! 工作区的顺序，以及现场中保存的 agent 终端地址。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -55,10 +55,12 @@ impl HcWorkspace {
 pub struct AgentsState {
     /// 已看过的节点记录：`(address, created_ms, turn)`，按最近更新排在末尾。
     pub seen: Vec<(String, u64, u64)>,
-    /// 各工作区的派发树面板是否展开。
-    pub panel_open: BTreeMap<PathBuf, bool>,
-    /// 各工作区的派发树面板宽度（逻辑像素）。
-    pub panel_width: BTreeMap<PathBuf, f32>,
+    /// 各工作区的侧栏是否停在文件列表；没有记录时停在 Agent 列表。
+    pub sidebar_files: BTreeMap<PathBuf, bool>,
+    /// 各工作区使用的底色序号；键是本机路径，或 `hc:机器/路径` 形式的远端工作区。
+    pub tint: BTreeMap<String, u8>,
+    /// 各工作区「会话 + 代码」并排时会话所占的比例。
+    pub split_ratio: BTreeMap<PathBuf, f32>,
     /// 固定在左侧工作区栏中的 HC 远端工作区。
     pub hc_workspaces: Vec<HcWorkspace>,
 }
@@ -68,8 +70,9 @@ impl AgentsState {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.seen.is_empty()
-            && self.panel_open.is_empty()
-            && self.panel_width.is_empty()
+            && self.sidebar_files.is_empty()
+            && self.tint.is_empty()
+            && self.split_ratio.is_empty()
             && self.hc_workspaces.is_empty()
     }
 
@@ -127,15 +130,22 @@ impl AgentsState {
         }
     }
 
-    /// 记录工作区 `root` 的派发树面板是否展开。
-    pub fn set_panel_open(&mut self, root: &Path, open: bool) {
-        self.panel_open.insert(root.to_path_buf(), open);
+    /// 记录工作区 `root` 的侧栏停在文件列表（`files`）还是 Agent 列表。
+    pub fn set_sidebar_files(&mut self, root: &Path, files: bool) {
+        self.sidebar_files.insert(root.to_path_buf(), files);
     }
 
-    /// 记录工作区 `root` 的派发树面板宽度。
-    pub fn set_panel_width(&mut self, root: &Path, width: f32) {
-        if width.is_finite() && width > 0.0 {
-            self.panel_width.insert(root.to_path_buf(), width);
+    /// 记录工作区 `key` 使用的底色序号。
+    pub fn set_tint(&mut self, key: &str, swatch: u8) {
+        if !key.is_empty() {
+            self.tint.insert(key.to_owned(), swatch);
+        }
+    }
+
+    /// 记录工作区 `root` 并排时会话所占的比例。
+    pub fn set_split_ratio(&mut self, root: &Path, ratio: f32) {
+        if ratio > 0.0 && ratio < 1.0 {
+            self.split_ratio.insert(root.to_path_buf(), ratio);
         }
     }
 }
@@ -208,30 +218,21 @@ pub(super) fn read_agents_state(root: &BTreeMap<String, Json>) -> AgentsState {
         seen.drain(0..drop_n);
     }
 
-    let panel_open = obj
-        .get("panelOpen")
-        .and_then(Json::as_object)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|(k, v)| (!k.is_empty()).then_some((PathBuf::from(k), v.as_bool()?)))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let panel_width = obj
-        .get("panelWidth")
-        .and_then(Json::as_object)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|(k, v)| {
-                    let w = v.as_number().filter(|n| n.is_finite() && *n > 0.0)? as f32;
-                    (!k.is_empty()).then_some((PathBuf::from(k), w))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    // 旧版的派发树面板（`panelOpen`、`panelWidth`）已经去掉：读到时忽略，不再写入。
+    let sidebar_files = read_map(obj, "sidebarFiles", |v| v.as_bool())
+        .map(|(k, v)| (PathBuf::from(k), v))
+        .collect();
+    let tint = read_map(obj, "tint", |v| {
+        let n = v.as_number()?;
+        (n.fract() == 0.0 && (0.0..=255.0).contains(&n)).then_some(n as u8)
+    })
+    .collect();
+    let split_ratio = read_map(obj, "splitRatio", |v| {
+        let n = v.as_number()? as f32;
+        (n > 0.0 && n < 1.0).then_some(n)
+    })
+    .map(|(k, v)| (PathBuf::from(k), v))
+    .collect();
 
     let mut hc_workspaces = Vec::new();
     for item in obj
@@ -265,10 +266,28 @@ pub(super) fn read_agents_state(root: &BTreeMap<String, Json>) -> AgentsState {
 
     AgentsState {
         seen,
-        panel_open,
-        panel_width,
+        sidebar_files,
+        tint,
+        split_ratio,
         hc_workspaces,
     }
+}
+
+/// 读取 `obj` 中名为 `name` 的对象的各项；键为空或 `value` 不认识的项跳过。
+fn read_map<T>(
+    obj: &BTreeMap<String, Json>,
+    name: &str,
+    value: impl Fn(&Json) -> Option<T>,
+) -> std::vec::IntoIter<(String, T)> {
+    let mut out = Vec::new();
+    if let Some(items) = obj.get(name).and_then(Json::as_object) {
+        for (k, v) in items.iter().filter(|(k, _)| !k.is_empty()) {
+            if let Some(v) = value(v) {
+                out.push((k.clone(), v));
+            }
+        }
+    }
+    out.into_iter()
 }
 
 /// 把 [`AgentsState`] 序列化为 JSON 对象；为空时返回 `None`。
@@ -291,21 +310,29 @@ pub(super) fn agents_state_json(state: &AgentsState) -> Option<Json> {
             .collect();
         fields.push(("seen", Json::Array(entries)));
     }
-    if !state.panel_open.is_empty() {
+    if !state.sidebar_files.is_empty() {
         let map = state
-            .panel_open
+            .sidebar_files
             .iter()
-            .map(|(p, open)| (p.to_string_lossy().into_owned(), Json::Bool(*open)))
+            .map(|(p, files)| (p.to_string_lossy().into_owned(), Json::Bool(*files)))
             .collect();
-        fields.push(("panelOpen", Json::Object(map)));
+        fields.push(("sidebarFiles", Json::Object(map)));
     }
-    if !state.panel_width.is_empty() {
+    if !state.tint.is_empty() {
         let map = state
-            .panel_width
+            .tint
             .iter()
-            .map(|(p, w)| (p.to_string_lossy().into_owned(), Json::Number(f64::from(*w))))
+            .map(|(k, swatch)| (k.clone(), Json::Number(f64::from(*swatch))))
             .collect();
-        fields.push(("panelWidth", Json::Object(map)));
+        fields.push(("tint", Json::Object(map)));
+    }
+    if !state.split_ratio.is_empty() {
+        let map = state
+            .split_ratio
+            .iter()
+            .map(|(p, r)| (p.to_string_lossy().into_owned(), Json::Number(f64::from(*r))))
+            .collect();
+        fields.push(("splitRatio", Json::Object(map)));
     }
     if !state.hc_workspaces.is_empty() {
         let entries = state
@@ -362,8 +389,10 @@ mod tests {
         );
         state.agents.mark_seen("t1", 100, 1);
         state.agents.mark_seen("t1", 100, 3);
-        state.agents.set_panel_open(Path::new("/repo/a"), false);
-        state.agents.set_panel_width(Path::new("/repo/a"), 320.0);
+        state.agents.set_sidebar_files(Path::new("/repo/a"), true);
+        state.agents.set_split_ratio(Path::new("/repo/a"), 0.375);
+        state.agents.set_split_ratio(Path::new("/repo/b"), 1.5);
+        state.agents.set_tint("/repo/a", 3);
 
         let mut session = crate::Session {
             folder: PathBuf::from("/repo/a"),
@@ -376,14 +405,10 @@ mod tests {
         let parsed = State::parse(&state.to_json());
         assert_eq!(parsed.workspaces, state.workspaces);
         assert_eq!(parsed.agents.seen, vec![("t1".into(), 100, 3)]);
-        assert_eq!(
-            parsed.agents.panel_open.get(Path::new("/repo/a")),
-            Some(&false)
-        );
-        assert_eq!(
-            parsed.agents.panel_width.get(Path::new("/repo/a")),
-            Some(&320.0)
-        );
+        assert_eq!(parsed.agents.sidebar_files, state.agents.sidebar_files);
+        assert_eq!(parsed.agents.split_ratio, state.agents.split_ratio);
+        assert_eq!(parsed.agents.split_ratio.len(), 1);
+        assert_eq!(parsed.agents.tint.get("/repo/a"), Some(&3));
         assert_eq!(
             parsed.session_for(Path::new("/repo/a")).unwrap().agents,
             vec!["t7", "t9"]

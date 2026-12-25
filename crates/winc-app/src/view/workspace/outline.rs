@@ -81,9 +81,13 @@ pub(in crate::view) fn draw_sections(app: &mut App, frame: &mut Frame<'_>) {
 /// 延伸到这里，由底色遮住。
 fn draw_base(app: &App, frame: &mut Frame<'_>, section: Rect) -> Rect {
     let clip = app.layout.sidebar.intersect(section);
-    frame.surface_clipped(section, 0.0, app.palette.sidebar_bg, clip);
+    crate::view::agents::shell::fill_tinted_band(app, frame, section, clip);
+    let p = &*app.palette;
+    let chrome = app
+        .workbench_shown()
+        .then(|| crate::view::agents::shell::WorkbenchChrome::of(p));
     let line = Rect::new(section.x, section.y, section.w, 1.0);
-    frame.rect_clipped(line, 0.0, app.palette.separator, clip);
+    frame.rect_clipped(line, 0.0, chrome.map_or(p.separator, |c| c.line), clip);
     clip
 }
 
@@ -108,12 +112,15 @@ fn draw_title(
     hovered: bool,
 ) {
     let p = &*app.palette;
+    let chrome = app
+        .workbench_shown()
+        .then(|| crate::view::agents::shell::WorkbenchChrome::of(p));
     if hovered {
         let shade = Rect::new(band.x, band.y + 1.0, band.w, band.h - 2.0);
-        frame.rect_clipped(shade, RADIUS_ROW, p.hover, clip);
+        frame.rect_clipped(shade, RADIUS_ROW, chrome.map_or(p.hover, |c| c.hover), clip);
     }
     let center = (band.x + ARROW, band.y + band.h / 2.0);
-    icons::chevron_turned(frame, center, 6.0, share * FRAC_PI_2, p.text_dim, clip);
+    icons::chevron_turned(frame, center, 6.0, share * FRAC_PI_2, chrome.map_or(p.text_dim, |c| c.dim), clip);
     let size = app.fonts.ui_small;
     let title = ellipsize(frame, title, size, (band.w - TITLE - 8.0).max(0.0));
     label(
@@ -122,7 +129,7 @@ fn draw_title(
         size,
         (band.x + TITLE, band),
         &title,
-        p.text_muted,
+        chrome.map_or(p.text_muted, |c| c.mute),
         clip,
     );
 }

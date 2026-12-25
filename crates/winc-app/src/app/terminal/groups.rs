@@ -511,8 +511,9 @@ impl App {
                 let document = group.editor.filter(|_| group.shown)?;
                 self.editor_terminal_pane(document)
                     .filter(|pane| {
+                        // 会话两侧的留白也算在终端上：点在那里同样得到焦点。
                         let area = if focused_doc == Some(document) {
-                            self.editor_terminal_area()
+                            self.layout.editor
                         } else {
                             pane.editor
                         };

@@ -45,7 +45,11 @@ use winc_theme::SCROLLBAR_HIT;
 ///   [`outline::draw_sections`]）、全局搜索
 ///   面板、提交视图或插件的侧栏页面。
 pub(in crate::view) fn draw_sidebar(app: &mut App, frame: &mut Frame<'_>) {
-    panel::draw_view_tabs(app, frame);
+    if app.workbench_shown() {
+        crate::view::agents::shell::draw_shell(app, frame);
+    } else {
+        panel::draw_view_tabs(app, frame);
+    }
     if app.panels.sidebar.view != SidebarView::Files {
         app.hits.plugin_sidebar.clear();
     }
@@ -86,6 +90,11 @@ pub(in crate::view) fn draw_sidebar(app: &mut App, frame: &mut Frame<'_>) {
     }
 
     draw_project_header(app, frame);
+    crate::view::agents::sidebar::draw_changed_toggle(app, frame);
+    if app.changed_list_shown() {
+        crate::view::agents::sidebar::draw_changed_files(app, frame);
+        return;
+    }
     open_editors::draw_open_editors(app, frame);
     draw_tree(app, frame);
     if !app.outline_docked() {
@@ -202,7 +211,12 @@ impl ContextBar {
         ContextBar {
             project,
             opened,
-            left: app.layout.sidebar_header.x + 8.0,
+            left: app.layout.sidebar_header.x
+                + if app.workbench_shown() {
+                    winc_layout::agents::shell::SIDE_PAD
+                } else {
+                    8.0
+                },
             project_w,
             tag,
         }
@@ -714,17 +728,38 @@ fn draw_tree_entry(
         _ => label_x + view.width,
     };
     let overflows = label_overflows(tree, label_end);
-    let pill = tree_row_pill(row, overflows);
+    let wb = app.workbench_shown();
+    let pill = if wb {
+        let pad = winc_layout::agents::shell::SIDE_PAD;
+        let (y, h) = (row.y + 1.0, row.h - 2.0);
+        if overflows {
+            (Rect::new(row.x + pad, y, row.w - pad, h), [7.0, 0.0, 0.0, 7.0])
+        } else {
+            (Rect::new(row.x + pad, y, row.w - 2.0 * pad, h), [7.0; 4])
+        }
+    } else {
+        tree_row_pill(row, overflows)
+    };
 
     let focused = app.focus == Focus::Tree;
     let retracting = !expand && view.progress < 1.0 && label_x + view.width > tree.right() - 12.0;
-    let background = if retracting {
+    let chrome = wb.then(|| crate::view::agents::shell::WorkbenchChrome::of(p));
+    let background = if let Some(c) = chrome {
+        if selected {
+            Some(c.sel)
+        } else if hovered {
+            Some(c.hover)
+        } else {
+            None
+        }
+    } else if retracting {
         retracting_color(p, selected, focused, view.progress)
     } else {
         row_color(p, selected, focused, hovered)
     };
     if !selected && shows_current(app, entry) {
-        frame.rect_clipped(pill.0, pill.1, p.current_file, clip);
+        let fill = chrome.map_or(p.current_file, |c| c.sel);
+        frame.rect_clipped(pill.0, pill.1, fill, clip);
     }
     if let Some(color) = background {
         frame.rect_clipped(pill.0, pill.1, color, clip);
@@ -822,7 +857,7 @@ fn draw_tree_entry(
     // 收回途中名字还连着编辑区上方那一段，到最后才淡出，名字不会先变暗、再缩回来。
     let reach = NAME_FADE * stage(view.progress, FADE_FROM, 1.0);
     if cut && !expand && reach > 0.0 {
-        let fills = (p.sidebar_bg, background);
+        let fills = (crate::view::agents::shell::tint_at(app, row.y + row.h / 2.0), background);
         place.fade_end(app, frame, (text_right, reach), fills);
     }
 
@@ -878,7 +913,7 @@ fn draw_sticky(
         frame.shadow(header, 0.0, 6.0, 0.0, p.shadow, Some(covered));
 
         for s in sticky.iter().rev() {
-            frame.surface_clipped(s.rect, 0.0, p.sidebar_bg, tree);
+            crate::view::agents::shell::fill_tinted_band(app, frame, s.rect, tree);
             draw_tree_entry(
                 app,
                 frame,
@@ -991,12 +1026,16 @@ fn shows_current(app: &App, entry: &Entry) -> bool {
 /// 文件树中的行与放不下时在编辑区上方继续绘制的部分共用该颜色，使两段颜色连续。
 fn tree_entry_color(app: &App, entry: &Entry) -> Color {
     let p = &app.palette;
+    let chrome = app
+        .workbench_shown()
+        .then(|| crate::view::agents::shell::WorkbenchChrome::of(p));
     let color = match app.file_change(&entry.path) {
         Some(change) => git_color(p, change),
         // 被 Git 忽略或插件标为不受版本管理的条目（`target/`、`node_modules/` 及其中的项）
         // 用淡色绘制，表示其不受版本控制。
-        None if app.file_ignored(&entry.path) => p.text_dim,
-        None => p.text,
+        None if app.file_ignored(&entry.path) => chrome.map_or(p.text_dim, |c| c.dim),
+        None if shows_current(app, entry) => chrome.map_or(p.text, |c| c.ink),
+        None => chrome.map_or(p.text, |c| c.mute),
     };
     // 剪切了、还没粘贴的项绘制得更淡；合并显示的目录逐级判断（见 `draw_chain`）。
     if entry.chain().is_empty() && app.link.shared.cut_files.borrow().contains(&entry.path) {
@@ -1016,6 +1055,15 @@ pub(in crate::view) fn draw_sidebar_button(app: &App, frame: &mut Frame<'_>) {
     let open = app.sidebar_open();
 
     let hovered = app.pointer.hover == Hover::SidebarButton;
-    draw_button(frame, p, button, app.layout.window, hovered, false);
-    icons::sidebar(frame, center(button), open, p.text_muted, button);
+    if app.workbench_shown() {
+        let chrome = crate::view::agents::shell::WorkbenchChrome::of(p);
+        if hovered {
+            frame.rect_clipped(button, 8.0, chrome.wash2, app.layout.window);
+        }
+        let color = if hovered { p.text } else { p.text_muted };
+        icons::sidebar(frame, center(button), open, color, button);
+    } else {
+        draw_button(frame, p, button, app.layout.window, hovered, false);
+        icons::sidebar(frame, center(button), open, p.text_muted, button);
+    }
 }

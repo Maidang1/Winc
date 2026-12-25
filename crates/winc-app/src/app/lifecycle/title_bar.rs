@@ -104,8 +104,16 @@ impl App {
         let window = self.layout.window;
         let top = if self.is_settings_window() {
             window.y + (winc_theme::SETTINGS_HEADER - BUTTON) / 2.0
+        } else if self.workbench_shown() {
+            winc_layout::agents::shell::WORKBENCH_GAP
+                + (winc_layout::agents::shell::WORKBENCH_TOP_BAR - BUTTON) / 2.0
         } else {
             ISLAND_MARGIN + (TOP_BAR - BUTTON) / 2.0
+        };
+        let margin = if self.workbench_shown() {
+            winc_layout::agents::shell::WORKBENCH_GAP
+        } else {
+            ISLAND_MARGIN
         };
         // 一组按钮的矩形：`x` 是这一组最左边一个按钮的左边缘。
         let group = |controls: &[WindowControl], x: f32| {
@@ -114,12 +122,12 @@ impl App {
         let shown = self.window.controls && !self.window.fullscreen;
         let buttons = &self.window.buttons;
         let right = (shown && !buttons.right.is_empty()).then(|| {
-            let x = window.right() - ISLAND_MARGIN - 6.0 - controls_width(buttons.right.len());
+            let x = window.right() - margin - 6.0 - controls_width(buttons.right.len());
             group(&buttons.right, x)
         });
         // 左端的按钮贴着窗口左上角，与右端到窗口右边缘的距离相同。
         let left = (shown && !buttons.left.is_empty())
-            .then(|| group(&buttons.left, window.x + ISLAND_MARGIN + 6.0));
+            .then(|| group(&buttons.left, window.x + margin + 6.0));
 
         let l = &mut self.layout;
         l.controls = right.unwrap_or_default();
@@ -161,15 +169,17 @@ impl App {
 
     /// 顶栏左端的窗口按钮（红绿灯或应用绘制的窗口按钮）的右端距窗口左边缘的距离（逻辑像素），
     /// 没有时为 0。只取决于本窗口的状态，`Layout::compute` 据此让出侧栏开关和标签的位置。
-    pub(in crate::app) fn left_end(&self) -> f32 {
+    pub(crate) fn left_end(&self) -> f32 {
         self.traffic_lights_end().max(self.left_controls_end())
     }
 
     /// 本窗口侧栏的最小宽度：左端有窗口按钮时比 [`MIN_PANEL_WIDTH`] 宽，见
     /// [`winc_layout::min_panel_width`]。
     pub(in crate::app) fn min_panel_width(&self) -> f32 {
-        if self.agents_rail_visible() {
-            return winc_layout::agent_min_panel_width();
+        if self.workbench_shown() {
+            let views = winc_layout::BASE_VIEWS.len();
+            return winc_layout::min_panel_width(self.left_end(), views)
+                .max(winc_layout::agent_min_panel_width());
         }
         winc_layout::min_panel_width(self.left_end(), self.sidebar_view_count())
     }

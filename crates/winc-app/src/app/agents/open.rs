@@ -112,28 +112,16 @@ impl App {
             .map(|(doc_id, _)| *doc_id)
     }
 
-    /// 收集当前所有打开的、但不属于 `target_address` 所在主 agent 树的终端与只读输出标签。
-    fn other_root_agent_documents(&self, target_address: &str) -> Vec<winc_editor::DocumentId> {
-        let hub = self.agents_hub();
-        let hub = hub.borrow();
-        let reg = hub.registry();
-        let target_root = winc_agent::tree::root_address(reg, target_address);
-        let mut out = Vec::new();
-        for doc in &self.editor.documents {
-            let addr = self
-                .agent_address_for_doc(doc.id)
-                .or_else(|| self.agents.output_docs.get(&doc.id).map(String::as_str));
-            if let Some(addr) = addr
-                && winc_agent::tree::root_address(reg, addr) != target_root
-            {
-                out.push(doc.id);
-            }
-        }
-        out
+    /// 收集打开着的、不是 `target_address` 的会话标签（agent 终端和最后输出）。
+    fn other_agent_documents(&self, target_address: &str) -> Vec<winc_editor::DocumentId> {
+        (self.editor.documents.iter())
+            .map(|doc| doc.id)
+            .filter(|&id| (self.session_address(id)).is_some_and(|addr| addr != target_address))
+            .collect()
     }
 
-    /// 打开或切到指定地址的 agent：同一主树内各自独立标签；切换主 agent 时关闭其他主树的标签。
-    /// 已结束的读取最后输出以独立只读标签显示。
+    /// 在会话标签里打开指定地址的 agent：会话标签只有一个，换 agent 时关闭上一个（只是断开连接，
+    /// agent 继续运行）。已结束的读取最后输出，以只读标签显示。
     pub(crate) fn open_agent(&mut self, address: &str) {
         if !self.agents_enabled() {
             return;
@@ -168,12 +156,12 @@ impl App {
             self.update_state(move |s| s.agents.mark_seen(&addr_owned, created_ms, turn));
         }
 
-        let other_roots = self.other_root_agent_documents(address);
+        let others = self.other_agent_documents(address);
 
         if let Some(doc_id) = self.find_agent_document(address) {
             self.focus_editor_terminal_document(doc_id);
-            if !other_roots.is_empty() {
-                self.close_tabs(other_roots);
+            if !others.is_empty() {
+                self.close_tabs(others);
             }
             self.refresh_visible_agent_changes();
             self.request_redraw();
@@ -198,29 +186,23 @@ impl App {
                     }
                 }
             }
-            if !other_roots.is_empty() {
-                self.close_tabs(other_roots);
+            if !others.is_empty() {
+                self.close_tabs(others);
             }
             self.refresh_visible_agent_changes();
             self.request_redraw();
             return;
         }
 
-        // 新 agent 标签在主（左侧）窗格末尾打开，避免挤进并排右侧的改动窗格或覆盖同树已有终端标签。
-        let target_pane = if self.editor.panes.is_split() {
-            self.editor
-                .panes
-                .tree
-                .panes()
-                .first()
-                .copied()
-                .unwrap_or(self.editor.panes.focused)
-        } else {
-            self.editor.panes.focused
+        // 会话标签放在会话所在的窗格（并排时的左边），排在标签栏最前。
+        let first = self.editor.panes.tree.panes().first().copied();
+        let target_pane = match self.agents.session_split.filter(|_| self.session_split_active()) {
+            Some(pane) => pane,
+            None => first.unwrap_or(self.editor.panes.focused),
         };
         let drop = TabDrop::Into {
             pane: target_pane,
-            at: None,
+            at: Some(0),
         };
 
         if let Some((_, _, _, false, title)) = info {
@@ -234,9 +216,10 @@ impl App {
             if let Some(idx) = self.editor.index_of(doc_id) {
                 self.activate_tab(idx);
             }
-            if !other_roots.is_empty() {
-                self.close_tabs(other_roots);
+            if !others.is_empty() {
+                self.close_tabs(others);
             }
+            self.keep_session_first();
             if let Some(req_id) = self.agents_hub().borrow_mut().request(
                 self.link.key,
                 RpcRequest::Read {
@@ -251,11 +234,11 @@ impl App {
         }
 
         self.open_agent_at(address, drop);
-        if !other_roots.is_empty() {
+        if !others.is_empty() {
             if self.find_agent_document(address).is_some() || !self.editor.panes.is_split() {
-                self.close_tabs(other_roots);
+                self.close_tabs(others);
             } else {
-                self.agents.pending_close_after_open.extend(other_roots);
+                self.agents.pending_close_after_open.extend(others);
             }
         }
         self.refresh_visible_agent_changes();
@@ -274,61 +257,30 @@ impl App {
         self.new_editor_agent_terminal(address.to_owned(), drop);
     }
 
-    /// 从派发树面板打开或切到指定 agent（每个终端使用独立标签，不相互覆盖）。
-    pub(crate) fn hop_agent(&mut self, address: &str) {
-        self.open_agent(address);
-    }
-
     /// 通过 `hc` 的 `terminal.run` 启动新 agent（固定 `no_parent: true`），返回地址后直接打开。
     pub(crate) fn launch_agent(&mut self, command: &str) {
+        self.launch_agent_with_task(command, None);
+    }
+
+    /// 启动新 agent，并把 `task` 作为开场的任务交给它；`task` 整段是一个参数，不按空格和引号拆开。
+    ///
+    /// 正在看远端工作区或机器时在远端启动。
+    pub(crate) fn launch_agent_with_task(&mut self, command: &str, task: Option<&str>) {
         if !self.agents_enabled() {
             return;
         }
         if let Some(ws) = self.agents.active_remote.clone() {
-            self.launch_on_hc_machine(&ws.machine, command, Some(ws.path));
+            self.run_agent(command, task, Some(ws.machine), Some(PathBuf::from(ws.path)));
             return;
         }
         if let super::AgentScope::Machine(machine) = self.agents.scope.clone() {
-            self.launch_on_hc_machine(&machine, command, None);
+            self.run_agent(command, task, Some(machine), None);
             return;
         }
-        self.ensure_agents_connected();
-        let mut argv = match winc_config::split_tool_command(command, None) {
-            Ok(argv) => argv,
-            Err(error) => {
-                self.notify(
-                    NoticeKind::Error,
-                    t!("agents-launch-failed", name = command, error = error),
-                );
-                return;
-            }
-        };
-        if argv.is_empty() {
-            return;
-        }
-        let base = argv[0].rsplit(['/', '\\']).next().unwrap_or(&argv[0]);
-        if base == "codex" && !argv.iter().any(|a| a == "--no-daemon") {
-            argv.insert(1, "--no-daemon".to_owned());
-        }
-        let cwd = self
-            .editor
-            .workspace
-            .as_ref()
+        let cwd = (self.editor.workspace.as_ref())
             .map(|w| w.root.clone())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let size = self.expected_agent_terminal_size(false);
-        let req = RpcRequest::Run(RunParams {
-            argv,
-            cwd: Some(cwd),
-            on: None,
-            size: Some((size.cols, size.rows)),
-            name: None,
-        });
-        if let Some(req_id) = self.agents_hub().borrow_mut().request(self.link.key, req) {
-            self.agents
-                .pending_launches
-                .insert(req_id, command.to_owned());
-        }
+        self.run_agent(command, task, None, Some(cwd));
     }
 
     /// 在指定 HC 远端机器上启动持久 shell 或 agent（`command` 为空表示默认 shell）。
@@ -341,42 +293,46 @@ impl App {
         if !self.agents_enabled() {
             return;
         }
-        self.ensure_agents_connected();
-        let trimmed = command.trim();
-        let mut argv = if trimmed.is_empty() {
-            Vec::new()
-        } else {
-            match winc_config::split_tool_command(trimmed, None) {
-                Ok(argv) => argv,
-                Err(error) => {
-                    self.notify(
-                        NoticeKind::Error,
-                        t!("agents-launch-failed", name = trimmed, error = error),
-                    );
-                    return;
-                }
-            }
-        };
-        if let Some(first) = argv.first() {
-            let base = first.rsplit(['/', '\\']).next().unwrap_or(first);
-            if base == "codex" && !argv.iter().any(|a| a == "--no-daemon") {
-                argv.insert(1, "--no-daemon".to_owned());
-            }
-        }
         let cwd = cwd
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        let size = self.expected_agent_terminal_size(false);
-        let label = if trimmed.is_empty() {
-            machine.to_owned()
-        } else {
-            format!("{machine}: {trimmed}")
+        self.run_agent(command, None, Some(machine.to_owned()), cwd);
+    }
+
+    /// 发送 `terminal.run`；`machine` 为 `None` 时在本机。`command` 为空表示默认 shell，只用于远端。
+    fn run_agent(
+        &mut self,
+        command: &str,
+        task: Option<&str>,
+        machine: Option<String>,
+        cwd: Option<PathBuf>,
+    ) {
+        self.ensure_agents_connected();
+        let command = command.trim();
+        let argv = match launch_argv(command, task) {
+            Ok(argv) => argv,
+            Err(error) => {
+                self.notify(
+                    NoticeKind::Error,
+                    t!("agents-launch-failed", name = command, error = error),
+                );
+                return;
+            }
         };
+        if argv.is_empty() && machine.is_none() {
+            return;
+        }
+        let label = match &machine {
+            Some(machine) if command.is_empty() => machine.clone(),
+            Some(machine) => format!("{machine}: {command}"),
+            None => command.to_owned(),
+        };
+        let size = self.expected_agent_terminal_size();
         let req = RpcRequest::Run(RunParams {
             argv,
             cwd,
-            on: Some(machine.to_owned()),
+            on: machine,
             size: Some((size.cols, size.rows)),
             name: None,
         });
@@ -503,6 +459,30 @@ impl App {
     }
 }
 
+/// 返回启动命令的参数：`command` 按命令行拆开，`task` 整段作为最后一个参数。
+///
+/// 任务以 `-` 开头时前面加 `--`，不会被当成选项。
+fn launch_argv(command: &str, task: Option<&str>) -> Result<Vec<String>, String> {
+    if command.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut argv = winc_config::split_tool_command(command, None)?;
+    let Some(first) = argv.first() else {
+        return Ok(argv);
+    };
+    let base = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    if base == "codex" && !argv.iter().any(|a| a == "--no-daemon") {
+        argv.insert(1, "--no-daemon".to_owned());
+    }
+    if let Some(task) = task.map(str::trim).filter(|t| !t.is_empty()) {
+        if task.starts_with('-') {
+            argv.push("--".to_owned());
+        }
+        argv.push(task.to_owned());
+    }
+    Ok(argv)
+}
+
 /// 统计 `address` 在注册表中的存活子孙数量（带防环保护）。
 pub(crate) fn count_live_descendants(reg: &winc_agent::Registry, address: &str) -> usize {
     let mut visited = std::collections::HashSet::new();
@@ -521,4 +501,18 @@ pub(crate) fn count_live_descendants(reg: &winc_agent::Registry, address: &str) 
         }
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launch_argv;
+
+    #[test]
+    fn task_stays_one_argument() {
+        let argv = launch_argv("claude --model opus", Some("修好 \"登录\" 的 bug")).unwrap();
+        assert_eq!(argv, ["claude", "--model", "opus", "修好 \"登录\" 的 bug"]);
+        let argv = launch_argv("codex", Some("-v 是什么")).unwrap();
+        assert_eq!(argv, ["codex", "--no-daemon", "--", "-v 是什么"]);
+        assert!(launch_argv("", None).unwrap().is_empty());
+    }
 }
