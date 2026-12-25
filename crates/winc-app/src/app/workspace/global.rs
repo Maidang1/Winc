@@ -486,18 +486,33 @@ impl App {
         self.request_redraw();
     }
 
-    /// 把侧栏切换到文件树，并把焦点交给文件树（`⇧⌘E`）；工作台里已经在文件列表时切回 Agent。
-    pub(in crate::app) fn show_files(&mut self) {
-        if self.workbench_shown() {
-            let on_files = self.panels.sidebar.visible
-                && self.panels.sidebar.view == SidebarView::Files;
-            if on_files {
-                self.show_list(SidebarView::Agents);
-                if self.focus == Focus::Tree {
-                    self.set_focus(Focus::Editor);
-                }
-                return;
+    /// 快捷键 `⇧⌘E`：显示文件列表；工作台里已经在文件列表时切回 Agent。
+    pub(in crate::app) fn toggle_files(&mut self) {
+        let on_files = self.workbench_shown()
+            && self.panels.sidebar.visible
+            && self.panels.sidebar.view == SidebarView::Files;
+        if on_files {
+            self.show_list(SidebarView::Agents);
+            if self.focus == Focus::Tree {
+                self.set_focus(Focus::Editor);
             }
+            return;
+        }
+        // 来回切换时保留「只看改动的文件」。
+        let changed_only = self.agents.changed_only;
+        self.show_files();
+        self.agents.changed_only = changed_only;
+    }
+
+    /// 把侧栏切换到文件树，并把焦点交给文件树；已经在文件树时留在那里。
+    ///
+    /// 定位、新建文件都要看得见文件树，因此退出「只看改动的文件」。
+    pub(in crate::app) fn show_files(&mut self) {
+        if std::mem::take(&mut self.agents.changed_only) {
+            // 定位随后按文件树的位置滚动。
+            self.relayout();
+        }
+        if self.workbench_shown() {
             self.show_list(SidebarView::Files);
         }
         self.set_sidebar_view(SidebarView::Files);

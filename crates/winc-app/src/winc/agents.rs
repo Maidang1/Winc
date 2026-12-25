@@ -10,14 +10,19 @@ impl Winc {
     /// 处理 `UserEvent::Agents`：更新注册表，投递 RPC 应答，刷新待恢复/待打开的 agent，
     /// 并在内容变化时请求相关窗口重绘。
     pub(super) fn handle_agents_event(&mut self) {
-        let changed = self.shared.agents.borrow_mut().drain();
+        let (changed, diff_stale) = {
+            let mut hub = self.shared.agents.borrow_mut();
+            (hub.drain(), hub.take_diff_stale())
+        };
         for slot in &mut self.windows {
             slot.app.receive_agents_responses();
             slot.app.flush_pending_agent_restore();
             slot.app.flush_pending_agent_open();
             if changed {
                 slot.app.sync_terminal_editor_titles();
-                slot.app.refresh_visible_agent_changes();
+                if diff_stale {
+                    slot.app.refresh_visible_agent_changes();
+                }
                 if slot.app.overlays.picker.open && slot.app.overlays.picker.hc_machines().is_some()
                 {
                     slot.app.hc_machines_picker_refresh();
@@ -98,7 +103,10 @@ impl Winc {
     /// 请求所有启用了 Agent 模块且需要刷新的窗口重绘。
     pub(super) fn redraw_agents_windows(&mut self) {
         for slot in &mut self.windows {
-            if slot.app.agents_enabled() && slot.app.agents_view_visible() {
+            if slot.app.agents_enabled()
+                && slot.app.agents_view_visible()
+                && !slot.app.presence().is_parked()
+            {
                 slot.app.request_redraw();
             }
         }

@@ -173,14 +173,21 @@ pub(crate) fn truncate_text(
     if ellipsis_w >= max_w {
         return ellipsis.to_owned();
     }
-    let mut out = String::new();
-    for ch in text.chars() {
-        out.push(ch);
-        if frame.measure(font, &out) + ellipsis_w > max_w {
-            out.pop();
-            break;
+    // 二分查找放得下的最长开头：逐字重量整段文字，标题越长越慢。
+    let ends: Vec<usize> = (text.char_indices())
+        .map(|(at, ch)| at + ch.len_utf8())
+        .collect();
+    let (mut fits, mut most) = (0, ends.len());
+    while fits < most {
+        let mid = (fits + most).div_ceil(2);
+        if frame.measure(font, &text[..ends[mid - 1]]) + ellipsis_w <= max_w {
+            fits = mid;
+        } else {
+            most = mid - 1;
         }
     }
+    let end = fits.checked_sub(1).map_or(0, |i| ends[i]);
+    let mut out = text[..end].to_owned();
     out.push('…');
     out
 }

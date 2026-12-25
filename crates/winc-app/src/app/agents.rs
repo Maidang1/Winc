@@ -4,6 +4,7 @@
 //! 其中的快照和连接状态，不各自保存 agent 状态。
 
 pub(crate) mod changes;
+pub(crate) mod derived;
 pub(crate) mod hub;
 pub(crate) mod input;
 pub(crate) mod list;
@@ -22,7 +23,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use winc_agent::{RequestId, SeenKey, SeenMap, State};
+use winc_agent::{RequestId, SeenKey, SeenMap};
 use winc_editor::DocumentId;
 use winc_layout::SidebarView;
 
@@ -215,6 +216,14 @@ pub(crate) struct AgentState {
     pub(crate) connected: bool,
     /// 下一次刷新用时文字的时刻；没有可见 agent 视图时为 `None`。
     pub(crate) next_elapsed_tick: Option<Instant>,
+    /// 上一个完整帧里用时文字按哪个时刻写（毫秒）。
+    pub(crate) painted_ms: u64,
+    /// 下一次为正在运行的 agent 刷新改动行数的时刻，见 [`App::agent_changes_tick`]。
+    pub(crate) next_changes_tick: Option<Instant>,
+    /// 底栏工作区列表的缓存。
+    pub(crate) spaces_cache: derived::Cache<Vec<spaces::Space>>,
+    /// 侧栏分组的缓存。
+    pub(crate) groups_cache: derived::Cache<Vec<crate::view::agents::sidebar::SidebarGroup>>,
     /// 已看过的已完成/已退出节点：`(地址, 创建时间) -> turn`。
     pub(crate) seen: SeenMap,
     /// 鼠标按下时捕获的地址绑定目标与起始坐标。
@@ -256,8 +265,8 @@ pub(crate) struct AgentState {
     pub(crate) pending_reads: HashMap<RequestId, (DocumentId, String)>,
     /// 已退出 agent 对应的只读输出标签映射（切换主 agent 时一并关闭其他主树的输出标签）。
     pub(crate) output_docs: HashMap<DocumentId, String>,
-    /// 分栏异步附着新主 agent 标签后待关闭的其他主树标签。
-    pub(crate) pending_close_after_open: Vec<DocumentId>,
+    /// 切走后仍保持连接的会话标签，最久没看的在前（见 [`App::park_session`]）。
+    pub(crate) parked: Vec<DocumentId>,
     /// 等待用户确认结束的节点地址。
     pub(crate) pending_kill: Option<String>,
     /// 正在等待 `terminal.kill` / `terminal.interrupt` 应答的请求说明。
@@ -290,6 +299,10 @@ impl Default for AgentState {
             pending_restore: Vec::new(),
             connected: false,
             next_elapsed_tick: None,
+            next_changes_tick: None,
+            painted_ms: 0,
+            spaces_cache: derived::Cache::default(),
+            groups_cache: derived::Cache::default(),
             seen: SeenMap::new(),
             pressed: None,
             fold: HashMap::new(),
@@ -310,7 +323,7 @@ impl Default for AgentState {
             pending_launches: HashMap::new(),
             pending_reads: HashMap::new(),
             output_docs: HashMap::new(),
-            pending_close_after_open: Vec::new(),
+            parked: Vec::new(),
             pending_kill: None,
             pending_actions: HashMap::new(),
             pending_machine_add: None,
@@ -621,6 +634,10 @@ impl App {
     pub(in crate::app) fn open_agent_addresses(&self) -> Vec<String> {
         let mut out = Vec::new();
         for at in 0..self.terminal.group_count() {
+            // 切走的会话只是留着连接，不算打开着。
+            if (self.terminal.editor_at(at)).is_some_and(|id| self.editor.is_detached(id)) {
+                continue;
+            }
             for tab in self.terminal.group_tabs(at) {
                 if let Some(addr) = tab.agent.as_ref()
                     && !out.contains(addr)
@@ -674,23 +691,6 @@ impl App {
     /// 当前窗口是否正在显示需要随时间或事件刷新的 agent 视图。
     pub(crate) fn agents_view_visible(&self) -> bool {
         self.panels.sidebar.visible || self.visible_agent_address().is_some()
-    }
-
-    /// 当前可见的 agent 视图中是否存在处于 `Working` 状态、需要驱动旋转动画的节点。
-    pub(in crate::app) fn agents_spinning(&self) -> bool {
-        if !self.agents_enabled() || !self.agents_view_visible() || !self.animations_on() {
-            return false;
-        }
-        let hub = self.agents_hub();
-        let hub = hub.borrow();
-        let reg = hub.registry();
-        if self.panels.sidebar.visible && self.panels.sidebar.view == SidebarView::Agents {
-            return reg.iter().any(|t| {
-                winc_agent::tree::is_candidate(t, reg.terminals()) && t.state() == State::Working
-            });
-        }
-        self.visible_agent_address()
-            .is_some_and(|addr| reg.get(&addr).is_some_and(|t| t.state() == State::Working))
     }
 
     /// 当前激活编辑器终端对应的 agent 地址；非 agent 终端时返回 `None`。
@@ -750,6 +750,9 @@ impl App {
         }
         self.agents.connected = false;
         self.agents.next_elapsed_tick = None;
+        for id in std::mem::take(&mut self.agents.parked) {
+            self.discard_parked_session(id);
+        }
         self.agents_hub().borrow_mut().leave(self.link.key);
     }
 
@@ -833,7 +836,7 @@ impl App {
         if self.frame.presented >= 1 && !self.window.hidden && !self.agents.connected {
             self.ensure_agents_connected();
         }
-        if !self.agents_view_visible() {
+        if !self.agents_view_visible() || self.presence().is_parked() {
             self.agents.next_elapsed_tick = None;
             return None;
         }
@@ -1171,9 +1174,9 @@ mod tests {
         app.terminal.tabs.push(tab);
         assert_eq!(app.agent_address_for_doc(first_doc), Some("t1"));
 
-        // 打开子 agent：会话标签换成它，t1 只断开连接。
+        // 打开子 agent：它的终端建好以前会话标签仍是 t1，中间不露出文件标签。
         app.open_agent("t1_child");
-        assert!(app.editor.document(first_doc).is_none());
+        assert_eq!(app.session_doc(), Some(first_doc));
         assert!(
             app.terminal
                 .want_attach
@@ -1203,8 +1206,11 @@ mod tests {
             .expect("exited root t3 should create a tracked output tab");
         assert!(app.editor.document(out_doc).is_some());
 
-        // 再切回 t1：关闭 t3 的只读输出标签，普通文件标签依然保留。
+        assert!(app.editor.is_detached(first_doc));
+
+        // 再切回 t1：显示原来的终端，关闭 t3 的只读输出标签，普通文件标签依然保留。
         app.open_agent("t1");
+        assert_eq!(app.session_doc(), Some(first_doc));
         assert!(app.editor.document(out_doc).is_none());
         assert!(app.editor.document(file_doc).is_some());
     }

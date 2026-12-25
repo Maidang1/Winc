@@ -531,7 +531,7 @@ impl App {
     /// 生效，在命令面板里选「关闭标签页」不会关闭窗口。焦点在 Git 面板中时关闭的是面板中的日志。
     pub(in crate::app) fn keyboard_action(&self, action: Action) -> Action {
         if action == Action::CloseTab
-            && self.editor.documents.is_empty()
+            && !self.editor.has_tabs()
             && !self.git_panel_focused()
         {
             Action::CloseWindow

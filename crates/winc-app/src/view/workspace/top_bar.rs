@@ -933,6 +933,7 @@ fn draw_tab(
                         );
                     }
                     _ => {
+                        app.note_agent_spinner(crate::view::agents::sidebar::spinner_rect(mark_at), view);
                         crate::view::agents::sidebar::draw_soft_spinner(
                             frame,
                             chrome.dot,

@@ -230,3 +230,27 @@ fn wrapped_scroll_survives_switching_between_split_panes() {
     editor.focus_pane(first);
     assert_eq!(editor.active().unwrap().scroll_line, 20.0);
 }
+
+#[test]
+fn a_detached_tab_keeps_its_document_and_can_come_back() {
+    let mut editor = editor();
+    let all = ids(&editor);
+    let id = editor.active().unwrap().id;
+    editor.detach_tab(id);
+    assert!(editor.is_detached(id));
+    assert!(editor.document(id).is_some());
+    assert_eq!(editor.tab_count(), all.len() - 1);
+    assert_ne!(editor.active().unwrap().id, id);
+
+    let index = editor.bring(editor.index_of(id).unwrap());
+    assert_eq!(editor.documents[index].id, id);
+    assert!(!editor.is_detached(id));
+
+    // 唯一的标签也可以去掉：文档还在，但没有标签开着。
+    for tab in editor.tabs().iter().map(|d| d.id).collect::<Vec<_>>() {
+        editor.detach_tab(tab);
+    }
+    assert!(!editor.has_tabs());
+    assert_eq!(editor.active, None);
+    assert_eq!(editor.documents.len(), all.len());
+}

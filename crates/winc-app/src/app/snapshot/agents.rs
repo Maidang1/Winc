@@ -103,6 +103,124 @@ fn hit_center(app: &App, pred: impl Fn(&AgentTarget) -> bool) -> (f32, f32) {
 }
 
 #[test]
+fn spinner_redraws_only_its_own_area_and_keeps_hits() {
+    let mut app = setup_active_dispatch_app(false);
+    app.show_agents_sidebar();
+    app.relayout();
+    paint(&mut app);
+    // 出现时的动画画完以后才会局部重画。
+    for _ in 0..200 {
+        if !app.animating() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        app.request_redraw();
+        app.paint_now();
+    }
+    assert!(!app.animating());
+    app.request_redraw();
+    app.paint_now();
+    let hits = app.hits.agents.len();
+    let tabs = app.hits.tabs.len();
+    let pixels = |app: &App| {
+        let renderer = app.frame.renderer.as_ref().unwrap();
+        renderer.snapshot().unwrap().pixels.clone()
+    };
+    let before = pixels(&app);
+
+    // 整帧之后的几帧，不论渲染器是否还要整窗画，点击范围都不重复。
+    for _ in 0..3 {
+        app.frame.dirty = false;
+        let areas = app.spin_for_test();
+        assert!(!areas.is_empty());
+        assert!(areas.iter().all(|r| r.w < 20.0), "{areas:?}");
+        app.paint_now();
+        assert!(app.last_frame_was_partial());
+        assert_eq!(app.hits.agents.len(), hits);
+        assert_eq!(app.hits.tabs.len(), tabs);
+        assert!(pixels(&app) == before);
+    }
+
+    // 还有别的重画请求时画整帧。
+    app.request_redraw();
+    app.spin_for_test();
+    app.paint_now();
+    assert!(!app.last_frame_was_partial());
+}
+
+#[test]
+fn terminal_output_redraws_only_the_changed_rows() {
+    use winc_pty::protocol::{Frame, FromHelper, Line};
+
+    let line = |text: String| Line {
+        text: text.into(),
+        ..Line::default()
+    };
+    let mut app = setup_active_dispatch_app(false);
+    for (row, slot) in app.terminal.tabs[0].rows.iter_mut().take(10).enumerate() {
+        *slot = line(format!("line {row}"));
+    }
+    paint(&mut app);
+    for _ in 0..200 {
+        if !app.animating() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        app.request_redraw();
+        app.paint_now();
+    }
+    assert!(!app.animating());
+    app.request_redraw();
+    app.paint_now();
+    let pixels = |app: &App| {
+        let renderer = app.frame.renderer.as_ref().unwrap();
+        renderer.snapshot().unwrap().pixels.clone()
+    };
+    let before = pixels(&app);
+
+    let tab = &app.terminal.tabs[0];
+    let frame = Frame {
+        cols: tab.size.cols,
+        rows: tab.rows.len() as u16,
+        lines: vec![(3, line("changed".into()))],
+        cursor: tab.cursor,
+        modes: tab.modes,
+        history: tab.history,
+        ..Frame::default()
+    };
+    let (id, cursor) = (tab.id, tab.cursor.row);
+    app.terminal_message(FromHelper::Frame { tab: id, frame });
+    let area = app.terminal_change(id, &[3], true).unwrap();
+    let rows = f32::from(cursor.abs_diff(3) + 2);
+    assert!(area.1.h <= rows * app.fonts.terminal_line_height, "{area:?}");
+
+    app.frame.dirty = false;
+    app.redraw_terminal_for_test(area);
+    app.paint_now();
+    assert!(app.last_frame_was_partial());
+    let partial = pixels(&app);
+    assert!(partial != before);
+    app.frame.renderer.as_mut().unwrap().invalidate();
+    app.request_redraw();
+    app.paint_now();
+    assert!(!app.last_frame_was_partial());
+    assert!(partial == pixels(&app));
+
+    // 屏幕滚动时重画整个终端，仍然不画整窗。
+    let scrolled = app.terminal_change(id, &[], false).unwrap();
+    assert!(scrolled.1.h > area.1.h);
+}
+
+#[test]
+fn agent_title_animation_does_not_change_the_visible_state() {
+    let mut app = setup_active_dispatch_app(false);
+    app.terminal.tabs[0].set_title("* working".into());
+    let before = app.terminal.visible_state();
+    app.terminal.tabs[0].set_title("+ working".into());
+    assert_eq!(app.terminal.visible_state(), before);
+}
+
+#[test]
 fn agents_sidebar_renders_waiting_banner_roots_and_exited_fold_light_and_dark() {
     let mut shots = Vec::new();
     for dark in [false, true] {
@@ -749,4 +867,70 @@ fn workbench_preview_renders_all_states_light_and_dark() {
         save(&app, "light-collapsed.png");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn switching_agents_keeps_the_previous_session_connected() {
+    use winc_pty::protocol::ToHelper;
+
+    let mut app = setup_active_dispatch_app(false);
+    let dir = sample_folder("agents-switch-parked");
+    let log = app.attach_recording_helper(&dir);
+    let first = app.session_doc().unwrap();
+
+    // 第一次打开 t67：新建一个连接，t66 藏起来但不断开。
+    app.open_agent("t67");
+    app.relayout();
+    let second = app.find_agent_document("t67").expect("t67 应已打开");
+    assert_eq!(app.session_doc(), Some(second));
+    assert!(app.editor.is_detached(first));
+    assert_eq!(app.open_agent_addresses(), ["t67"]);
+
+    // 来回切换：显示原来的终端，不再新建，也不断开。
+    for (address, doc, other) in [("t66", first, second), ("t67", second, first)] {
+        app.open_agent(address);
+        app.relayout();
+        assert_eq!(app.editor.active().map(|d| d.id), Some(doc));
+        assert_eq!(app.active_agent_address().as_deref(), Some(address));
+        assert!(app.editor.is_detached(other));
+        assert_eq!(app.session_tab_index(), Some(0));
+    }
+    let sent = app.sent_to_helper(&log);
+    let spawned = sent.iter().filter(|m| matches!(m, ToHelper::Spawn { .. }));
+    assert_eq!(spawned.count(), 1);
+    assert!(!sent.iter().any(|m| matches!(m, ToHelper::Close { .. })));
+
+    // 藏着的 t66 断开以后再打开：重新连接。
+    let at = app.editor_terminal_group(first).unwrap();
+    app.terminal.groups[at].tabs[0].ended = Some(crate::app::terminal::TabEnd::Disconnected);
+    app.open_agent("t66");
+    app.relayout();
+    assert!(app.editor.document(first).is_none());
+    assert_eq!(app.active_agent_address().as_deref(), Some("t66"));
+    let sent = app.sent_to_helper(&log);
+    let spawned = sent.iter().filter(|m| matches!(m, ToHelper::Spawn { .. }));
+    assert_eq!(spawned.count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn parked_sessions_are_limited() {
+    let mut app = setup_active_dispatch_app(false);
+    let dir = sample_folder("agents-parked-limit");
+    app.attach_recording_helper(&dir);
+    let terms: Vec<_> = (66..80)
+        .map(|i| mk_term(&format!("t{i}"), None, "/repo", "working", i, true))
+        .collect();
+    app.agents_hub().borrow_mut().replace_for_test(terms, 2);
+    for i in 66..80 {
+        app.open_agent(&format!("t{i}"));
+        app.relayout();
+    }
+    // 最久没看的先断开，最近的仍连着。
+    assert_eq!(app.agents.parked.len(), 8);
+    assert!(app.find_agent_document("t66").is_none());
+    assert!(app.find_agent_document("t78").is_some());
+    assert_eq!(app.active_agent_address().as_deref(), Some("t79"));
+    assert_eq!(app.terminal.tab_count(), 9);
 }

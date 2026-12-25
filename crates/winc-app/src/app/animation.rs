@@ -532,6 +532,7 @@ impl App {
     /// 存在显示链接时，由显示链接在下一次屏幕刷新时唤醒界面；否则按计时器，
     /// 在本帧开始时刻 `started` 之后经过一个 `frame_interval` 唤醒。
     pub(super) fn schedule_frame(&mut self, started: Instant) {
+        self.schedule_agent_spin(started);
         let animating = self.animating();
         #[cfg(any(target_os = "macos", windows))]
         if let Some(link) = &mut self.frame.display_link {
@@ -672,7 +673,6 @@ impl App {
             || self.http_animating()
             || self.plugin_buttons_spinning()
             || self.plugin_settings_animating()
-            || self.agents_spinning()
             || ((self.git.branch.running.is_some()
                 || self.git.branch.finished.is_some()
                 || self.commit_refreshing()

@@ -614,7 +614,7 @@ impl App {
             ToggleSidebar => self.toggle_sidebar(),
             CollapseAllFolders => self.run_tree_tool(winc_layout::TreeTool::CollapseAll),
             FocusSidebar => self.focus_sidebar(),
-            ShowFiles => self.show_files(),
+            ShowFiles => self.toggle_files(),
             IncreaseFontSize => self.step_font_size(Some(true)),
             DecreaseFontSize => self.step_font_size(Some(false)),
             ResetFontSize => self.step_font_size(None),

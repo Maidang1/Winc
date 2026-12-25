@@ -21,7 +21,7 @@ use crate::app::agents::{AgentScope, AgentTarget};
 use crate::app::{App, Hover, ScrollArea};
 
 /// 一个侧栏分组的数据。
-struct SidebarGroup {
+pub(crate) struct SidebarGroup {
     key: String,
     title: String,
     owner_root: Option<PathBuf>,
@@ -125,12 +125,18 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
     );
     app.agents.sidebar_area = list_area;
     let query_lower = app.agents.query.text().trim().to_lowercase();
-    let groups = build_groups(app);
+    let key = app.agent_lists_key();
+    let groups = (app.agents.groups_cache).get_or(key, || build_groups(app));
     let show_headers = app.agents.scope == AgentScope::All;
     let active_addr = app
         .active_agent_address()
         .or_else(|| app.agents.current_address.clone());
-    let now = now_ms();
+    // 只重画图标时用时文字不更新：它只有一部分在重画的范围里。
+    let partial = app.frame.incremental.partial;
+    if !partial {
+        app.agents.painted_ms = now_ms();
+    }
+    let now = app.agents.painted_ms;
     let spin_turn = if cfg!(test) || !app.animations_on() {
         0.0
     } else {
@@ -257,6 +263,10 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
                     row.h,
                 );
                 if rect.intersect(list_area).h <= 0.0 {
+                    continue;
+                }
+                // 选中行的阴影超出行的范围，留出余量。
+                if partial && !frame.damaged(rect.inset(-8.0, -8.0)) {
                     continue;
                 }
                 match &row.kind {
@@ -592,6 +602,9 @@ fn draw_agent_row(
         } else {
             line.y + line.h / 2.0
         };
+        if mark_weight == Weight::Running {
+            app.note_agent_spinner(spinner_rect((right - MARK_INSET, mark_y)), clip);
+        }
         right = draw_mark(
             frame,
             paint,
@@ -650,6 +663,9 @@ fn draw_agent_row(
     });
 }
 
+/// 状态标记的中心到右端的距离（逻辑像素）。
+const MARK_INSET: f32 = 6.0;
+
 /// 在 `right` 左边绘制极简状态标记，返回名称可用到的右端。
 fn draw_mark(
     frame: &mut Frame<'_>,
@@ -659,7 +675,7 @@ fn draw_mark(
     (right, cy): (f32, f32),
 ) -> f32 {
     let (chrome, clip) = (paint.chrome, paint.clip);
-    let at = (right - 6.0, cy);
+    let at = (right - MARK_INSET, cy);
     match weight {
         Weight::Need => {
             draw_need_dot(frame, chrome, at, matches!(state, State::Error), clip);
@@ -705,6 +721,15 @@ pub(in crate::view) fn draw_need_dot(
     }
 }
 
+/// 旋转指示器圆弧中线的半径和线宽（逻辑像素）。
+const SPINNER: (f32, f32) = (4.75, 1.5);
+
+/// 中心在 `(cx, cy)` 的旋转指示器占的范围。
+pub(in crate::view) fn spinner_rect((cx, cy): (f32, f32)) -> Rect {
+    let r = SPINNER.0 + SPINNER.1 / 2.0;
+    Rect::new(cx - r, cy - r, r * 2.0, r * 2.0)
+}
+
 /// 绘制中性灰的细线旋转指示器（四分之一圆弧，与设计稿一致）。
 pub(in crate::view) fn draw_soft_spinner(
     frame: &mut Frame<'_>,
@@ -713,17 +738,17 @@ pub(in crate::view) fn draw_soft_spinner(
     turn: f32,
     clip: Rect,
 ) {
-    let r = 4.75;
+    let (r, width) = SPINNER;
     frame.stroke_rounded(
         Rect::new(cx - r, cy - r, r * 2.0, r * 2.0),
         r,
-        StrokeStyle::new(1.5),
+        StrokeStyle::new(width),
         dot_ink.alpha(0.16),
         clip,
     );
     let angle = -std::f32::consts::FRAC_PI_2 + turn * std::f32::consts::TAU;
     let arc = cpui_render::Stroke::Arc(cx, cy, r, angle, angle + std::f32::consts::FRAC_PI_2);
-    frame.stroke(&[arc], 1.5, dot_ink.alpha(0.60), clip);
+    frame.stroke(&[arc], width, dot_ink.alpha(0.60), clip);
 }
 
 /// 绘制「只看改动的文件」一行；数量为 0 时仍可点击，便于退出。

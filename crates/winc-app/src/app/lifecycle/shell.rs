@@ -68,6 +68,9 @@ pub(crate) struct WindowShell {
     corners_supported: bool,
 }
 
+/// 工作区停放多久后释放文件监视和缓存（取自调参）：短于它的来回切换不重建。
+const PARK_RELEASE_DELAY: Duration = Duration::from_secs(45);
+
 impl App {
     /// 移交系统窗口外壳前提交输入法组字、结束拖动和弹层、暂停显示链接。
     fn prepare_for_shell_transfer(&mut self) {
@@ -81,10 +84,6 @@ impl App {
         }
         self.ime.allowed = None;
         self.ime.last_area = None;
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            self.ime.last_focus = None;
-        }
 
         self.cancel_touch();
         self.cancel_chord();
@@ -254,16 +253,23 @@ impl App {
         }
     }
 
-    /// 停放工作区时的资源策略：保留标签、撤销历史、未保存内容、终端与自动备份；
-    /// 暂停文件监视与 Git 定时刷新，标记 LSP 为空闲，释放图片与缩略图缓存。
+    /// 停放工作区：标记 LSP 为空闲，其余资源先留着，停放满 [`PARK_RELEASE_DELAY`] 再释放
+    /// （[`App::release_parked`]），来回切换时不必反复重建。
     pub(crate) fn on_park(&mut self) {
+        self.link.shared.lsp.borrow_mut().set_parked(self.link.key, true);
+        self.window.unseen_reclaim =
+            window::UnseenReclaim::Pending(Instant::now() + PARK_RELEASE_DELAY);
+    }
+
+    /// 停放一段时间后的资源策略：保留标签、撤销历史、未保存内容、终端与自动备份；
+    /// 停止文件监视与 Git 定时刷新，释放图片与缩略图缓存。
+    pub(super) fn release_parked(&mut self) {
         self.disk.watcher = None;
         self.disk.extra_watchers.clear();
         self.disk.changes_due = None;
         self.git.recheck_due = None;
         self.git.refresh_due = None;
         self.git.log_reload_due = None;
-        self.link.shared.lsp.borrow_mut().set_parked(self.link.key, true);
         self.preview.release_bitmaps();
         for preview in self.parked_previews_mut() {
             preview.release_bitmaps();
@@ -275,18 +281,24 @@ impl App {
         self.window.unseen_reclaim = window::UnseenReclaim::Reclaimed;
     }
 
-    /// 切回显示状态时的资源恢复：解除 LSP 停放标记、重启文件监视并补一次文件和 Git 刷新。
+    /// 切回显示状态时的资源恢复：解除 LSP 停放标记；资源已经释放时重启文件监视并补一次文件和
+    /// Git 刷新，监视一直没停时变化已由它报告，不再重查。
     pub(crate) fn on_unpark(&mut self) {
+        let kept = matches!(self.window.unseen_reclaim, window::UnseenReclaim::Pending(_))
+            && (self.disk.watcher.as_ref()).is_some_and(winc_editor::Watcher::reliable);
         self.link.shared.lsp.borrow_mut().set_parked(self.link.key, false);
         self.lsp_documents_changed();
         self.window.unseen_reclaim = window::UnseenReclaim::Visible;
-        self.watch_folder();
         self.watch_extra_folders();
-        self.check_disk();
-        if self.git.root.is_some() {
+        if !kept {
+            self.watch_folder();
+            self.check_disk();
+        }
+        if self.git.root.is_some() && !(kept && self.git_watched()) {
             self.git_refresh_status();
         }
         self.refresh_visible_agent_changes();
+        self.catch_up_terminals();
         self.request_redraw();
     }
 
@@ -296,7 +308,10 @@ impl App {
         self.load_run_configs_for_window();
         self.restore_terminal_for_window();
         self.restore_aux_for_window();
+        // 侧栏沿用上一个工作区的，不按这个工作区的现场收起。
+        let sidebar = self.sidebar_state();
         self.restore_sidebar_for_window();
+        self.adopt_sidebar(sidebar);
         if self.agents_enabled() {
             self.init_agents_sidebar();
         }
@@ -377,5 +392,20 @@ mod tests {
         assert!(!incoming.window.hidden);
         assert!(!incoming.has_pending_alerts());
         assert!(incoming.overlays.alert.is_some());
+    }
+
+    #[test]
+    fn parked_resources_are_released_only_after_a_while() {
+        let mut app = make_app();
+        app.set_presence(window::Presence::Parked);
+        app.on_park();
+        let now = Instant::now();
+        assert!(app.unseen_reclaim_tick(now).is_some());
+        assert!(matches!(
+            app.window.unseen_reclaim,
+            window::UnseenReclaim::Pending(_)
+        ));
+        assert!(app.unseen_reclaim_tick(now + PARK_RELEASE_DELAY * 2).is_none());
+        assert_eq!(app.window.unseen_reclaim, window::UnseenReclaim::Reclaimed);
     }
 }

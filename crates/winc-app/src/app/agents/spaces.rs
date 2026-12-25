@@ -1,6 +1,7 @@
 //! 底栏圆点代表的工作区：本机目录、固定的 HC 目录和 HC 机器，以及它们的忙闲。
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use winc_agent::{MachineState, State, Terminal};
 use winc_config::HcWorkspace;
@@ -60,7 +61,12 @@ impl Space {
 
 impl App {
     /// 返回底栏的全部工作区，按显示顺序：所有工作区、本机目录、HC 目录、HC 机器。
-    pub(crate) fn agent_spaces(&self) -> Vec<Space> {
+    pub(crate) fn agent_spaces(&self) -> Rc<Vec<Space>> {
+        let key = self.agent_lists_key();
+        self.agents.spaces_cache.get_or(key, || self.build_spaces())
+    }
+
+    fn build_spaces(&self) -> Vec<Space> {
         let locals = self.agents_workspaces_canon();
         let remotes = self.state.agents.hc_workspaces.clone();
         let machines = self.hc_all_machines();

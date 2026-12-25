@@ -269,6 +269,25 @@ fn extract_task_from_argv(argv: &[String]) -> Option<String> {
     None
 }
 
+/// 去掉标题首尾空白和开头的转圈符号（如 `⠂ 修复换行`、`✳ 修复换行`）。
+///
+/// 程序运行时会不停更换这个符号，不去掉的话每换一次都算标题变化。符号后面没有空白时视为正文。
+#[must_use]
+pub fn strip_spinner(title: &str) -> &str {
+    let title = title.trim();
+    let mut chars = title.chars();
+    let spins = chars.next().is_some_and(|c| {
+        matches!(c, '\u{2800}'..='\u{28ff}' | '\u{25d0}'..='\u{25d3}' | '\u{25f4}'..='\u{25f7}')
+            || matches!(c, '·' | '✢' | '✳' | '✶' | '✻' | '✽')
+    });
+    let rest = chars.as_str().trim_start_matches('\u{fe0f}');
+    if spins && (rest.is_empty() || rest.starts_with(char::is_whitespace)) {
+        rest.trim_start()
+    } else {
+        title
+    }
+}
+
 /// 从启动参数中提取任务说明；目前仅对 `claude`、`codex` 识别，无法确定时返回 `None`。
 #[must_use]
 pub fn launch_task(term: &Terminal) -> Option<String> {
@@ -312,7 +331,7 @@ pub fn job(term: &Terminal) -> Option<String> {
     {
         return Some(t);
     }
-    if let Some(t) = clean(&term.title) {
+    if let Some(t) = clean(strip_spinner(&term.title)) {
         return Some(t);
     }
     term.status
@@ -336,7 +355,7 @@ pub fn task(term: &Terminal) -> String {
     {
         return t.to_owned();
     }
-    let title = term.title.trim();
+    let title = strip_spinner(&term.title);
     if !title.is_empty() {
         return title.to_owned();
     }
@@ -391,6 +410,17 @@ mod tests {
             exit_code: None,
             turn: 0,
         }
+    }
+
+    #[test]
+    fn strips_only_a_leading_spinner_from_titles() {
+        assert_eq!(strip_spinner("⠂ fix wrap"), "fix wrap");
+        assert_eq!(strip_spinner(" ✳ fix wrap "), "fix wrap");
+        assert_eq!(strip_spinner("✳\u{fe0f} fix wrap"), "fix wrap");
+        assert_eq!(strip_spinner("⠐"), "");
+        assert_eq!(strip_spinner("fix ✳ wrap"), "fix ✳ wrap");
+        assert_eq!(strip_spinner("·dot"), "·dot");
+        assert_eq!(strip_spinner("- list"), "- list");
     }
 
     #[test]

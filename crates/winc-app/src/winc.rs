@@ -971,8 +971,9 @@ impl Winc {
     fn next_wake(&mut self) -> Option<Instant> {
         let lsp = self.shared.lsp.borrow_mut().stop_idle(Instant::now());
         self.deliver_lsp();
+        let changes = (self.shared.agents.borrow_mut().changes).tick(Instant::now());
         let wakes = self.windows.iter_mut().filter_map(|slot| slot.app.tick());
-        wakes.chain(lsp).min()
+        wakes.chain(lsp).chain(changes).min()
     }
 }
 

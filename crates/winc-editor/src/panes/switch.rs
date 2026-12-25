@@ -188,6 +188,41 @@ impl Editor {
         }
     }
 
+    /// 把文档 `id` 从所有窗格的标签中去掉，文档本身留着，之后可以用 [`Self::bring`] 放回前台窗格。
+    ///
+    /// 其他窗格因此没有标签时连窗格一起去掉；前台窗格没有标签时由调用方处理（见
+    /// [`Self::drop_empty_pane`]）。文档不存在时不处理。
+    pub fn detach_tab(&mut self, id: DocumentId) {
+        let panes: Vec<PaneId> = (self.panes.others.iter())
+            .filter(|p| p.tabs.contains(&id))
+            .map(|p| p.id)
+            .collect();
+        for pane in panes {
+            self.remove_from_pane(pane, id);
+        }
+        let Some(index) = self.index_of(id).filter(|&i| i < self.panes.shown) else {
+            return;
+        };
+        let opener = self.panes.take_opener(self.panes.focused, id);
+        self.panes.shown -= 1;
+        let mut document = self.documents.remove(index);
+        document.forget_view(self.panes.focused);
+        self.documents.push(document);
+        self.page_moved(index, self.documents.len() - 1);
+        self.plugin_indices_changed(index);
+        self.after_close(index, opener);
+    }
+
+    /// 文档 `id` 是否开着但不是任何窗格的标签（见 [`Self::detach_tab`]）。
+    pub fn is_detached(&self, id: DocumentId) -> bool {
+        (self.index_of(id)).is_some_and(|i| i >= self.panes.shown) && !self.panes.elsewhere(id)
+    }
+
+    /// 是否有窗格开着标签；从窗格中去掉、只留着文档的不算（见 [`Self::detach_tab`]）。
+    pub fn has_tabs(&self) -> bool {
+        self.panes.shown > 0 || self.panes.others.iter().any(|p| !p.tabs.is_empty())
+    }
+
     /// 合并全部窗格：其他窗格的标签依次加到前台窗格的同组末尾（已有的不重复）。
     pub fn unsplit(&mut self) {
         let others = std::mem::take(&mut self.panes.others);

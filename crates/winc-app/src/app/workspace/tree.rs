@@ -144,6 +144,27 @@ impl App {
         self.update_state(move |state| state.panel_width = Some(width));
     }
 
+    /// 侧栏的（是否显示，宽度），切换工作区时交给下一个工作区（见 [`Self::adopt_sidebar`]）。
+    pub(crate) fn sidebar_state(&self) -> (bool, f32) {
+        (self.panels.sidebar.visible, self.panels.sidebar.width)
+    }
+
+    /// 沿用同一窗口里上一个工作区的侧栏：开关和宽度属于窗口，切换工作区时不变，也没有动画。
+    pub(crate) fn adopt_sidebar(&mut self, (visible, width): (bool, f32)) {
+        self.panels.sidebar.visible = visible;
+        self.panels.sidebar.width = width;
+        self.panels.sidebar.adopted = true;
+        self.settle_sidebar();
+    }
+
+    /// 侧栏直接到位，不播放展开、收起和切换视图的动画。
+    pub(crate) fn settle_sidebar(&mut self) {
+        self.panels.sidebar.motion = None;
+        self.panels.sidebar.view_slide = None;
+        self.relayout();
+        self.request_redraw();
+    }
+
     /// 侧栏是否处于显示状态（动画的目标状态）。
     pub(crate) fn sidebar_open(&self) -> bool {
         self.panels.sidebar.visible

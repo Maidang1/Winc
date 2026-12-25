@@ -210,6 +210,28 @@ mod tests {
     }
 
     #[test]
+    fn showing_files_stays_on_files_and_only_the_shortcut_toggles() {
+        let mut app = snapshot::blank_app(false);
+        app.config.terminal_enabled = Some(true);
+        app.config.agents_enabled = Some(true);
+        app.panels.sidebar.visible = true;
+        app.show_list(SidebarView::Files);
+        app.agents.changed_only = true;
+
+        // 定位当前文件等操作在文件列表里再次调用时，不能切到 Agent。
+        app.show_files();
+        assert_eq!(app.panels.sidebar.view, SidebarView::Files);
+        assert!(!app.agents.changed_only);
+
+        app.agents.changed_only = true;
+        app.toggle_files();
+        assert_eq!(app.panels.sidebar.view, SidebarView::Agents);
+        app.toggle_files();
+        assert_eq!(app.panels.sidebar.view, SidebarView::Files);
+        assert!(app.agents.changed_only);
+    }
+
+    #[test]
     fn two_lists_keep_their_own_scroll() {
         let mut app = snapshot::blank_app(false);
         app.config.terminal_enabled = Some(true);

@@ -8,6 +8,9 @@ use winc_editor::Editor;
 use crate::app::{App, WindowPresence, font_set};
 use crate::bench::Bench;
 
+/// 新建工作区槽位时等待状态文件写完的上限：超过后先用宿主窗口内存中的状态，不让界面卡住。
+const STATE_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
 use super::{Place, Slot, Winc, WindowKey};
 
 /// 正在确认关闭一个宿主窗口及其全部停放工作区的进度。
@@ -71,6 +74,7 @@ impl Winc {
         }
         let from = (self.by_key(host_key))
             .map(|app| (app.own_space_index(), app.window_tint()));
+        let sidebar = self.by_key(host_key).map(|app| app.sidebar_state());
         let shell = self.by_key(host_key).and_then(App::take_window_shell);
         if let Some(app) = self.by_key(host_key) {
             app.on_park();
@@ -90,6 +94,10 @@ impl Winc {
             closing.host = target_key;
         }
         if let Some(app) = self.by_key(target_key) {
+            // 在装入窗口、排版之前换上，否则会先按原来的样子画一帧。
+            if let Some(sidebar) = sidebar {
+                app.adopt_sidebar(sidebar);
+            }
             if let Some(shell) = shell {
                 app.install_window_shell(shell);
             } else {
@@ -212,6 +220,7 @@ impl Winc {
                         .remember_hc_workspace(&ws.machine, &ws.path);
                 }
                 app.apply_remote_scope(scope);
+                app.settle_sidebar();
                 if !on_same_host {
                     app.raise();
                 }
@@ -228,13 +237,16 @@ impl Winc {
         if let Some(app) = self.by_key(new_key) {
             app.init_after_lazy_attach();
             app.apply_remote_scope(scope);
+            app.settle_sidebar();
             app.request_redraw();
         }
         Some(new_key)
     }
 
     /// 创建停放在 `host_key` 名下的空白 `App` 槽位（共享配置、主题与字体）。
-    fn create_parked_app(&mut self, host_key: WindowKey) -> Option<(WindowKey, App)> {
+    ///
+    /// 第三项为 `false` 时状态取自宿主窗口的内存，加入窗口列表后须在后台重读（[`App::reload_state`]）。
+    fn create_parked_app(&mut self, host_key: WindowKey) -> Option<(WindowKey, App, bool)> {
         let template = self.template.clone()?;
         let (config, fonts) = self
             .windows
@@ -257,10 +269,16 @@ impl Winc {
         let mut app = App::new(editor, proxy, Bench::off(), config, fonts, template.themes);
         app.watch_git_output();
         app.store.config_path = template.config_path;
-        winc_config::state_writer::flush();
-        app.state = (template.state_path.as_deref())
-            .map(State::load_from)
-            .unwrap_or_default();
+        let written = winc_config::state_writer::flush_within(STATE_WAIT);
+        let host = (self.windows.iter())
+            .find(|s| s.key == host_key)
+            .filter(|_| !written);
+        app.state = match host {
+            Some(host) => host.app.state.clone(),
+            None => (template.state_path.as_deref())
+                .map(State::load_from)
+                .unwrap_or_default(),
+        };
         app.vim_restore_history();
         app.git.commit.set_flat(!app.git_commit_tree_on());
         let sort = crate::app::CommitSort::from_key(&app.state.commit_sort);
@@ -275,7 +293,7 @@ impl Winc {
         app.store.state_path = template.state_path;
         app.backup.root = template.backup_root;
         app.set_presence(WindowPresence::Parked);
-        Some((key, app))
+        Some((key, app, written))
     }
 
     /// 懒加载创建一个停放在 `host_key` 名下的本机工作区槽位（不创建新系统窗口）。
@@ -284,9 +302,12 @@ impl Winc {
         host_key: WindowKey,
         root: PathBuf,
     ) -> Option<WindowKey> {
-        let (key, mut app) = self.create_parked_app(host_key)?;
+        let (key, mut app, fresh) = self.create_parked_app(host_key)?;
         app.open_folder_now(&root);
         self.add_with_place(key, app, Place::Parked { host: host_key });
+        if !fresh && let Some(app) = self.by_key(key) {
+            app.reload_state();
+        }
         Some(key)
     }
 
@@ -296,7 +317,7 @@ impl Winc {
         host_key: WindowKey,
         scope: crate::app::agents::AgentScope,
     ) -> Option<WindowKey> {
-        let (key, mut app) = self.create_parked_app(host_key)?;
+        let (key, mut app, fresh) = self.create_parked_app(host_key)?;
         if let crate::app::agents::AgentScope::RemoteWorkspace(ref ws) = scope {
             app.state
                 .agents
@@ -308,6 +329,9 @@ impl Winc {
         app.agents.slot_scope = Some(scope.clone());
         app.agents.scope = scope;
         self.add_with_place(key, app, Place::Parked { host: host_key });
+        if !fresh && let Some(app) = self.by_key(key) {
+            app.reload_state();
+        }
         Some(key)
     }
 
@@ -613,10 +637,11 @@ mod tests {
         assert!(winc.switch_workspace_slot(a, b));
         assert_eq!(winc.place_of(a), Some(Place::Parked { host: b }));
         assert_eq!(winc.place_of(b), Some(Place::Shown));
-        assert_eq!(
+        // 刚切走时先留着资源，过一段时间才释放。
+        assert!(matches!(
             winc.app(a).unseen_reclaim_for_test(),
-            UnseenReclaim::Reclaimed
-        );
+            UnseenReclaim::Pending(_)
+        ));
         assert!(winc.shared.lsp.borrow().is_parked_for_test(Some(a)));
         assert_eq!(
             winc.app(a)
@@ -693,6 +718,7 @@ mod tests {
         app_a.new_dirty_file_for_test("local only");
         app_a.set_presence(Presence::Shown);
         app_a.install_offscreen_for_test();
+        app_a.adopt_sidebar((true, 311.0));
         let a = winc.add_detached(app_a);
 
         let scope = crate::app::agents::AgentScope::Machine("cage".into());
@@ -704,6 +730,8 @@ mod tests {
         assert_eq!(winc.place_of(r), Some(Place::Shown));
         assert_eq!(winc.app(r).agents.slot_scope.as_ref(), Some(&scope));
         assert!(winc.app(r).is_remote_window());
+        // 侧栏跟着窗口走：远端槽位没有目录，也不先收起再展开。
+        assert_eq!(winc.app(r).sidebar_state(), (true, 311.0));
         assert!(!winc.app(r).is_blank());
         assert!(
             winc.app(r).editor.documents.is_empty(),
@@ -722,6 +750,7 @@ mod tests {
         let back = winc
             .switch_workspace_in(r, dir_a.path().to_path_buf())
             .expect("should switch back to local workspace slot");
+        assert_eq!(winc.app(a).sidebar_state(), (true, 311.0));
         assert_eq!(back, a);
         assert_eq!(winc.place_of(a), Some(Place::Shown));
         assert_eq!(winc.place_of(r), Some(Place::Parked { host: a }));

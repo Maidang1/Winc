@@ -389,7 +389,10 @@ fn draw_content(app: &mut App, frame: &mut Frame<'_>, focused: bool) {
     let bar = app.terminal_scrollbar().map(|(track, scroll, content)| {
         let thumb = scrollbar_thumb(track, scroll, content);
         let id = app.terminal.tab().map_or(0, |t| u64::from(t.id));
-        let look = app.scrollbar_look(ScrollArea::Terminal, id, scroll, thumb.map(|_| track));
+        // 跟着最新输出时，新增的行不算用户在滚动：否则输出不停，滚动条就不停淡入淡出，一直重画。
+        let following = (app.terminal.tab()).is_none_or(|t| t.scroll_position().0 <= 0.0);
+        let seen = if following { -1.0 } else { scroll };
+        let look = app.scrollbar_look(ScrollArea::Terminal, id, seen, thumb.map(|_| track));
         (thumb, look)
     });
     let Some(tab) = app.terminal.tab() else {
@@ -415,6 +418,7 @@ fn draw_content(app: &mut App, frame: &mut Frame<'_>, focused: bool) {
         .jump
         .and_then(|id| tab.blocks.iter().find(|b| b.id == id));
     let mut cursor_y = None;
+    let mut drawn_rows = Vec::new();
     // 色带和文字裁到内容区域：滚动时最上面和最下面的行只露出一部分。
     let view = app.terminal_view();
     let band_clip = Rect::new(card.x, view.y, card.w, view.h);
@@ -439,6 +443,13 @@ fn draw_content(app: &mut App, frame: &mut Frame<'_>, focused: bool) {
         };
         if number == tab.history.1 + u64::from(tab.cursor.row) {
             cursor_y = Some(y);
+        }
+        if number >= tab.history.1 {
+            drawn_rows.push((number, y));
+        }
+        // 只重画一部分时跳过碰不到的行；字形可能略微超出行高，留出余量。
+        if !frame.damaged(row.inset(0.0, -lh / 2.0)) {
+            continue;
         }
         let Some(line) = tab.line(number) else {
             continue;
@@ -502,6 +513,16 @@ fn draw_content(app: &mut App, frame: &mut Frame<'_>, focused: bool) {
             draw_outcome(app, frame, block, line, row, view);
         }
     }
+    app.note_terminal(crate::app::DrawnTerminal {
+        id: tab.id,
+        area: Rect::new(card.x, view.y, card.w, (card.bottom() - view.y).max(0.0)),
+        rows: drawn_rows,
+        line_height: lh,
+        history: tab.history,
+        viewport: tab.viewport(),
+        modes: tab.modes,
+        cursor_row: tab.cursor.visible.then_some(tab.cursor.row),
+    });
     if !tab.images.is_empty() {
         draw_images(frame, tab, grid, view, (cell, lh), (first, origin), false);
     }

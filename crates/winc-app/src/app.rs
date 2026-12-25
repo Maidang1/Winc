@@ -87,6 +87,7 @@ pub use lifecycle::title_bar::{WindowControl, WindowControls};
 pub(crate) use lifecycle::wallpaper::Layer as WallpaperLayer;
 use lifecycle::window::frame_interval;
 pub(crate) use lifecycle::window::Presence as WindowPresence;
+pub(crate) use lifecycle::damage::DrawnTerminal;
 #[cfg(test)]
 pub(crate) use lifecycle::window::UnseenReclaim;
 pub(crate) use plugins::rulers;

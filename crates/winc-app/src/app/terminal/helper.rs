@@ -188,7 +188,7 @@ impl App {
     /// 光标在空行行首藏够了（见 [`TermTab::settle`]）：画出来；返回下一次要醒来的时刻。
     pub(crate) fn terminal_settle_tick(&mut self, now: Instant) -> Option<Instant> {
         let mut due = None;
-        let mut redraw = false;
+        let mut settled = Vec::new();
         let t = &mut self.terminal;
         for at in 0..t.group_count() {
             if !t.group_shown(at) {
@@ -207,7 +207,7 @@ impl App {
                         due = earliest(due, Some(at));
                     } else {
                         tab.settle = None;
-                        redraw = true;
+                        settled.push(tab.id);
                     }
                 }
             };
@@ -216,10 +216,21 @@ impl App {
                 split.others.iter_mut().for_each(settle);
             }
         }
-        if redraw {
-            self.request_redraw();
+        if !settled.is_empty() {
+            let areas = (settled.iter())
+                .map(|&id| self.terminal_change(id, &[], true))
+                .collect();
+            self.redraw_terminals(areas);
         }
         due
+    }
+
+    /// 重画各终端变化的范围；`None` 表示有变化不能只重画一部分，此时重画整窗。
+    fn redraw_terminals(&mut self, areas: Option<Vec<(u16, Rect)>>) {
+        match areas {
+            Some(areas) => self.request_terminal_redraw(areas),
+            None => self.request_redraw(),
+        }
     }
 
     /// 开始、停止拖分隔条：拖的时候正在看的标签先把网格上面一屏的历史行取来（`TermTab::ahead`）。
@@ -932,6 +943,8 @@ impl App {
     pub(in crate::app) fn poll_terminal(&mut self) {
         let before = self.terminal.visible_state();
         let mut shown = false;
+        // 只有编辑区里的终端有新输出时，各终端变化的范围。
+        let mut areas: Option<Vec<(u16, Rect)>> = Some(Vec::new());
         loop {
             let Some(client) = &self.terminal.client else {
                 self.request_redraw();
@@ -939,21 +952,38 @@ impl App {
             };
             match client.poll() {
                 Poll::Message(message) => {
-                    shown |= self.terminal.message_is_shown(&message);
+                    let visible = self.terminal.message_is_shown(&message);
+                    shown |= visible;
+                    let mut output = None;
+                    if let FromHelper::Frame { tab, frame } = &message {
+                        self.terminal.caught_up(*tab);
+                        let rows: Vec<u16> = frame.lines.iter().map(|(row, _)| *row).collect();
+                        output = Some((*tab, rows, !frame.full && frame.scroll == 0));
+                    }
                     self.terminal_message(message);
+                    if visible {
+                        let area = output
+                            .and_then(|(id, rows, in_place)| self.terminal_change(id, &rows, in_place));
+                        areas = areas.zip(area).map(|(mut all, area)| {
+                            all.push(area);
+                            all
+                        });
+                    }
                 }
                 Poll::Empty => break,
                 Poll::Closed => {
                     self.terminal_helper_gone();
+                    areas = None;
                     shown = true;
                     break;
                 }
             }
         }
         // 标题和前台进程随消息变化，编辑区中的终端标签跟着改名。
-        shown |= self.sync_terminal_editor_titles();
-        if shown || self.terminal.visible_state() != before {
+        if self.sync_terminal_editor_titles() || self.terminal.visible_state() != before {
             self.request_redraw();
+        } else if shown {
+            self.redraw_terminals(areas);
         }
     }
 

@@ -486,7 +486,7 @@ impl App {
     pub(in crate::app) fn pace_wheel_frame(&mut self) {
         #[cfg(any(target_os = "macos", windows))]
         if self.frame.display_link.is_some() && !self.unseen() {
-            self.frame.dirty = false;
+            self.skip_frame();
             self.retry_frame(Instant::now());
         }
     }
