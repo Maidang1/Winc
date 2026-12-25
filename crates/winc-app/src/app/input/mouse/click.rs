@@ -630,7 +630,11 @@ impl App {
             Target::Search => self.click_search(x, y),
             // 双击分隔条恢复默认宽度。
             Target::Splitter if self.click_count(x, y) == 2 => {
-                self.panels.sidebar.width = DEFAULT_PANEL_WIDTH;
+                self.panels.sidebar.width = if self.workbench_shown() {
+                    winc_layout::agents::shell::WORKBENCH_SIDEBAR_W
+                } else {
+                    DEFAULT_PANEL_WIDTH
+                };
                 self.remember_panel_width();
                 self.relayout();
                 self.request_redraw();
@@ -884,9 +888,6 @@ impl App {
             Target::TerminalBlock(_) => self.terminal_mouse_down(x, y, MouseButton::Left),
             Target::Agent(idx) => {
                 self.agents_mouse_down(idx, (x, y));
-            }
-            Target::AgentPanelDivider => {
-                self.agents_panel_drag_start(x);
             }
             Target::TerminalHeader(_) if self.field_at(x, y) == Some(Focus::TerminalRename) => {
                 self.set_focus(Focus::TerminalRename);

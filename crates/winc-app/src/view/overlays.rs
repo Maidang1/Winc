@@ -424,6 +424,10 @@ fn draw_picker_card(app: &mut App, frame: &mut Frame<'_>) {
         // 滚动时列表上下两端的行只露出一部分，绘制时裁剪到列表区域内。
         let clip = row.intersect(list);
 
+        if let Some(item) = app.work_row(index) {
+            draw_work_row(app, frame, (row, i), item, clip);
+            continue;
+        }
         let Some(file) = app.overlays.picker.index.file(index) else {
             continue;
         };
@@ -473,6 +477,44 @@ fn draw_picker_card(app: &mut App, frame: &mut Frame<'_>) {
             }
         }
     }
+}
+
+/// 绘制 `⌘P` 面板中文件以外的一行：图标、名称，右端是状态或快捷键。
+fn draw_work_row(
+    app: &App,
+    frame: &mut Frame<'_>,
+    (row, i): (Rect, usize),
+    item: &crate::app::agents::work::WorkItem,
+    clip: Rect,
+) {
+    use crate::app::agents::work::WorkItem;
+    let p = &*app.palette;
+    let (title, note) = item.labels();
+    if *item == WorkItem::NoMatch {
+        ui_text(frame, app, row.x + PICKER_TEXT_X, row, &title, p.text_dim, clip);
+        return;
+    }
+    draw_pick_row(app, frame, row, i, clip);
+    let cy = icon_center_y(app, row, app.fonts.ui);
+    let middle = (row.x + PICKER_ICON_X + icons::FILE_WIDTH / 2.0, cy);
+    match item {
+        WorkItem::Agent { icon, .. } | WorkItem::Task { icon, .. } => {
+            let rect = Rect::new(middle.0 - 7.5, cy - 7.5, 15.0, 15.0);
+            let scale = app.metrics.scale;
+            crate::view::agents::draw_icon(frame, *icon, rect, scale, p.text_muted, clip);
+        }
+        _ => icons::chevron(frame, middle, 7.0, icons::Direction::Right, p.text_muted, clip),
+    }
+    let small = app.fonts.ui_small;
+    let mut right = row.right() - 14.0;
+    if !note.is_empty() {
+        right -= frame.measure(Font::ui(small), &note);
+        ui_text_small(frame, app, right, row, &note, p.text_dim, clip);
+        right -= 12.0;
+    }
+    let x = row.x + PICKER_TEXT_X;
+    let shown = truncate_end(frame, &title, app.fonts.ui, (right - x).max(0.0));
+    ui_text(frame, app, x, row, &shown, p.text, clip);
 }
 
 /// 绘制连接远端主机的选择面板：图标、名字，其后是淡色的说明；各行之后（没有行时在第一行的

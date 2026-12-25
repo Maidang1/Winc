@@ -125,7 +125,7 @@ impl App {
     /// 这些字符；末尾的位置不参与匹配。
     pub(crate) fn picker_matched(&self, i: usize) -> Vec<usize> {
         let picker = &self.overlays.picker;
-        (picker.hits.get(i)).map_or_else(Vec::new, |&index| {
+        (picker.hits.get(i).filter(|&&index| self.work_row(index).is_none())).map_or_else(Vec::new, |&index| {
             picker.index.matched(&picker.query, index)
         })
     }
@@ -558,6 +558,7 @@ impl App {
         if !self.picker_lists_workspace_symbols() {
             self.drop_workspace_symbols();
         }
+        self.overlays.picker.work.clear();
         self.overlays.picker.selected = 0;
         self.overlays.picker.scroll = 0.0;
         self.overlays.picker.recent = 0;
@@ -726,6 +727,7 @@ impl App {
                 .hits
                 .truncate(winc_editor::PICKER_MAX_RESULTS);
         }
+        self.add_work_rows();
     }
 
     /// 是否应显示「正在索引文件…」：首次建立文件表且还没有可列出的文件时为 `true`。
@@ -936,6 +938,9 @@ impl App {
             }
             PickerMode::Text if self.picker_lists_symbols() => return self.symbols_accept(),
             PickerMode::Text | PickerMode::RecentFiles => {}
+        }
+        if self.accept_work_row() {
+            return;
         }
         let goto = self.overlays.picker.goto.take();
         let path = self
@@ -1270,6 +1275,8 @@ pub struct Picker {
     pub(crate) input: TextField,
     /// 当前查询命中的文件索引下标。
     pub(crate) hits: Vec<usize>,
+    /// 文件以外的行（agent、命令、交给 agent 的任务），见 `App::work_row`。
+    pub(crate) work: Vec<crate::app::agents::work::WorkItem>,
     /// 当前选中的结果在 `Picker::hits` 中的序号（从 0 起）。
     pub(crate) selected: usize,
     /// 分支选择器打开时自动选中的行（`Picker::selected` 的值）；移动选中项或输入查询后为 `None`。
@@ -1333,6 +1340,7 @@ impl Default for Picker {
             doc: None,
             input: TextField::default(),
             hits: Vec::new(),
+            work: Vec::new(),
             selected: 0,
             default: None,
             recent: 0,

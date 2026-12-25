@@ -117,33 +117,6 @@ pub(crate) enum MachineOp {
     Remove,
 }
 
-/// 生成左侧栏和总览徽章用的 2 字符机器简称：IPv4 取最后一段，其余取前两个字母/数字大写。
-pub(crate) fn machine_monogram(name: &str) -> String {
-    let parts: Vec<&str> = name.split('.').collect();
-    if parts.len() == 4
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-    {
-        let last = parts[3];
-        if last.len() <= 2 {
-            return last.to_owned();
-        }
-        return last[last.len() - 2..].to_owned();
-    }
-    let chars: String = name
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .take(2)
-        .flat_map(char::to_uppercase)
-        .collect();
-    if chars.is_empty() {
-        "HC".to_owned()
-    } else {
-        chars
-    }
-}
-
 /// 返回机器状态的本地化文字与色调。
 pub(crate) fn machine_state_display(state: &MachineState) -> (String, HcMachineTone) {
     match state {
@@ -339,12 +312,12 @@ impl App {
             .picker
             .hc_machines()
             .map(|l| l.stage.clone())
+            && !dir.is_empty()
+            && dir != "/"
         {
-            if !dir.is_empty() && dir != "/" {
-                let parent = parent_posix(&dir);
-                self.enter_hc_remote_dir(&machine, &parent);
-                return true;
-            }
+            let parent = parent_posix(&dir);
+            self.enter_hc_remote_dir(&machine, &parent);
+            return true;
         }
         self.hc_machines_picker_back()
     }
@@ -1565,15 +1538,6 @@ mod tests {
             why: None,
             since_ms: None,
         }
-    }
-
-    #[test]
-    fn machine_monogram_formats_ip_and_names() {
-        assert_eq!(machine_monogram("10.36.30.35"), "35");
-        assert_eq!(machine_monogram("10.0.0.7"), "7");
-        assert_eq!(machine_monogram("cage"), "CA");
-        assert_eq!(machine_monogram("dev-box"), "DE");
-        assert_eq!(machine_monogram("---"), "HC");
     }
 
     #[test]

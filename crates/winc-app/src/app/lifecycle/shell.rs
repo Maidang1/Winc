@@ -95,7 +95,7 @@ impl App {
         self.dismiss_lsp_hover();
         self.drop_drags();
         self.agents.pressed = None;
-        self.agents.panel_resizing = None;
+        self.agents.swipe = None;
         #[cfg(target_os = "macos")]
         self.withdraw_selection();
 

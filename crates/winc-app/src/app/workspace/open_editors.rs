@@ -32,8 +32,13 @@ pub enum OpenEditorTarget {
 impl App {
     /// 在文件树区域顶部划分出「已打开的编辑器」区域（标题行 + 列表）。
     pub(in crate::app) fn place_open_editors(&mut self) {
+        let workbench = self.workbench_shown();
         let l = &mut self.layout;
         l.open_editors = Rect::default();
+        // 工作台的标签栏已经列出打开的文件，侧栏不再重复。
+        if workbench {
+            return;
+        }
         if self.panels.sidebar.view != SidebarView::Files
             || l.tree.w <= 0.0
             || l.tree.h <= 0.0

@@ -162,6 +162,9 @@ impl App {
         if matches!(self.pointer.drag, Drag::TerminalDivider { .. }) {
             self.terminal_dragging(false);
         }
+        if matches!(self.pointer.drag, Drag::PaneDivider { .. }) {
+            self.remember_split_ratio();
+        }
         if matches!(self.pointer.drag, Drag::Splitter { .. }) {
             self.remember_panel_width();
         }
@@ -220,6 +223,21 @@ impl App {
         }
         let (continuous, fresh) = self.note_wheel_gesture(delta, phase);
         let (x, y) = self.pointer.mouse;
+        // 侧栏上的横滑切换工作区；只认触控板，浮层盖着时不处理。
+        if continuous && !self.covered_by_overlay(x, y) {
+            let scale = (self.frame.renderer.as_ref()).map_or(1.0, |renderer| renderer.scale());
+            let step = match delta {
+                MouseScrollDelta::PixelDelta(p) => (p.x as f32 / scale, p.y as f32 / scale),
+                MouseScrollDelta::LineDelta(cols, lines) => {
+                    let line = crate::app::PICKER_ROW;
+                    (cols * line, lines * line)
+                }
+            };
+            let ended = matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled);
+            if self.swipe_spaces(step, fresh, ended) {
+                return;
+            }
+        }
         // 可以滚动的语言提示卡片在鼠标下：滚动卡片，卡片保持显示。触控板的手势只在开始于卡片上时
         // 滚动卡片：开始于别处的手势（含惯性滚动）途中，卡片可能出现在指针下。
         let covered = self.covered_by_overlay(x, y);

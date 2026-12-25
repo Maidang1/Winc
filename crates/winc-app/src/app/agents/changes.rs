@@ -338,11 +338,6 @@ impl App {
         (!badge.is_empty()).then_some(badge)
     }
 
-    /// 当前是否处于「终端与改动并排显示」模式。
-    pub(crate) fn agents_side_by_side_active(&self) -> bool {
-        self.editor.panes.is_split() && self.combined_tab().is_some()
-    }
-
     /// 在主编辑区打开当前 agent / 工作区的合并差异标签（不切换侧栏到提交视图）。
     pub(crate) fn open_current_changes_tab(&mut self) {
         let Some(badge) = self.active_agent_changes_badge() else {
@@ -379,55 +374,6 @@ impl App {
                 self.refresh_visible_agent_changes();
                 self.notify(NoticeKind::Info, t!("agents-changes-empty"));
             }
-        }
-    }
-
-    /// 切换「终端与改动并排显示」：开启时收起派发树并左右分栏，关闭时恢复开启前的派发树状态。
-    pub(crate) fn toggle_agent_side_by_side(&mut self) {
-        if !self.agents_side_by_side_active() {
-            if self.active_agent_changes_badge().is_none() {
-                return;
-            }
-            self.agents.panel_open_before_side = Some(self.agents.panel_open);
-            self.agents.panel_open = false;
-
-            let left_pane = self.editor.panes.focused;
-            let agent_doc = self
-                .active_agent_address()
-                .and_then(|a| self.find_agent_document(&a))
-                .or_else(|| self.find_any_agent_document().map(|(_, doc, _)| doc));
-            if let Some(doc_id) = agent_doc
-                && let Some(idx) = self.editor.index_of(doc_id)
-            {
-                self.activate_tab(idx);
-            }
-            self.in_side_pane(|app| app.open_current_changes_tab());
-            if let Some(comb_id) = self.combined_tab().map(|t| t.doc) {
-                self.editor.remove_from_pane(left_pane, comb_id);
-            }
-            self.focus_pane(left_pane);
-            self.relayout();
-            self.sync_terminal();
-            self.request_redraw();
-        } else {
-            self.unsplit_editor();
-            let agent_doc = self
-                .agents
-                .current_address
-                .as_deref()
-                .and_then(|a| self.find_agent_document(a))
-                .or_else(|| self.find_any_agent_document().map(|(_, doc, _)| doc));
-            if let Some(doc_id) = agent_doc
-                && let Some(idx) = self.editor.index_of(doc_id)
-            {
-                self.activate_tab(idx);
-            }
-            if let Some(prev) = self.agents.panel_open_before_side.take() {
-                self.agents.panel_open = prev;
-            }
-            self.relayout();
-            self.sync_terminal();
-            self.request_redraw();
         }
     }
 

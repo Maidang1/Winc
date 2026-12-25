@@ -47,6 +47,8 @@ pub(crate) struct PaneRects {
     pub whole: Rect,
     /// 标签栏：贴着编辑区卡片上沿的窗格用顶栏的一段，其余的在窗格顶部另占一行。
     pub tabs: Rect,
+    /// 标签栏下面的路径行；没有路径行时为空矩形。
+    pub crumb: Rect,
     /// 编辑区。
     pub editor: Rect,
 }
@@ -194,6 +196,15 @@ impl App {
         }
         self.panes.expanded_pane = front;
         if !self.editor.panes.is_split() {
+            let (crumb, editor) = self.split_crumb(self.editor.panes.focused, l.editor);
+            self.layout.crumb = crumb;
+            if crumb.h > 0.0 {
+                let l = &mut self.layout;
+                for rect in [&mut l.editor, &mut l.gutter, &mut l.text] {
+                    (rect.y, rect.h) = (editor.y, editor.h);
+                }
+                l.search.y += crumb.h;
+            }
             self.after_expanded_change(changed, &before);
             return;
         }
@@ -262,32 +273,59 @@ impl App {
             let x = (area.x + TAB_INSET).max(l.tabs.x);
             let right = (area.right() - 8.0).min(l.tabs.right());
             let tabs = Rect::new(x, l.tabs.y, (right - x).max(0.0), l.tabs.h);
-            let editor = Rect::new(area.x, l.editor.y, area.w, area.bottom() - l.editor.y);
+            let top = l.top_bar.bottom();
+            let body = Rect::new(area.x, top, area.w, area.bottom() - top);
+            let (crumb, editor) = self.split_crumb(id, body);
             return PaneRects {
                 id,
                 whole: area,
                 tabs,
+                crumb,
                 editor,
             };
         }
+        let bar_h = l.top_bar.h.max(TOP_BAR);
         let tabs = Rect::new(
             area.x + TAB_INSET,
             area.y,
             (area.w - TAB_INSET - 8.0).max(0.0),
-            TOP_BAR,
+            bar_h,
         );
         let editor = Rect::new(
             area.x,
-            area.y + TOP_BAR,
+            area.y + bar_h,
             area.w,
-            (area.h - TOP_BAR).max(0.0),
+            (area.h - bar_h).max(0.0),
         );
+        let (crumb, editor) = self.split_crumb(id, editor);
         PaneRects {
             id,
             whole: area,
             tabs,
+            crumb,
             editor,
         }
+    }
+
+    /// 从窗格 `id` 标签栏以下的区域 `body` 上沿划出路径行，返回路径行和余下的编辑区。
+    ///
+    /// 会话和文件有路径行；改动、日志、设置等页面有自己的标题行，不再重复。
+    fn split_crumb(&self, id: PaneId, body: Rect) -> (Rect, Rect) {
+        let h = winc_layout::agents::shell::CRUMB_H;
+        let doc = (self.editor.pane_tabs(id).1).and_then(|doc| self.editor.document(doc));
+        let shown = self.workbench_shown()
+            && body.h > 3.0 * h
+            && doc.is_some_and(|d| {
+                self.is_session_doc(d.id)
+                    || (!d.terminal && d.log.is_none() && d.diff.is_none() && d.path.is_some())
+            });
+        if !shown {
+            return (Rect::default(), body);
+        }
+        (
+            Rect::new(body.x, body.y, body.w, h),
+            Rect::new(body.x, body.y + h, body.w, body.h - h),
+        )
     }
 
     /// 把编辑区的各个矩形设为窗格 `rects` 的。
@@ -295,6 +333,7 @@ impl App {
         let gutter = self.gutter_width();
         let l = &mut self.layout;
         l.tabs = rects.tabs;
+        l.crumb = rects.crumb;
         l.plugin_toolbar = Rect::default();
         l.editor = rects.editor;
         l.gutter = Rect::new(rects.editor.x, rects.editor.y, gutter, rects.editor.h);
@@ -608,7 +647,9 @@ impl App {
         }
         let focused = self.editor.panes.focused;
         (self.panes.rects.iter())
-            .find(|r| r.id != focused && (r.tabs.contains(x, y) || r.editor.contains(x, y)))
+            .find(|r| r.id != focused && (r.tabs.contains(x, y)
+                    || r.crumb.contains(x, y)
+                    || r.editor.contains(x, y)))
             .map(|r| r.id)
     }
 
@@ -634,7 +675,7 @@ impl App {
     /// `(x, y)` 所在的窗格（含它的标签栏）；没有拆分时为 `None`。
     pub(in crate::app) fn pane_at(&self, x: f32, y: f32) -> Option<PaneRects> {
         (self.panes.rects.iter())
-            .find(|r| r.tabs.contains(x, y) || r.editor.contains(x, y))
+            .find(|r| r.tabs.contains(x, y) || r.crumb.contains(x, y) || r.editor.contains(x, y))
             .copied()
     }
 
@@ -918,6 +959,7 @@ impl App {
         if let Some(slot) = self.editor.panes.tree.share_mut(index) {
             *slot = 0.5;
         }
+        self.remember_split_ratio();
         self.relayout();
         self.request_redraw();
     }

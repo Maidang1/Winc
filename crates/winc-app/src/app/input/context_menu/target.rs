@@ -33,7 +33,11 @@ pub enum MenuTarget {
     AgentNode(String),
     /// 「启动 agent」弹出菜单。
     AgentLaunch,
-    /// 左侧工作区栏上的一个工作区图标。
+    /// 侧栏头部的「N 个等你处理」。
+    AgentsWaiting,
+    /// 底栏的「⋯」：全部工作区。
+    AgentSpaces,
+    /// 底栏上的一个工作区圆点。
     AgentWorkspace(PathBuf),
     /// 左侧工作区栏或总览上的一个 HC 远端机器。
     AgentMachine(String),

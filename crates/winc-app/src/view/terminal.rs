@@ -280,7 +280,7 @@ pub(in crate::view) fn draw_editor_terminal(app: &mut App, frame: &mut Frame<'_>
     let previous = std::mem::take(&mut app.hits.terminal);
     app.with_terminal_group(at, |app| {
         with_terminal_palette(app, |app| {
-            frame.surface(app.editor_terminal_area(), app.palette.editor_bg);
+            frame.surface(app.layout.editor, app.palette.editor_bg);
             draw_editor_rename(app, frame);
             draw_panes(app, frame);
             draw_find(app, frame);

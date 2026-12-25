@@ -32,10 +32,20 @@ pub struct Node {
 pub struct Forest {
     /// 全部可见节点。
     pub nodes: Vec<Node>,
-    /// 根节点在 [`Forest::nodes`] 中的下标，按最近状态时间倒序排列。
+    /// 根节点在 [`Forest::nodes`] 中的下标，顺序见 [`RootOrder`]。
     pub roots: Vec<usize>,
     /// 因「看过就收起」而隐藏的节点数。
     pub hidden_seen: usize,
+}
+
+/// 根节点的排列顺序。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RootOrder {
+    /// 按最近状态时间倒序：刚有动静的排在最前。
+    #[default]
+    Recent,
+    /// 按创建时间倒序：新任务在最上面，状态变化时位置不变。
+    Created,
 }
 
 /// 建树选项。
@@ -46,6 +56,8 @@ pub struct TreeOptions<'a> {
     pub open_address: Option<&'a str>,
     /// 已看过的节点记录。
     pub seen: &'a SeenMap,
+    /// 根节点的排列顺序。
+    pub order: RootOrder,
 }
 
 /// 筛选标签上的数量统计。
@@ -153,12 +165,15 @@ pub fn build_subset<'a>(
         }
     }
 
-    // 根按最近状态时间倒序；同级子节点按创建时间正序。
+    // 根按 `opts.order` 排列；同级子节点按创建时间正序。
     root_addrs.sort_by(|a, b| {
         let ta = candidates[a];
         let tb = candidates[b];
-        let key_a = ta.status_ms.unwrap_or(ta.created_ms);
-        let key_b = tb.status_ms.unwrap_or(tb.created_ms);
+        let key = |t: &Terminal| match opts.order {
+            RootOrder::Recent => t.status_ms.unwrap_or(t.created_ms),
+            RootOrder::Created => t.created_ms,
+        };
+        let (key_a, key_b) = (key(ta), key(tb));
         key_b
             .cmp(&key_a)
             .then_with(|| tb.created_ms.cmp(&ta.created_ms))
@@ -358,6 +373,7 @@ mod tests {
             show_seen,
             open_address: None,
             seen,
+            order: RootOrder::Recent,
         }
     }
 
@@ -518,5 +534,26 @@ mod tests {
         let r2_node = &forest.nodes[forest.roots[0]];
         assert_eq!(forest.nodes[r2_node.children[0]].address, "c1");
         assert_eq!(forest.nodes[r2_node.children[1]].address, "c2");
+    }
+
+    #[test]
+    fn created_order_keeps_roots_in_place_when_status_changes() {
+        let seen = SeenMap::new();
+        let mut o = opts(&seen, false);
+        o.order = RootOrder::Created;
+        let order = |old_status: u64| {
+            let mut reg = Registry::new();
+            let old = with_status(term("old", None, 10), "claude", "working", old_status, 0);
+            let new = with_status(term("new", None, 20), "claude", "working", 100, 0);
+            reg.replace(vec![old, new], 1);
+            let forest = build(&reg, &o);
+            forest
+                .roots
+                .iter()
+                .map(|&i| forest.nodes[i].address.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(50), ["new", "old"]);
+        assert_eq!(order(900), ["new", "old"]);
     }
 }

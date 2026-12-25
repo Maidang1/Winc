@@ -541,11 +541,11 @@ pub enum Action {
     ShowAgents,
     /// 切换所有工作区的 Agent 总览。
     ShowAllWorkspaces,
-    /// 跳到等待最久、需要处理的 agent。
+    /// 依次跳到等待处理的 agent，等待最久的在前。
     NextWaitingAgent,
     /// 启动新的 agent。
     NewAgent,
-    /// 切换 agent 终端右侧的派发树面板。
+    /// 展开或折叠当前会话所在的任务。
     ToggleDispatchTree,
     /// 管理 `hc` 远端机器（HC SSH）。
     HcMachines,

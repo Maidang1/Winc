@@ -1,8 +1,8 @@
-//! Agent 侧栏列表、工作区栏、派发树面板与内置 SVG 图标绘制。
+//! 工作台外壳、侧栏列表、路径行与内置 SVG 图标绘制。
 
-pub(crate) mod rail;
+pub(crate) mod card;
+pub(crate) mod shell;
 pub(crate) mod sidebar;
-pub(crate) mod tree_panel;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -22,20 +22,12 @@ const ANTIGRAVITY_SVG: &[u8] = include_bytes!("agents/icons/antigravity.svg");
 /// 从现有主题派生的 Agent 语义色（适配明暗两套主题）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AgentColors {
-    pub(crate) bg: Color,
-    pub(crate) card: Color,
-    pub(crate) border: Color,
-    pub(crate) edge: Color,
-    pub(crate) wire: Color,
     pub(crate) run: Color,
     pub(crate) ok: Color,
     pub(crate) warn: Color,
     pub(crate) err: Color,
-    pub(crate) warn_bg: Color,
-    pub(crate) warn_border: Color,
     pub(crate) hover: Color,
     pub(crate) selected: Color,
-    pub(crate) text: Color,
     pub(crate) muted: Color,
     pub(crate) soft: Color,
 }
@@ -43,57 +35,17 @@ pub(crate) struct AgentColors {
 impl AgentColors {
     /// 由当前主题调色板派生所需的全部语义色。
     pub(crate) fn of(p: &Palette) -> Self {
-        let bg = p.editor_bg;
-        let text = p.text;
-        let card = if p.dark {
-            bg.mix(text, 0.065)
-        } else {
-            bg.mix(Color::hex(0x000000), 0.045)
-        };
-        let border = p.border;
-        let edge = bg.mix(text, if p.dark { 0.18 } else { 0.16 });
-        let wire = bg.mix(text, if p.dark { 0.30 } else { 0.28 });
-        let ok = p.git_added;
-        let warn = p.warning;
-        let err = p.error;
-        let warn_bg = bg.mix(warn, if p.dark { 0.12 } else { 0.10 });
-        let warn_border = border.mix(warn, 0.55);
-        let selected = bg.mix(text, if p.dark { 0.13 } else { 0.09 });
+        let selected = p.editor_bg.mix(p.text, if p.dark { 0.13 } else { 0.09 });
         Self {
-            bg,
-            card,
-            border,
-            edge,
-            wire,
             run: p.accent,
-            ok,
-            warn,
-            err,
-            warn_bg,
-            warn_border,
+            ok: p.git_added,
+            warn: p.warning,
+            err: p.error,
             hover: p.hover,
             selected,
-            text,
             muted: p.text_muted,
             soft: p.text_dim,
         }
-    }
-
-    /// 返回状态对应的强调色。
-    pub(crate) fn state_color(self, state: State) -> Color {
-        match state {
-            State::Working => self.run,
-            State::Blocked(_) => self.warn,
-            State::Error => self.err,
-            State::Done => self.ok,
-            State::Idle | State::Unreported | State::Unknown | State::Exited => self.soft,
-        }
-    }
-
-    /// 返回在选中底色上提高中性态对比度的配色（将 `soft` 提亮为 `muted`）。
-    pub(crate) fn on_selected(mut self) -> Self {
-        self.soft = self.muted;
-        self
     }
 }
 
@@ -321,66 +273,6 @@ pub(crate) fn draw_split_icon(
     );
 }
 
-/// 绘制与原型一致的状态图标（旋转圆弧 / 空心圆感叹号 / 对勾 / 叉号 / 空心圈 / 横杠）。
-pub(crate) fn draw_status_mark(
-    frame: &mut Frame<'_>,
-    state: State,
-    center: (f32, f32),
-    size: f32,
-    turn: f32,
-    colors: AgentColors,
-    clip: Rect,
-) {
-    let (cx, cy) = center;
-    let s = size / 16.0;
-    let sw = (1.35 * s).max(1.1);
-    let color = colors.state_color(state);
-    match state {
-        State::Working => {
-            crate::icons::spinner(frame, (cx, cy), (5.2 * s).max(3.6), turn, color, clip);
-        }
-        State::Blocked(_) => {
-            let r = 5.5 * s;
-            let ring = cpui_render::Stroke::rounded_rect(
-                Rect::new(cx - r, cy - r, r * 2.0, r * 2.0),
-                r,
-            );
-            frame.stroke(&ring, sw, color, clip);
-            let lines = [
-                cpui_render::Stroke::Line(cx, cy - 3.0 * s, cx, cy + 0.6 * s),
-                cpui_render::Stroke::Line(cx, cy + 2.7 * s, cx, cy + 3.0 * s),
-            ];
-            frame.stroke(&lines, sw, color, clip);
-        }
-        State::Done => {
-            let check = [
-                cpui_render::Stroke::Line(cx - 4.8 * s, cy + 0.4 * s, cx - 1.6 * s, cy + 3.6 * s),
-                cpui_render::Stroke::Line(cx - 1.6 * s, cy + 3.6 * s, cx + 5.0 * s, cy - 3.2 * s),
-            ];
-            frame.stroke(&check, sw, color, clip);
-        }
-        State::Error => {
-            let cross = [
-                cpui_render::Stroke::Line(cx - 3.6 * s, cy - 3.6 * s, cx + 3.6 * s, cy + 3.6 * s),
-                cpui_render::Stroke::Line(cx + 3.6 * s, cy - 3.6 * s, cx - 3.6 * s, cy + 3.6 * s),
-            ];
-            frame.stroke(&cross, sw, color, clip);
-        }
-        State::Exited => {
-            let dash = [cpui_render::Stroke::Line(cx - 3.8 * s, cy, cx + 3.8 * s, cy)];
-            frame.stroke(&dash, sw, color, clip);
-        }
-        State::Idle | State::Unreported | State::Unknown => {
-            let r = 4.6 * s;
-            let ring = cpui_render::Stroke::rounded_rect(
-                Rect::new(cx - r, cy - r, r * 2.0, r * 2.0),
-                r,
-            );
-            frame.stroke(&ring, sw, color, clip);
-        }
-    }
-}
-
 /// 测量双色 `+added −deleted` 改动数字的逻辑宽度（不含额外后缀）。
 pub(crate) fn measure_diff_nums(
     app: &crate::app::App,
@@ -440,18 +332,11 @@ pub(crate) fn draw_rounded_border(
     );
 }
 
-/// 绘制编辑区中的 Agent 终端（多节点时右侧附紧凑派发树面板，无 42px 二级信息栏）；已处理时返回 `true`。
+/// 绘制编辑区中的终端标签（会话居中、限制宽度）；已处理时返回 `true`。
 pub(in crate::view) fn draw_editor_agent(app: &mut crate::app::App, frame: &mut Frame<'_>) -> bool {
-    let Some(doc_id) = app.editor.active().filter(|doc| doc.terminal).map(|d| d.id) else {
+    if !app.editor.active().is_some_and(|doc| doc.terminal) {
         return false;
-    };
-    let orig = app.layout.editor;
-    if let Some(addr) = app.agent_address_for_doc(doc_id).map(str::to_owned)
-        && app.agents_dispatch_panel_visible()
-    {
-        tree_panel::draw_dispatch_panel(app, frame, orig, &addr);
     }
-    // `editor_terminal_area()` 会自行扣除派发树面板宽度，避免二次扣减。
     super::terminal::draw_editor_terminal(app, frame);
     true
 }

@@ -43,51 +43,23 @@ impl App {
             + self.contributed_views().len()
     }
 
-    /// 按显示比例排布侧栏视图；启用 Agent 模块时采用原型 `.modes` 顶栏布局。
+    /// 按显示比例排布侧栏视图。
     pub(crate) fn sidebar_tabs(&self) -> std::vec::IntoIter<(Rect, SidebarView)> {
         let commit = self.view_tab_share(SidebarView::Commit);
-        if !self.agents_enabled() {
-            let views = winc_layout::BASE_VIEWS
-                .into_iter()
-                .map(|v| (v, 1.0))
-                .chain(
-                    (self.git.root.is_some() || commit > 0.0)
-                        .then_some((SidebarView::Commit, commit)),
-                )
-                .chain(self.contributed_views().iter().map(|&v| (v, 1.0)));
-            return winc_layout::view_tabs(self.layout.sidebar_button, self.layout.sidebar, views)
-                .collect::<Vec<_>>()
-                .into_iter();
+        // 工作台用分段控件和命令面板切换，没有这一排图标。
+        if self.workbench_shown() {
+            return Vec::new().into_iter();
         }
-        let sidebar = self.layout.sidebar;
-        let h = 27.0;
-        let y = (sidebar.y + (winc_theme::TOP_BAR - h) / 2.0).round();
-        let font_scale = (self.fonts.ui / 13.0).clamp(0.85, 1.5);
-        let agents_w = (72.0 * font_scale).round();
-        let files_w = (62.0 * font_scale).round();
-        let mut out = Vec::with_capacity(4 + self.contributed_views().len());
-        let mut lx = sidebar.x + 10.0;
-        out.push((Rect::new(lx, y, agents_w, h), SidebarView::Agents));
-        lx += agents_w + 2.0;
-        out.push((Rect::new(lx, y, files_w, h), SidebarView::Files));
-
-        let mut rx = sidebar.right() - 10.0;
-        let icon_w = 27.0;
-        if self.git.root.is_some() || commit > 0.0 {
-            let w = icon_w * commit;
-            rx -= w;
-            out.push((Rect::new(rx, y, w, h), SidebarView::Commit));
-            rx -= 2.0 * commit;
-        }
-        rx -= icon_w;
-        out.push((Rect::new(rx, y, icon_w, h), SidebarView::Search));
-        rx -= 2.0;
-        for &view in self.contributed_views().iter().rev() {
-            rx -= icon_w;
-            out.push((Rect::new(rx, y, icon_w, h), view));
-            rx -= 2.0;
-        }
-        out.into_iter()
+        let views = winc_layout::BASE_VIEWS
+            .into_iter()
+            .map(|v| (v, 1.0))
+            .chain(
+                (self.git.root.is_some() || commit > 0.0).then_some((SidebarView::Commit, commit)),
+            )
+            .chain(self.contributed_views().iter().map(|&v| (v, 1.0)));
+        winc_layout::view_tabs(self.layout.sidebar_button, self.layout.sidebar, views)
+            .collect::<Vec<_>>()
+            .into_iter()
     }
 
     /// 指针所在的侧栏视图。

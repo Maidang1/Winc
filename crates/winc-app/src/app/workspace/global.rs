@@ -384,7 +384,8 @@ impl App {
     /// 返回侧栏中顶栏以下的区域，搜索面板绘制在这里。
     pub(crate) fn panel_rect(&self) -> Rect {
         let s = self.layout.sidebar;
-        Rect::new(s.x, TOP_BAR_END, s.w, (s.bottom() - TOP_BAR_END).max(0.0))
+        let top = self.layout.sidebar_top();
+        Rect::new(s.x, top, s.w, (s.bottom() - top).max(0.0))
     }
 
     /// 返回搜索面板各部分的布局。
@@ -461,6 +462,10 @@ impl App {
 
         self.blur_sidebar_page();
         let from = std::mem::replace(&mut self.panels.sidebar.view, view);
+        // 临时页面的「返回」回到最近的列表。
+        if matches!(view, SidebarView::Agents | SidebarView::Files) {
+            self.agents.list_view = view;
+        }
         self.panels.sidebar.view_slide = self
             .clock(crate::app::animation::VIEW_SLIDE)
             .map(|clock| (from, clock));
@@ -481,8 +486,20 @@ impl App {
         self.request_redraw();
     }
 
-    /// 把侧栏切换到文件树，并把焦点交给文件树（`⇧⌘E`）。
+    /// 把侧栏切换到文件树，并把焦点交给文件树（`⇧⌘E`）；工作台里已经在文件列表时切回 Agent。
     pub(in crate::app) fn show_files(&mut self) {
+        if self.workbench_shown() {
+            let on_files = self.panels.sidebar.visible
+                && self.panels.sidebar.view == SidebarView::Files;
+            if on_files {
+                self.show_list(SidebarView::Agents);
+                if self.focus == Focus::Tree {
+                    self.set_focus(Focus::Editor);
+                }
+                return;
+            }
+            self.show_list(SidebarView::Files);
+        }
         self.set_sidebar_view(SidebarView::Files);
 
         if !self.panels.sidebar.visible {

@@ -172,6 +172,38 @@ impl App {
         controls
     }
 
+    /// 侧栏外壳在 `(x, y)` 处的目标；不在外壳上时为 `None`。
+    fn shell_target(&self, x: f32, y: f32) -> Option<Target> {
+        let shell = &self.layout.shell;
+        if !self.workbench_shown() || self.layout.sidebar.right() <= 0.0 {
+            return None;
+        }
+        // 最大化的 Git 面板盖在侧栏上面。
+        if self.git.panel.full && self.git_panel_shown() {
+            return None;
+        }
+        let header = shell.header.contains(x, y);
+        if !header && ![shell.command, shell.segment, shell.changed, shell.footer].iter().any(|r| r.contains(x, y)) {
+            return None;
+        }
+        if self.layout.splitter.contains(x, y) {
+            return None;
+        }
+        if self.layout.sidebar_button.contains(x, y) {
+            return Some(Target::SidebarButton);
+        }
+        if self.window_control_areas().any(|(rect, _)| rect.contains(x, y)) {
+            return None;
+        }
+        let agent = (self.hits.agents.iter()).rposition(|(rect, _)| rect.contains(x, y));
+        Some(match agent {
+            Some(index) => Target::Agent(index),
+            None if header && self.hits.project.contains(x, y) => Target::ProjectName,
+            None if header => Target::TitleBar,
+            None => Target::Blocked,
+        })
+    }
+
     /// 是否有对话框、弹出菜单等浮层打开；此时触摸由浮层接收，不开始窗口操作或控件拖动。
     pub(in crate::app) fn touch_intercepted(&self) -> bool {
         self.overlays.alert.is_some()
@@ -376,7 +408,6 @@ impl App {
                 .agents
                 .get(idx)
                 .map_or(Hover::None, |(_, t)| Hover::Agent(t.key())),
-            Target::AgentPanelDivider => Hover::AgentPanelDivider,
             Target::Combined(target) => Hover::Combined(target),
             Target::Log(target) => Hover::Log(target),
             Target::Start(action) => Hover::Start(action),
@@ -586,25 +617,9 @@ impl App {
                 .or_else(|| self.list_scrollbar_at(Scrollbar::SearchResults, x, y))
                 .unwrap_or(Target::SearchDialog(part));
         }
-        // 左侧工作区栏优先于隐藏的侧栏、标签和编辑区。
-        if self.agents_rail_visible() && l.rail.contains(x, y) {
-            return self
-                .hits
-                .agents
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, (rect, _))| rect.contains(x, y))
-                .map_or_else(
-                    || {
-                        if y < TOP_BAR_END {
-                            Target::TitleBar
-                        } else {
-                            Target::None
-                        }
-                    },
-                    |(idx, _)| Target::Agent(idx),
-                );
+        // 侧栏外壳（头部、命令框、分段控件、底栏）先于列表判断；头部的空白处拖动窗口。
+        if let Some(target) = self.shell_target(x, y) {
+            return target;
         }
         // Git 面板最大化时盖在侧栏、编辑区和终端上面：先于它们判断。
         if let Some(target) = self.git_panel_target(x, y) {
@@ -786,8 +801,9 @@ impl App {
         if let Some(group) = self.terminal_list_edge_at(x, y) {
             return Target::TerminalListEdge(group);
         }
-        // 插件面板在顶栏所在的一行里也不拖动窗口；顶栏中的 Agent 按钮（改动、并排、展开派发树）同样优先于拖动窗口。
-        if y < TOP_BAR_END && !l.plugin_panel.contains(x, y) {
+        // 插件面板在顶栏所在的一行里也不拖动窗口；顶栏中的 Agent 按钮（改动、并排）同样优先于拖动窗口。
+        let title_end = l.top_bar.bottom().max(TOP_BAR_END);
+        if y < title_end && !l.plugin_panel.contains(x, y) {
             if let Some((idx, _)) = self
                 .hits
                 .agents
@@ -799,8 +815,7 @@ impl App {
                         && matches!(
                             target,
                             crate::app::agents::AgentTarget::ChangesTab
-                                | crate::app::agents::AgentTarget::ToggleSideBySide
-                                | crate::app::agents::AgentTarget::PanelToggle
+                                | crate::app::agents::AgentTarget::ToggleSplit
                         )
                 })
             {
@@ -857,7 +872,7 @@ impl App {
         {
             return Target::PluginPage(index);
         }
-        if let Some((idx, (_, target))) = self
+        if let Some((idx, _)) = self
             .hits
             .agents
             .iter()
@@ -865,11 +880,10 @@ impl App {
             .rev()
             .find(|(_, (rect, _))| rect.contains(x, y))
         {
-            return if matches!(target, crate::app::agents::AgentTarget::PanelDivider) {
-                Target::AgentPanelDivider
-            } else {
-                Target::Agent(idx)
-            };
+            return Target::Agent(idx);
+        }
+        if l.crumb.contains(x, y) {
+            return Target::Blocked;
         }
         if let Some(target) = hit(&self.hits.diff, x, y) {
             return Target::Diff(target);
@@ -1123,24 +1137,12 @@ impl App {
         }
 
         // 侧栏 Agent 列表的竖直滚动条。
-        if self.agents_enabled()
-            && self.panels.sidebar.visible
-            && self.panels.sidebar.view == SidebarView::Agents
-        {
+        if self.agents_list_shown() {
             let area = self.agents.sidebar_area;
             if area.contains(x, y) && x >= area.right() - SCROLLBAR_HIT {
                 let thumb =
                     scrollbar_thumb(area, self.agents.sidebar_scroll, self.agents.sidebar_content_h)?;
                 return Some((Scrollbar::AgentsSidebar, grab(y, thumb.y, thumb.h)));
-            }
-        }
-        // 右侧派发树面板的竖直滚动条。
-        if self.agents_dispatch_panel_visible() {
-            let area = self.agents.panel_area;
-            if area.contains(x, y) && x >= area.right() - SCROLLBAR_HIT {
-                let thumb =
-                    scrollbar_thumb(area, self.agents.panel_scroll, self.agents.panel_content_h)?;
-                return Some((Scrollbar::AgentsTreePanel, grab(y, thumb.y, thumb.h)));
             }
         }
         let tree = self.layout.tree;
@@ -1450,8 +1452,6 @@ pub(in crate::app) enum Target {
     Agent(usize),
     /// 侧栏 Agent 筛选输入框。
     AgentQuery,
-    /// 派发树面板的左侧拖动分隔条。
-    AgentPanelDivider,
     /// 标签，参数为标签下标与是否位于关闭按钮上。
     Tab(usize, bool),
     /// 概览标尺上的改动，参数为改动块的序号。

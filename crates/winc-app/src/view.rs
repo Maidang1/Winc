@@ -25,7 +25,7 @@ use winc_keymap::Action;
 use winc_layout::{drawn_scroll, drawn_scroll_line, scrollbar_thumb};
 use winc_theme::*;
 
-mod agents;
+pub(crate) mod agents;
 mod alert;
 mod bar_buttons;
 mod card;
@@ -76,11 +76,17 @@ pub(crate) fn base(app: &App) -> [(Rect, Color); 3] {
     let (l, p) = (&app.layout, &*app.palette);
     let content = app.panes.card.unwrap_or_else(|| {
         let editor = l.editor;
-        let h = l.plugin_toolbar.h;
+        let h = l.plugin_toolbar.h + l.crumb.h;
         Rect::new(editor.x, editor.y - h, editor.w, editor.h + h)
     });
+    // 工作台的侧栏直接画在窗口底色上，没有自己的底。
+    let sidebar = if app.window_tint().is_some() {
+        Rect::default()
+    } else {
+        l.sidebar
+    };
     [
-        (l.sidebar, p.sidebar_bg),
+        (sidebar, p.sidebar_bg),
         (l.top_bar, p.editor_bg),
         // 拆分后编辑区只是前台窗格的那一块：底色铺满整个卡片。
         (content, p.editor_bg),
@@ -115,6 +121,9 @@ fn draw_pane(app: &mut App, frame: &mut Frame<'_>, front: bool) {
             app.sync_merge_panes();
         }
     }
+    if !partial || frame.damaged(app.layout.crumb) {
+        agents::card::draw_crumb(app, frame, front);
+    }
     if !partial || frame.damaged(app.layout.editor) {
         draw_editor(app, frame);
         editor::draw_split(app, frame);
@@ -128,7 +137,13 @@ fn draw_pane_dividers(app: &App, frame: &mut Frame<'_>) {
     let p = &*app.palette;
     for divider in &app.panes.dividers {
         let active = app.active_pane_divider() == Some(divider.index);
-        let color = if active { p.accent } else { p.border };
+        let color = if active {
+            p.accent
+        } else if app.workbench_shown() {
+            agents::shell::WorkbenchChrome::of(p).line
+        } else {
+            p.border
+        };
         frame.rect(divider.line, color);
     }
 }
@@ -242,7 +257,9 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>) {
         app.lsp_tips_settle();
         app.hits.clear();
     }
-    frame.base(&base(app));
+    let parts = base(app);
+    frame.base(&parts);
+    agents::shell::draw_backdrop(app, frame, [parts[1].0, parts[2].0]);
     let layout = app.layout;
     if !partial {
         app.panels.tree.overflow = tree_overflow(app, frame);
@@ -263,7 +280,13 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>) {
         app.begin_scrollbars();
     }
 
-    if layout.sidebar.right() > layout.rail.right() && (!partial || frame.damaged(layout.sidebar)) {
+    let side = Rect::new(
+        layout.sidebar.x,
+        layout.sidebar.y,
+        layout.sidebar.w,
+        layout.sidebar.h + layout.shell.footer.h,
+    );
+    if layout.sidebar.right() > 0.0 && (!partial || frame.damaged(side)) {
         draw_sidebar(app, frame);
     }
     // 本帧没有绘制工具栏（侧栏收起或处于搜索视图）时，收起动画直接结束，不需要额外一帧。
@@ -291,15 +314,12 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>) {
     let git_full = app.git.panel.full && app.git_panel_shown();
     if git_full {
         round_editor_corners(app, frame);
-        if layout.sidebar.right() > layout.rail.right() {
+        if layout.sidebar.right() > 0.0 && !app.workbench_shown() {
             round_island(app, frame, layout.sidebar);
         }
     }
     if !partial || frame.damaged(layout.git_panel) {
         git::panel::draw_git_panel(app, frame);
-    }
-    if app.agents_rail_visible() {
-        agents::rail::draw_rail(app, frame);
     }
     // 侧栏开关和窗口按钮画在终端之上：面板在右边、最大化且侧栏收起时伸到它们下面。
     if !partial || frame.damaged(layout.top_bar) || frame.damaged(layout.sidebar) {
@@ -310,6 +330,9 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>) {
         draw_status(app, frame);
     }
     draw_island_corners(app, frame, !covered && !git_full, !git_full);
+    if !covered && !git_full {
+        agents::shell::draw_card_border(app, frame);
+    }
     draw_file_drop(app, frame);
     draw_tree_overflow_closing(app, frame);
     draw_tree_overflow(app, frame);
@@ -466,14 +489,16 @@ fn draw_modal(app: &mut App, frame: &mut Frame<'_>) {
 fn draw_island_corners(app: &App, frame: &mut Frame<'_>, editor: bool, sidebar: bool) {
     let l = &app.layout;
 
-    if sidebar && l.sidebar.right() > 0.0 {
+    if sidebar && l.sidebar.right() > 0.0 && !app.workbench_shown() {
         round_island(app, frame, l.sidebar);
     }
     if editor {
         round_editor_corners(app, frame);
     }
     for card in [l.terminal, l.other_terminal, l.plugin_panel] {
-        if card.h > 0.0 && card.w > 0.0 {
+        // 工作台里下面的面板属于主卡片，不单独修整。
+        let inside = app.workbench_shown() && (card.x - app.workbench_card().x).abs() < 1.0;
+        if card.h > 0.0 && card.w > 0.0 && !inside {
             round_island(app, frame, card);
         }
     }
@@ -484,11 +509,20 @@ fn draw_island_corners(app: &App, frame: &mut Frame<'_>, editor: bool, sidebar: 
 
 /// 修整编辑区卡片（顶栏那一行连同下面的编辑区）的四角，见 [`draw_island_corners`]。
 fn round_editor_corners(app: &App, frame: &mut Frame<'_>) {
-    round_island(app, frame, app.editor_card());
+    let card = if app.workbench_shown() {
+        app.workbench_card()
+    } else {
+        app.editor_card()
+    };
+    round_island(app, frame, card);
 }
 
 /// 修整卡片 `rect` 的四角，各角的半径见 [`App::island_corners`]。
 fn round_island(app: &App, frame: &mut Frame<'_>, rect: Rect) {
+    if let Some(tint) = app.window_tint() {
+        agents::shell::round_card(app, frame, rect, &tint);
+        return;
+    }
     frame.round_surface_corners(rect, app.island_corners(rect), app.palette.frame_bg);
 }
 
@@ -681,8 +715,8 @@ fn draw_search_field(
 
 /// 侧栏中空列表说明的居中范围（逻辑像素）：顶栏以下的整个侧栏。
 fn sidebar_span(app: &App) -> Rect {
-    let s = app.layout.sidebar;
-    Rect::new(s.x, TOP_BAR_END, s.w, (s.bottom() - TOP_BAR_END).max(0.0))
+    let (s, top) = (app.layout.sidebar, app.layout.sidebar_top());
+    Rect::new(s.x, top, s.w, (s.bottom() - top).max(0.0))
 }
 
 /// 空状态说明和下面按钮之间的距离（逻辑像素）：比说明的两行之间宽，看得出按钮不是说明的一部分。

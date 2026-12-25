@@ -669,6 +669,8 @@ impl App {
             }
             MenuTarget::AgentNode(addr) => self.agent_node_menu_entries(addr),
             MenuTarget::AgentLaunch => self.agent_launch_menu_entries(),
+            MenuTarget::AgentsWaiting => self.waiting_menu_entries(),
+            MenuTarget::AgentSpaces => self.space_menu_entries(),
             MenuTarget::AgentWorkspace(_) => {
                 vec![MenuEntry::Item(MenuCommand::AgentRemoveWorkspace, true)]
             }

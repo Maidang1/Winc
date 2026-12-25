@@ -40,10 +40,15 @@ pub(in crate::view) fn draw_outline(app: &mut App, frame: &mut Frame<'_>) {
     if !app.outline_docked() {
         let p = &*app.palette;
         let clip = app.layout.sidebar.intersect(section);
-        // 文件树滚到底时最后几行延伸到大纲下方：先铺侧栏底色遮住它们，再画分隔线。
-        frame.surface_clipped(section, 0.0, p.sidebar_bg, clip);
+        // 文件树滚到底时最后几行延伸到大纲下方：用当前位置的渐变底色遮住它们，再画分隔线。
+        crate::view::agents::shell::fill_tinted_band(app, frame, section, clip);
+        let sep = if app.workbench_shown() {
+            crate::view::agents::shell::WorkbenchChrome::of(p).line
+        } else {
+            p.separator
+        };
         let line = Rect::new(section.x, section.y, section.w, 1.0);
-        frame.rect_clipped(line, 0.0, p.separator, clip);
+        frame.rect_clipped(line, 0.0, sep, clip);
         draw_header(app, frame, clip, &mut hits);
     }
 
@@ -83,10 +88,13 @@ fn draw_header(
         draw_fold_all(app, frame, button, clip);
         hits.push((button, OutlineTarget::FoldAll));
     }
+    let chrome = app
+        .workbench_shown()
+        .then(|| crate::view::agents::shell::WorkbenchChrome::of(p));
     let hovered = app.pointer.hover == Hover::Outline(OutlineTarget::Header);
     if hovered {
         let shade = Rect::new(band.x, band.y + 1.0, band.w, band.h - 2.0);
-        frame.rect_clipped(shade, RADIUS_ROW, p.hover, clip);
+        frame.rect_clipped(shade, RADIUS_ROW, chrome.map_or(p.hover, |c| c.hover), clip);
     }
     let cy = band.y + band.h / 2.0;
     // 箭头随展开的进度从朝右转到朝下。
@@ -100,7 +108,9 @@ fn draw_header(
         }
     });
     let turned = share * FRAC_PI_2;
-    icons::chevron_turned(frame, (band.x + ARROW, cy), 6.0, turned, p.text_dim, clip);
+    let arrow_c = chrome.map_or(p.text_dim, |c| c.dim);
+    let title_c = chrome.map_or(p.text_muted, |c| c.mute);
+    icons::chevron_turned(frame, (band.x + ARROW, cy), 6.0, turned, arrow_c, clip);
     let title = t!("workspace-outline-title");
     let size = app.fonts.ui_small;
     label(
@@ -109,7 +119,7 @@ fn draw_header(
         size,
         (band.x + TITLE, band),
         title,
-        p.text_muted,
+        title_c,
         clip,
     );
     hits.push((band, OutlineTarget::Header));

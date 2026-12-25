@@ -292,6 +292,16 @@ impl App {
                 }
                 _ => {}
             },
+            MenuTarget::AgentsWaiting => {
+                if let MenuCommand::AgentWaiting(index) = command {
+                    self.open_waiting_agent(index);
+                }
+            }
+            MenuTarget::AgentSpaces => match command {
+                MenuCommand::AgentSpace(index) => self.open_space(index),
+                MenuCommand::ManageHcMachines => self.open_hc_machines_picker(),
+                _ => {}
+            },
             MenuTarget::AgentWorkspace(root) => {
                 if command == MenuCommand::AgentRemoveWorkspace {
                     self.remove_agents_workspace(&root);

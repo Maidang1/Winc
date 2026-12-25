@@ -179,6 +179,8 @@ impl App {
             CloseTab if self.git_panel_focused() => {
                 self.close_panel_log(self.git.panel.at);
             }
+            // 会话不关闭：agent 还在运行，改为切到最近的文件。
+            CloseTab if self.leave_session_tab() => {}
             CloseTab => {
                 if let Some(index) = self.editor.active {
                     self.close_tab(index);
@@ -201,6 +203,9 @@ impl App {
                 }
             }
             ReopenClosed => self.reopen_closed(),
+            SplitRight if self.session_split_active() || self.can_split_session() => {
+                self.toggle_session_split();
+            }
             SplitRight => self.split_editor(Axis::Row),
             SplitDown => self.split_editor(Axis::Column),
             MoveToSplitRight => self.move_to_split(Axis::Row),
@@ -211,6 +216,13 @@ impl App {
             NextPane => self.cycle_pane(true),
             PreviousPane => self.cycle_pane(false),
             ToggleExpandedPane => self.toggle_expanded_pane(),
+            // 焦点在会话里时与在编辑器里一样，切换「会话 + 代码」。
+            SplitTerminal
+                if self.terminal.editor_at(self.terminal.group_at).is_some()
+                    && (self.session_split_active() || self.can_split_session()) =>
+            {
+                self.toggle_session_split();
+            }
             SplitTerminal => self.split_terminal(None),
             SplitTerminalRight => self.split_terminal(Some(Axis::Row)),
             SplitTerminalDown => self.split_terminal(Some(Axis::Column)),

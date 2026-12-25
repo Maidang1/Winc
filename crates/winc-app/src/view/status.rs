@@ -454,7 +454,13 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let bar = app.layout.status;
-    frame.surface(bar, p.frame_bg);
+    // 工作台的状态行在主卡片里面，与编辑区同底色。
+    let inside = app.workbench_shown();
+    frame.surface(bar, if inside { p.editor_bg } else { p.frame_bg });
+    if inside && bar.w > 0.0 && bar.h > 0.0 {
+        let line = crate::view::agents::shell::WorkbenchChrome::of(p).line;
+        frame.rect_clipped(Rect::new(bar.x, bar.y, bar.w, 1.0), 0.0, line, bar);
+    }
     // 隐藏时只剩窗口底边的边距；Vim 命令行临时占用这一行。
     let prompt = app.vim_prompt_open();
     if !prompt && !app.status_bar_shown() {
@@ -465,6 +471,7 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
         .editor
         .root()
         .and_then(|root| app.status.colors.get(root))
+        .filter(|_| !inside)
     {
         let band = bar.inset(ISLAND_MARGIN, ISLAND_GAP / 2.0);
         frame.rect_clipped(band, RADIUS_ROW, Color::hex(rgb).alpha(0.16), bar);
@@ -738,7 +745,7 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
     );
 
     // Agent 等待用户处理的数量提示。
-    if app.agents_enabled() {
+    if app.agents_enabled() && !inside {
         let waiting = app.agents_waiting_count();
         if waiting > 0 {
             let label = t!("agents-status-waiting", count = waiting);
@@ -860,11 +867,11 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
     );
     right = pill_right - CRUMB_PAD;
 
-    let bar_left = bar.x + app.layout.rail.w;
+    let bar_left = bar.x;
     let left = Rect::new(bar_left, bar.y, (right - 16.0 - bar_left).max(0.0), bar.h);
     let mut x = bar_left + 14.0;
-    let mut hits = std::mem::take(&mut app.hits.crumbs);
-    hits.clear();
+    let kept = std::mem::take(&mut app.hits.crumbs);
+    let mut hits = Vec::new();
 
     // 消息和 Vim 模式的状态先占位，消息最多占左侧的一半；路径和键路径排在余下的宽度内。
     let size = app.fonts.ui_small;
@@ -880,75 +887,13 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
         reserved += frame.measure(Font::ui(size), message).min(half);
     }
 
-    if doc.is_some() {
-        let crumbs = app.crumbs();
-        if !crumbs.is_empty() {
-            let budget = (left.right() - x - 24.0 - reserved).max(0.0);
-            // 工作区以外的文件只有一段完整路径，最多占左侧的一半。
-            let max = if crumbs.len() == 1 {
-                budget.min(half)
-            } else {
-                budget
-            };
-            let names: Vec<&str> = crumbs.iter().map(|crumb| crumb.name.as_str()).collect();
-            let path = crumbs.first().is_some_and(|crumb| crumb.path.is_some());
-            let shown = crumbs::fit(frame, &names, path, size, max);
-            let used = crumbs::width(frame, &shown, size);
-
-            for (at, part) in shown.iter().enumerate() {
-                let (i, name) = (part.index, &part.name);
-                let crumb = i.map(|i| &crumbs[i]);
-                if at > 0 {
-                    let arrow = (
-                        x + CRUMB_GAP / 2.0,
-                        icon_center_y(app, bar, app.fonts.ui_small),
-                    );
-                    icons::chevron(frame, arrow, 6.5, Direction::Right, p.text_dim, left);
-                    x += CRUMB_GAP;
-                }
-
-                // 有路径的段可点击：悬停时铺按钮底色，其目录菜单打开时显示为按下状态。
-                if let Some(i) = i.filter(|_| crumb.is_some_and(|crumb| crumb.path.is_some())) {
-                    let w = frame.measure(Font::ui(app.fonts.ui_small), name);
-                    let pill = Rect::new(x - CRUMB_PAD, bar.y + 4.0, w + 2.0 * CRUMB_PAD, bar.h - 8.0);
-                    let hovered = app.pointer.hover == Hover::Crumb(i);
-                    draw_button(
-                        frame,
-                        p,
-                        pill,
-                        left,
-                        hovered,
-                        app.overlays.menu_button == Some(MenuButton::Crumb(i)),
-                    );
-                    if pill.x < left.right() {
-                        let visible = pill.w.min(left.right() - pill.x);
-                        hits.push((Rect::new(pill.x, pill.y, visible, pill.h), i));
-                    }
-                }
-
-                let color = if i.is_some_and(|i| i + 1 == crumbs.len()) {
-                    p.text
-                } else {
-                    p.text_muted
-                };
-                x = ui_text_small(frame, app, x, bar, name, color, left);
-            }
-
-            // 配置文件中光标所在的键路径：接在文件名之后，颜色较淡，放不下时从中间截短，余下的
-            // 宽度不超过 `MIN_TEXT` 时不显示。
-            let room = budget - used - CRUMB_GAP;
-            if let Some(path) = app.key_path().filter(|_| room > MIN_TEXT) {
-                let arrow = (
-                    x + CRUMB_GAP / 2.0,
-                    icon_center_y(app, bar, app.fonts.ui_small),
-                );
-                icons::chevron(frame, arrow, 6.5, Direction::Right, p.text_dim, left);
-                x += CRUMB_GAP;
-                let path = ellipsize(frame, &path, app.fonts.ui_small, room);
-                x = ui_text_small(frame, app, x, bar, &path, p.text_muted, left);
-            }
-
-            x += 24.0;
+    // 有路径行时路径写在那里，见 `agents::card`。
+    let has_doc = doc.is_some();
+    if has_doc && app.layout.crumb.h <= 0.0 {
+        let budget = (left.right() - x - 24.0 - reserved).max(0.0);
+        let end = draw_crumb_path(app, frame, (bar, left), x, (budget, half), &mut hits);
+        if end > x {
+            x = end + 24.0;
         }
     }
 
@@ -971,7 +916,12 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
     }
 
     app.status.motion = motion;
-    app.hits.crumbs = hits;
+    if app.layout.crumb.h <= 0.0 {
+        app.hits.crumbs = hits;
+    } else {
+        // 路径行先画，点击区已经登记好。
+        app.hits.crumbs = kept;
+    }
     app.hits.status = status_hits;
     app.hits.status_buttons = button_hits;
     // 状态栏的插件按钮在绘制时才排好，排布变化时插件设置页「按钮与命令」一组随之更新。
@@ -979,6 +929,91 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
     if changed {
         app.refresh_plugin_shown();
     }
+}
+
+/// 在 `bar` 一行里从 `x` 起绘制当前文件的路径和光标所在的键路径，返回末尾的 x；没有路径时返回 `x`。
+///
+/// 内容裁剪到 `left`，总宽不超过 `budget`；工作区以外的文件只有一段完整路径，不超过 `half`。
+/// 可点击的段记入 `hits`。
+pub(in crate::view) fn draw_crumb_path(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    (bar, left): (Rect, Rect),
+    mut x: f32,
+    (budget, half): (f32, f32),
+    hits: &mut Vec<(Rect, usize)>,
+) -> f32 {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let size = app.fonts.ui_small;
+    let crumbs = app.crumbs();
+    if crumbs.is_empty() {
+        return x;
+    }
+    // 工作区以外的文件只有一段完整路径，最多占左侧的一半。
+    let max = if crumbs.len() == 1 {
+        budget.min(half)
+    } else {
+        budget
+    };
+    let names: Vec<&str> = crumbs.iter().map(|crumb| crumb.name.as_str()).collect();
+    let path = crumbs.first().is_some_and(|crumb| crumb.path.is_some());
+    let shown = crumbs::fit(frame, &names, path, size, max);
+    let used = crumbs::width(frame, &shown, size);
+
+    for (at, part) in shown.iter().enumerate() {
+        let (i, name) = (part.index, &part.name);
+        let crumb = i.map(|i| &crumbs[i]);
+        if at > 0 {
+            let arrow = (
+                x + CRUMB_GAP / 2.0,
+                icon_center_y(app, bar, app.fonts.ui_small),
+            );
+            icons::chevron(frame, arrow, 6.5, Direction::Right, p.text_dim, left);
+            x += CRUMB_GAP;
+        }
+
+        // 有路径的段可点击：悬停时铺按钮底色，其目录菜单打开时显示为按下状态。
+        if let Some(i) = i.filter(|_| crumb.is_some_and(|crumb| crumb.path.is_some())) {
+            let w = frame.measure(Font::ui(app.fonts.ui_small), name);
+            let pill = Rect::new(x - CRUMB_PAD, bar.y + 4.0, w + 2.0 * CRUMB_PAD, bar.h - 8.0);
+            let hovered = app.pointer.hover == Hover::Crumb(i);
+            draw_button(
+                frame,
+                p,
+                pill,
+                left,
+                hovered,
+                app.overlays.menu_button == Some(MenuButton::Crumb(i)),
+            );
+            if pill.x < left.right() {
+                let visible = pill.w.min(left.right() - pill.x);
+                hits.push((Rect::new(pill.x, pill.y, visible, pill.h), i));
+            }
+        }
+
+        let color = if i.is_some_and(|i| i + 1 == crumbs.len()) {
+            p.text
+        } else {
+            p.text_muted
+        };
+        x = ui_text_small(frame, app, x, bar, name, color, left);
+    }
+
+    // 配置文件中光标所在的键路径：接在文件名之后，颜色较淡，放不下时从中间截短，余下的
+    // 宽度不超过 `MIN_TEXT` 时不显示。
+    let room = budget - used - CRUMB_GAP;
+    if let Some(path) = app.key_path().filter(|_| room > MIN_TEXT) {
+        let arrow = (
+            x + CRUMB_GAP / 2.0,
+            icon_center_y(app, bar, app.fonts.ui_small),
+        );
+        icons::chevron(frame, arrow, 6.5, Direction::Right, p.text_dim, left);
+        x += CRUMB_GAP;
+        let path = ellipsize(frame, &path, app.fonts.ui_small, room);
+        x = ui_text_small(frame, app, x, bar, &path, p.text_muted, left);
+    }
+    x
 }
 
 /// 在状态栏所在的一行绘制 Vim 模式的命令行或查找：开头是 `:`、`/` 或 `?`，其后是输入框。
@@ -994,7 +1029,7 @@ fn draw_command_line(app: &mut App, frame: &mut Frame<'_>) {
         _ => ":",
     };
     let start =
-        super::ui_text(frame, app, bar.x + app.layout.rail.w + 14.0, bar, title, p.text, bar) + 2.0;
+        super::ui_text(frame, app, bar.x + 14.0, bar, title, p.text, bar) + 2.0;
     let area = Rect::new(start, bar.y, (bar.right() - 14.0 - start).max(0.0), bar.h);
     let focused = app.focus == crate::app::Focus::Prompt;
     let caret = super::fields::draw_bar_field(app, frame, area, &mut field, "", focused);
@@ -1003,7 +1038,9 @@ fn draw_command_line(app: &mut App, frame: &mut Frame<'_>) {
         app.ime.cursor = caret;
     }
     // 状态栏的各项没有绘制，不可点击。
-    app.hits.crumbs = Vec::new();
+    if app.layout.crumb.h <= 0.0 {
+        app.hits.crumbs = Vec::new();
+    }
     app.hits.status = Vec::new();
     app.hits.status_message = None;
     app.hits.status_buttons.clear();

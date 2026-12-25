@@ -87,8 +87,6 @@ pub enum Hover {
     Debug(debug::DebugHit),
     /// Agent 看板或派发树中的控件，参数为目标哈希（保持 `Copy`）。
     Agent(u64),
-    /// 派发树右侧面板的左侧拖动分隔条。
-    AgentPanelDivider,
     /// 问题面板中的第几条诊断。
     Problem(usize),
     /// 行号栏左侧设置断点的位置，参数是行（从 0 起）。

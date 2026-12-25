@@ -49,6 +49,7 @@ impl Winc {
                 && let Some(key) = self.switch_workspace_in(from, root.clone())
             {
                 if let Some(app) = self.by_key(key) {
+                    app.reveal_agent(&address);
                     app.open_agent(&address);
                 }
                 return;
@@ -57,6 +58,7 @@ impl Winc {
                 self.ensure_shown(key);
                 if let Some(app) = self.by_key(key) {
                     app.raise();
+                    app.reveal_agent(&address);
                     app.open_agent(&address);
                 }
                 return;
@@ -79,6 +81,7 @@ impl Winc {
             && let Some(key) = self.switch_remote_scope_in(from, scope)
         {
             if let Some(app) = self.by_key(key) {
+                app.reveal_agent(&address);
                 app.open_agent(&address);
             }
             return;
@@ -87,6 +90,7 @@ impl Winc {
             && let Some(app) = self.by_key(key)
         {
             app.raise();
+            app.reveal_agent(&address);
             app.open_agent(&address);
         }
     }

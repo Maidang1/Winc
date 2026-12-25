@@ -69,6 +69,8 @@ impl Winc {
         {
             return false;
         }
+        let from = (self.by_key(host_key))
+            .map(|app| (app.own_space_index(), app.window_tint()));
         let shell = self.by_key(host_key).and_then(App::take_window_shell);
         if let Some(app) = self.by_key(host_key) {
             app.on_park();
@@ -95,6 +97,9 @@ impl Winc {
                 app.flush_pending_alerts();
             }
             app.on_unpark();
+            if let Some((index, tint)) = from {
+                app.arrive_from(index, tint);
+            }
         }
         self.activate(target_key);
         self.refresh_shared();

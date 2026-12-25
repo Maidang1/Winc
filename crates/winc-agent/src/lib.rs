@@ -16,7 +16,7 @@ pub use client::{
 };
 pub use protocol::{Event, HelloResult, Message, ReadOutput, RpcError, RunParams};
 pub use registry::Registry;
-pub use tree::{Counts, Forest, Node, SeenKey, SeenMap, TreeOptions, machine_of};
+pub use tree::{Counts, Forest, Node, RootOrder, SeenKey, SeenMap, TreeOptions, machine_of};
 
 /// 远端 `hc` 机器的连接状态。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

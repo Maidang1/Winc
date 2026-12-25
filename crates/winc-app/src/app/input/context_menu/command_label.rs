@@ -11,7 +11,10 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         | MenuCommand::PageOption(_)
         | MenuCommand::PluginButton(_)
         | MenuCommand::OpenWith(_)
+        | MenuCommand::AgentWaiting(_)
+        | MenuCommand::AgentSpace(_)
         | MenuCommand::AgentLaunch(_) => "",
+        MenuCommand::ManageHcMachines => t!("agents-manage-machines"),
         MenuCommand::AgentOpen => t!("agents-menu-open"),
         MenuCommand::AgentChanges => t!("agents-menu-changes"),
         MenuCommand::AgentCopyAddress => t!("agents-menu-copy-address"),
