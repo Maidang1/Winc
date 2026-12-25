@@ -183,6 +183,9 @@ impl App {
     /// 窗口不在前台时程序坞图标跳一次，通知等回到窗口时提示。窗口在前台时通知直接提示，正在
     /// 看的标签响铃不做什么（没有声音，程序常拿响铃当「到头了」）。
     pub(in crate::app) fn terminal_alert(&mut self, id: u16, message: Option<String>) {
+        if self.terminal_parked() {
+            return;
+        }
         let t = &mut self.terminal;
         let Some(index) = t.index_of(id) else {
             return;
@@ -203,6 +206,7 @@ impl App {
     ///
     /// [`TermTab::mark`]: super::TermTab::mark
     pub(in crate::app) fn terminal_status(&mut self, id: u16, status: Option<ProgramStatus>) {
+        let parked = self.terminal_parked();
         let t = &mut self.terminal;
         let Some(index) = t.index_of(id) else {
             return;
@@ -220,7 +224,7 @@ impl App {
         tab.status_seen = seen;
         tab.status = status;
         let urgent = matches!(after, Some(StatusState::Blocked | StatusState::Error));
-        if urgent && after != before && !seen {
+        if urgent && after != before && !seen && !parked {
             let message = tab.status_text();
             self.terminal_notice(message);
         } else {

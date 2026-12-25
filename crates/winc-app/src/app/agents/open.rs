@@ -112,22 +112,13 @@ impl App {
             .map(|(doc_id, _)| *doc_id)
     }
 
-    /// 收集打开着的、不是 `target_address` 的会话标签（agent 终端和最后输出）。
-    fn other_agent_documents(&self, target_address: &str) -> Vec<winc_editor::DocumentId> {
-        (self.editor.documents.iter())
-            .map(|doc| doc.id)
-            .filter(|&id| (self.session_address(id)).is_some_and(|addr| addr != target_address))
-            .collect()
-    }
-
-    /// 在会话标签里打开指定地址的 agent：会话标签只有一个，换 agent 时关闭上一个（只是断开连接，
-    /// agent 继续运行）。已结束的读取最后输出，以只读标签显示。
+    /// 在会话标签里打开指定地址的 agent：会话标签只有一个，换 agent 时藏起上一个（保持连接，
+    /// 切回来时不重新连接，见 [`App::retire_other_sessions`]）。已结束的读取最后输出，以只读标签显示。
     pub(crate) fn open_agent(&mut self, address: &str) {
         if !self.agents_enabled() {
             return;
         }
         self.agents.current_address = Some(address.to_owned());
-        self.agents.pending_close_after_open.clear();
         self.agents
             .output_docs
             .retain(|id, _| self.editor.document(*id).is_some());
@@ -156,13 +147,16 @@ impl App {
             self.update_state(move |s| s.agents.mark_seen(&addr_owned, created_ms, turn));
         }
 
-        let others = self.other_agent_documents(address);
-
-        if let Some(doc_id) = self.find_agent_document(address) {
-            self.focus_editor_terminal_document(doc_id);
-            if !others.is_empty() {
-                self.close_tabs(others);
+        let live = info.as_ref().is_none_or(|info| info.3);
+        let shown = self.find_agent_document(address).is_some_and(|doc_id| {
+            if self.editor.is_detached(doc_id) {
+                return self.unpark_session(doc_id, live);
             }
+            self.focus_editor_terminal_document(doc_id);
+            true
+        });
+        if shown {
+            self.retire_other_sessions(address);
             self.refresh_visible_agent_changes();
             self.request_redraw();
             return;
@@ -186,20 +180,14 @@ impl App {
                     }
                 }
             }
-            if !others.is_empty() {
-                self.close_tabs(others);
-            }
+            self.retire_other_sessions(address);
             self.refresh_visible_agent_changes();
             self.request_redraw();
             return;
         }
 
         // 会话标签放在会话所在的窗格（并排时的左边），排在标签栏最前。
-        let first = self.editor.panes.tree.panes().first().copied();
-        let target_pane = match self.agents.session_split.filter(|_| self.session_split_active()) {
-            Some(pane) => pane,
-            None => first.unwrap_or(self.editor.panes.focused),
-        };
+        let target_pane = self.session_pane();
         let drop = TabDrop::Into {
             pane: target_pane,
             at: Some(0),
@@ -216,9 +204,7 @@ impl App {
             if let Some(idx) = self.editor.index_of(doc_id) {
                 self.activate_tab(idx);
             }
-            if !others.is_empty() {
-                self.close_tabs(others);
-            }
+            self.retire_other_sessions(address);
             self.keep_session_first();
             if let Some(req_id) = self.agents_hub().borrow_mut().request(
                 self.link.key,
@@ -233,14 +219,9 @@ impl App {
             return;
         }
 
+        // 原来的会话留到新标签放好以后再收起（`App::move_terminal_tab_to_editor`），中间不露出
+        // 其他标签。
         self.open_agent_at(address, drop);
-        if !others.is_empty() {
-            if self.find_agent_document(address).is_some() || !self.editor.panes.is_split() {
-                self.close_tabs(others);
-            } else {
-                self.agents.pending_close_after_open.extend(others);
-            }
-        }
         self.refresh_visible_agent_changes();
     }
 

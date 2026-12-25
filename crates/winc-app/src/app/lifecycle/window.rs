@@ -254,6 +254,7 @@ impl App {
         }
         self.sync_unseen_reclaim();
         if !occluded {
+            self.refresh_visible_agent_changes();
             self.request_redraw();
         }
     }
@@ -285,6 +286,13 @@ impl App {
         let UnseenReclaim::Pending(at) = self.window.unseen_reclaim else {
             return None;
         };
+        if self.presence().is_parked() {
+            if now < at {
+                return Some(at);
+            }
+            self.release_parked();
+            return None;
+        }
         if !self.unseen() {
             self.window.unseen_reclaim = UnseenReclaim::Visible;
             return None;
@@ -654,6 +662,10 @@ impl App {
             super::damage::FrameDamage::Full,
         );
         self.frame.incremental.partial = self.begin_frame_damage(renderer, damage);
+        // 局部重绘可能不经过光标所在的地方，输入法仍用上一帧的位置。
+        if !self.frame.incremental.partial {
+            self.ime.cursor = None;
+        }
         self.prepare_background_hover();
         let drawn = renderer.draw(|frame| view::draw(self, frame));
         self.end_frame_damage();
@@ -718,13 +730,17 @@ impl App {
         // 当前标签在读：先不画，屏幕上留着上一帧，读好了或到时再画（见 `App::holding_frame`）。
         if self.holding_frame(Instant::now()).is_some() {
             self.disk.loads.held = true;
-            self.frame.dirty = false;
+            self.skip_frame();
             return;
         }
         self.prepare_frame();
+        // 刚露出来的终端在等最新画面：先不画，屏幕上留着上一帧（见 `App::catch_up_terminals`）。
+        if self.terminal.catching_up() {
+            self.skip_frame();
+            return;
+        }
 
         self.caches.highlight_pending = false;
-        self.ime.cursor = None;
         // 此前的重画请求由这一帧满足；绘制之后（例如 `refresh_hover`）再提出的请求留到下一帧。
         self.frame.dirty = false;
 

@@ -446,6 +446,7 @@ impl App {
         if session
             .as_ref()
             .is_some_and(|session| session.sidebar_hidden)
+            && !self.panels.sidebar.adopted
         {
             self.set_sidebar(false);
             if self.focus_in_sidebar() {
@@ -498,6 +499,7 @@ impl App {
         self.prune_config_problems();
         self.reset_folder_views();
         self.watch_folder();
+        self.panels.sidebar.adopted = false;
         self.set_sidebar(true);
         if self.panels.sidebar.view == SidebarView::Search
             && !self.panels.global.query.text().is_empty()

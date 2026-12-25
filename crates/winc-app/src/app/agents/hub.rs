@@ -32,6 +32,8 @@ pub(crate) struct Hub {
     state: ConnectionState,
     users: Vec<Owner>,
     revision: u64,
+    /// 有标题以外的变化，改动行数可能过时。
+    diff_stale: bool,
     hc_path: Option<PathBuf>,
     pending_rpc: HashMap<RequestId, Owner>,
     rpc_inbox: HashMap<Owner, Vec<RpcReply>>,
@@ -59,6 +61,7 @@ impl Default for Hub {
             state: ConnectionState::Off,
             users: Vec::new(),
             revision: 0,
+            diff_stale: false,
             hc_path: None,
             pending_rpc: HashMap::new(),
             rpc_inbox: HashMap::new(),
@@ -162,7 +165,7 @@ impl Hub {
                 changed = true;
             }
         }
-        if self.changes.drain(None, None, std::time::Instant::now()) {
+        if self.changes.drain(std::time::Instant::now()) {
             changed = true;
         }
         let Some(client) = self.client.as_ref() else {
@@ -200,6 +203,7 @@ impl Hub {
                 | ClientEvent::Missed { seq, terminals } => {
                     if self.registry.replace(terminals, seq) {
                         changed = true;
+                        self.diff_stale = true;
                     }
                 }
                 ClientEvent::Event { seq, event } => {
@@ -210,8 +214,10 @@ impl Hub {
                     {
                         refresh_needed = true;
                     }
+                    let title = matches!(*event, winc_agent::Event::Title { .. });
                     if self.registry.apply(*event, seq) {
                         changed = true;
+                        self.diff_stale |= !title;
                     }
                 }
                 ClientEvent::Response { id, result } => {
@@ -236,6 +242,11 @@ impl Hub {
             self.revision = self.revision.wrapping_add(1);
         }
         changed
+    }
+
+    /// 取走「改动行数可能过时」的标记：标题变化不算，不为它运行 `git`。
+    pub(crate) fn take_diff_stale(&mut self) -> bool {
+        std::mem::take(&mut self.diff_stale)
     }
 
     /// 重新检查 `hc` 可执行文件或立即重连。
@@ -382,7 +393,6 @@ impl Hub {
     }
 
     /// 看板内容变更版本号。
-    #[allow(dead_code, reason = "后续改动行数缓存失效使用")]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }

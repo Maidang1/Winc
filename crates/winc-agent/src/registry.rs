@@ -289,5 +289,13 @@ mod tests {
         assert!(apply_line(&mut reg, created2));
         let title_shown = r#"{"jsonrpc":"2.0","method":"event","params":{"seq":4,"terminal":"t2","type":"title","data":{"title":"new"}}}"#;
         assert!(apply_line(&mut reg, title_shown));
+
+        // 只换了开头的转圈符号：显示不变
+        for (seq, title, changed) in [(5, "⠂ job", true), (6, "⠐ job", false), (7, "✳ job", false)] {
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","method":"event","params":{{"seq":{seq},"terminal":"t2","type":"title","data":{{"title":"{title}"}}}}}}"#
+            );
+            assert_eq!(apply_line(&mut reg, &line), changed, "{title}");
+        }
     }
 }

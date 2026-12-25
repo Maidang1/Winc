@@ -309,9 +309,29 @@ pub(crate) struct TerminalPanel {
     pub pending_notice: Option<String>,
     /// 标签栏的动画和拖动。
     pub strip: strip::Strip,
+    /// 刚露出来、正在等最新画面的终端编号，以及最迟等到什么时候。
+    catch_up: Option<(Instant, Vec<u16>)>,
 }
 
+/// 露出终端时等最新画面的上限（取自调参）：约两三帧，等不到就先画旧的。
+const CATCH_UP: Duration = Duration::from_millis(40);
+
 impl TerminalPanel {
+    /// 是否有刚露出来的终端还在等最新画面。
+    pub(in crate::app) fn catching_up(&self) -> bool {
+        self.catch_up.is_some()
+    }
+
+    /// 终端 `id` 的新画面到了。
+    pub(in crate::app) fn caught_up(&mut self, id: u16) {
+        if let Some((_, waiting)) = &mut self.catch_up {
+            waiting.retain(|&other| other != id);
+            if waiting.is_empty() {
+                self.catch_up = None;
+            }
+        }
+    }
+
     /// 正在看的标签。
     pub fn tab(&self) -> Option<&TermTab> {
         self.tabs.get(self.active)
@@ -359,7 +379,10 @@ impl TerminalPanel {
             for tab in self.group_tabs(at) {
                 tab.group_mark().hash(&mut hasher);
                 if self.group_shown(at) || self.editor_at(at).is_some() {
-                    (tab.id, tab.label(), tab.ended).hash(&mut hasher);
+                    // agent 的标签显示任务名（见 `App::sync_terminal_editor_titles`），不显示
+                    // 程序设的标题：标题里的转圈符号一直在变，不为它重画。
+                    let label = tab.agent.is_none().then(|| tab.label());
+                    (tab.id, label, tab.ended).hash(&mut hasher);
                 }
             }
         }
@@ -1161,6 +1184,50 @@ impl App {
                 rest: 0,
             });
         }
+    }
+
+    /// 终端刚露出来：藏着的时候最多收过一帧，那之后的输出还没画出来。立刻要最新的画面，等它到了
+    /// 再画，最多等 [`CATCH_UP`]，避免先闪一下旧画面。
+    pub(in crate::app) fn catch_up_terminals(&mut self) {
+        let t = &mut self.terminal;
+        let shown: Vec<bool> = (0..t.group_count()).map(|at| t.group_shown(at)).collect();
+        let is_shown = |at: usize| shown.get(at).copied().unwrap_or(false);
+        let Some(client) = &t.client else {
+            return;
+        };
+        let mut waiting = Vec::new();
+        let mut ask = |tab: &mut TermTab| {
+            waiting.extend(tab.panes().filter(|pane| pane.credit_due).map(|pane| pane.id));
+            send_credit(client, tab);
+        };
+        let group_at = t.group_at;
+        for (at, group) in t.groups.iter_mut().enumerate() {
+            if at != group_at
+                && is_shown(at)
+                && let Some(tab) = group.tabs.get_mut(group.active)
+            {
+                ask(tab);
+            }
+        }
+        if is_shown(group_at)
+            && let Some(tab) = t.tabs.get_mut(t.active)
+        {
+            ask(tab);
+        }
+        if !waiting.is_empty() {
+            t.catch_up = Some((Instant::now() + CATCH_UP, waiting));
+        }
+    }
+
+    /// 等最新画面到期时先画手上的；返回下一次要醒来的时刻。
+    pub(in crate::app) fn catch_up_tick(&mut self, now: Instant) -> Option<Instant> {
+        let until = self.terminal.catch_up.as_ref()?.0;
+        if now < until {
+            return Some(until);
+        }
+        self.terminal.catch_up = None;
+        self.request_redraw();
+        None
     }
 
     /// 画完一帧以后：给正在看的标签（拆分出的终端也在眼前）额度，焦点变了时告诉终端里的程序。

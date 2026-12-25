@@ -107,8 +107,9 @@ impl App {
     /// 按各编辑器窗格的当前标签更新终端可见性，隐藏标签不消耗帧额度。
     pub(in crate::app) fn sync_terminal_editor_visibility(&mut self) {
         let active = self.editor.active().map(|doc| doc.id);
+        let mut revealed = false;
         for group in &mut self.terminal.groups {
-            group.shown = group.editor.is_some_and(|document| {
+            let shown = group.editor.is_some_and(|document| {
                 active == Some(document)
                     || self
                         .editor
@@ -117,6 +118,11 @@ impl App {
                         .iter()
                         .any(|pane| pane.active == Some(document))
             });
+            revealed |= shown && !group.shown;
+            group.shown = shown;
+        }
+        if revealed {
+            self.catch_up_terminals();
         }
     }
 
@@ -131,6 +137,8 @@ impl App {
             let Some(tab) = self.terminal.group_tabs(at).first() else {
                 continue;
             };
+            // 藏起来的会话没有标签，改名不用重画。
+            let detached = self.editor.is_detached(document);
             let Some(doc) = self.editor.document_mut(document) else {
                 continue;
             };
@@ -152,7 +160,7 @@ impl App {
             let name = agent_name.as_deref().unwrap_or_else(|| tab.label());
             if doc.title.as_deref() != Some(name) {
                 doc.title = Some(name.to_owned());
-                changed = true;
+                changed |= !detached;
             }
         }
         changed
@@ -457,22 +465,21 @@ impl App {
         });
         self.sync_terminal_editor_titles();
         self.place_terminal_editor_document(document, drop);
-        if self.agent_address_for_doc(document).is_some()
-            && !self.agents.pending_close_after_open.is_empty()
-        {
-            let to_close: Vec<_> = self
-                .agents
-                .pending_close_after_open
-                .drain(..)
-                .filter(|&id| id != document && self.editor.document(id).is_some())
-                .collect();
-            if !to_close.is_empty() {
-                self.close_tabs(to_close);
-            }
+        let address = self.agent_address_for_doc(document).map(str::to_owned);
+        if let Some(address) = &address {
+            self.retire_other_sessions(address);
         }
         self.tidy_terminal_groups();
         self.activate_editor_terminal();
         self.relayout();
+        // 等着新建期间又切回了开着的会话：以后来的选择为准。
+        if address.is_some()
+            && let Some(current) = self.agents.current_address.clone()
+            && address.as_ref() != Some(&current)
+            && self.find_agent_document(&current).is_some()
+        {
+            self.open_agent(&current);
+        }
         self.remember_session();
         self.request_redraw();
     }

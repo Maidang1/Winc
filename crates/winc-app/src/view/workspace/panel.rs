@@ -1244,9 +1244,10 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 T::OpenFolder => t!("agents-add-space").to_owned(),
                 T::LaunchMenu => t!("agents-launch").to_owned(),
                 T::Overview | T::Workspace(_) | T::HcWorkspace(_) | T::Machine(_) => {
-                    let space = app.agent_spaces().into_iter().find(|s| s.target() == *target)?;
+                    let spaces = app.agent_spaces();
+                    let space = spaces.iter().find(|s| s.target() == *target)?;
                     match space.waiting {
-                        0 => space.name,
+                        0 => space.name.clone(),
                         n => format!("{} · {}", space.name, t!("agents-status-waiting", count = n)),
                     }
                 }

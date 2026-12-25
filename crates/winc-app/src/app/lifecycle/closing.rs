@@ -1083,7 +1083,7 @@ impl App {
             CloseRequest::Tabs(pane, ids) => {
                 self.remove_requested(pane, &ids);
                 // 没有打开目录的窗口关掉了最后一个标签：开了「自动关闭空窗口」时随之关闭。
-                let empty = self.editor.workspace.is_none() && self.editor.documents.is_empty();
+                let empty = self.editor.workspace.is_none() && !self.editor.has_tabs();
                 if empty && self.config.close_when_empty == Some(true) {
                     self.request_close_window();
                 } else if self.has_queued_page_closes() {
@@ -1268,7 +1268,7 @@ impl App {
             self.forget_closed_panes();
             self.lsp_documents_changed();
             self.watch_document_dirs();
-            if closing && self.editor.workspace.is_none() && self.editor.documents.is_empty() {
+            if closing && self.editor.workspace.is_none() && !self.editor.has_tabs() {
                 self.remember_session();
             }
             self.relayout();
@@ -1354,7 +1354,7 @@ impl App {
         self.bars.search.current = None;
         self.check_waiting();
 
-        if self.editor.documents.is_empty() {
+        if !self.editor.has_tabs() {
             // 最后一个标签关闭后，查找条和跳转条随之关闭。「只显示匹配的行」也必须关闭，
             // 否则之后打开其他文件并查找下一个时，该文件会因残留的筛选状态而被隐藏一部分行。
             self.bars.find.open = false;

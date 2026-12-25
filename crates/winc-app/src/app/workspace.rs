@@ -52,6 +52,8 @@ pub struct Sidebar {
     /// 侧栏是否应显示；动画进行中取动画的终点。
     pub(in crate::app) visible: bool,
     pub(in crate::app) motion: Option<SidebarMotion>,
+    /// 开关沿用自同一窗口的上一个工作区（见 [`App::adopt_sidebar`]）：恢复现场时不再收起。
+    pub(in crate::app) adopted: bool,
     /// 侧栏当前显示文件树还是全局搜索。
     pub(crate) view: SidebarView,
     /// 切换侧栏视图时，视图切换器中选中的一段从上一个视图滑入：记录上一个视图和动画时钟。
@@ -64,6 +66,7 @@ impl Default for Sidebar {
             width: DEFAULT_PANEL_WIDTH,
             visible: false,
             motion: None,
+            adopted: false,
             view: SidebarView::Files,
             view_slide: None,
         }

@@ -177,8 +177,15 @@ fn draw_tab_drop(app: &App, frame: &mut Frame<'_>) {
 /// 绘制顺序为：先绘制底色（[`base`]）和侧栏、顶栏、编辑区、状态栏，再绘制查找条、跳转条、
 /// 快速打开卡片、提示条等浮层；设置浮层打开时覆盖整个窗口并直接返回，其余情况最后绘制悬停提示。
 pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
+    let whole = app.enter_draw_pass(frame);
+    // 局部绘制保留上一个完整帧的点击范围，途中重复登记的去掉。
+    let kept = (app.frame.incremental.partial).then_some(app.hits.agents.len());
     draw_contents(app, frame);
+    if let Some(kept) = kept {
+        app.hits.agents.truncate(kept);
+    }
     draw_linux_window_border(app, frame);
+    app.leave_draw_pass(whole);
 }
 
 /// Linux 自绘无边框窗口在非最大化/非全屏时没有系统边框与阴影，在最外圈绘制 1 像素边框与

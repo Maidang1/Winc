@@ -1,12 +1,16 @@
 //! 会话标签（当前 agent 的终端，固定在标签栏最前）以及「会话 + 代码」并排。
 
 use winc_editor::DocumentId;
-use winc_editor::panes::Axis;
+use winc_editor::panes::{Axis, PaneId};
 
 use crate::app::App;
 
 /// 并排时会话所占比例的范围。
 const RATIO: std::ops::RangeInclusive<f32> = 0.25..=0.75;
+
+/// 切走后最多保持连接的会话数（取自调参）：每个会话占一个 `hc attach` 进程和一份回滚缓冲，
+/// 超出时断开最久没看的。
+const PARKED_SESSIONS: usize = 8;
 
 impl App {
     /// 文档 `id` 是不是会话：agent 的终端，或已结束 agent 的最后输出。
@@ -31,11 +35,103 @@ impl App {
         self.editor.tabs().iter().position(id)
     }
 
+    /// 新的会话放进哪个窗格：并排时是会话所在的一边，否则是第一个窗格。
+    pub(super) fn session_pane(&self) -> PaneId {
+        (self.agents.session_split.filter(|_| self.session_split_active()))
+            .or_else(|| self.editor.panes.tree.panes().first().copied())
+            .unwrap_or(self.editor.panes.focused)
+    }
+
+    /// 收起 `address` 以外的会话标签：还连着的只是藏起来，切回来时直接显示原来的画面，不重新
+    /// 连接；已断开的和最后输出直接关闭。
+    ///
+    /// 在 `address` 的标签放好以后调用，会话所在的窗格不会因为一时没有标签而去掉。
+    pub(in crate::app) fn retire_other_sessions(&mut self, address: &str) {
+        let others: Vec<DocumentId> = (self.editor.documents.iter())
+            .map(|d| d.id)
+            .filter(|&id| !self.editor.is_detached(id))
+            .filter(|&id| self.session_address(id).is_some_and(|addr| addr != address))
+            .collect();
+        if others.is_empty() {
+            return;
+        }
+        let (live, gone): (Vec<_>, Vec<_>) =
+            (others.into_iter()).partition(|&id| self.session_attached(id));
+        for id in live {
+            self.park_session(id);
+        }
+        self.close_tabs(gone);
+        self.relayout();
+        self.request_redraw();
+    }
+
+    /// 会话 `id` 的终端是否还连着 agent；最后输出没有终端，返回 `false`。
+    fn session_attached(&self, id: DocumentId) -> bool {
+        self.editor_terminal_group(id).is_some_and(|at| {
+            let tabs = self.terminal.group_tabs(at);
+            !tabs.is_empty() && tabs.iter().all(|tab| tab.ended.is_none())
+        })
+    }
+
+    /// 藏起会话标签 `id`，保持连接。藏着的终端不发送画面，再显示时收到最新的一帧。
+    fn park_session(&mut self, id: DocumentId) {
+        self.editor.detach_tab(id);
+        self.tabs.marked.retain(|marked| *marked != id);
+        self.drop_empty_pane();
+        self.forget_closed_panes();
+        let mut parked = std::mem::take(&mut self.agents.parked);
+        parked.retain(|&other| other != id && self.editor.is_detached(other));
+        parked.push(id);
+        let extra = parked.len().saturating_sub(PARKED_SESSIONS);
+        let (gone, kept): (Vec<_>, Vec<_>) = (parked.into_iter().enumerate())
+            .partition(|&(i, other)| i < extra || !self.session_attached(other));
+        self.agents.parked = kept.into_iter().map(|(_, id)| id).collect();
+        for (_, id) in gone {
+            self.discard_parked_session(id);
+        }
+    }
+
+    /// 断开藏着的会话 `id` 并去掉它的标签，agent 继续运行。
+    pub(super) fn discard_parked_session(&mut self, id: DocumentId) {
+        if self.editor.is_detached(id) {
+            self.close_editor_terminal_session(id);
+            self.detach_terminal_editor_document(id);
+        }
+    }
+
+    /// 重新显示藏着的会话 `id`；连接已断开或 agent 已结束（`live` 为 `false`）时去掉它，返回
+    /// `false`，由调用方重新打开。
+    pub(super) fn unpark_session(&mut self, id: DocumentId, live: bool) -> bool {
+        self.agents.parked.retain(|&other| other != id);
+        if !live || !self.session_attached(id) {
+            self.discard_parked_session(id);
+            return false;
+        }
+        let pane = self.session_pane();
+        if self.editor.panes.focused != pane {
+            self.focus_pane(pane);
+        }
+        let Some(index) = self.editor.index_of(id) else {
+            return false;
+        };
+        let index = self.editor.bring(index);
+        self.editor.move_document(index, 0);
+        if let Some(index) = self.editor.index_of(id) {
+            self.activate_tab(index);
+        }
+        true
+    }
+
+    /// 正在处理的终端是否属于藏着的会话：它的通知不提示，状态由 Agent 列表显示。
+    pub(in crate::app) fn terminal_parked(&self) -> bool {
+        (self.terminal.editor_document()).is_some_and(|id| self.editor.is_detached(id))
+    }
+
     /// 任意窗格中打开着的会话。
     pub(crate) fn session_doc(&self) -> Option<DocumentId> {
         (self.editor.documents.iter())
             .map(|d| d.id)
-            .find(|&id| self.is_session_doc(id))
+            .find(|&id| self.is_session_doc(id) && !self.editor.is_detached(id))
     }
 
     /// 把会话标签挪到前台窗格标签栏的最前，紧跟在固定的标签之后。

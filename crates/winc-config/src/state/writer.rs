@@ -82,10 +82,13 @@ pub fn reload(path: PathBuf, done: impl FnOnce(State) + Send + 'static) {
 
 /// 等此前提交的修改都写入文件，最长 5 秒（`FLUSH_TIMEOUT`）。
 pub fn flush() {
+    flush_within(FLUSH_TIMEOUT);
+}
+
+/// 等此前提交的修改都写入文件，最长等 `limit`；返回是否已全部写完。
+pub fn flush_within(limit: Duration) -> bool {
     let (sender, receiver) = mpsc::channel();
-    if submit(Job::Flush(sender)).is_none() {
-        let _ = receiver.recv_timeout(FLUSH_TIMEOUT);
-    }
+    submit(Job::Flush(sender)).is_some() || receiver.recv_timeout(limit).is_ok()
 }
 
 /// 把 `job` 放进队列；没有后台线程时原样还回来。

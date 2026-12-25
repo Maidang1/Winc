@@ -538,6 +538,7 @@ impl App {
     /// 存在显示链接时，由显示链接在下一次屏幕刷新时唤醒界面；否则按计时器，
     /// 在本帧开始时刻 `started` 之后经过一个 `frame_interval` 唤醒。
     pub(super) fn schedule_frame(&mut self, started: Instant) {
+        self.schedule_agent_spin(started);
         let animating = self.animating();
         let interval = self.frame.frame_interval;
         self.frame.next_frame =
@@ -695,7 +696,6 @@ impl App {
             || (self.disk.loads.bar).is_some_and(|b| b.clock.is_some())
             || self.http_finishing()
             || self.plugin_settings_animating()
-            || self.agents_spinning()
             || (self.git.branch.finished.is_some() && self.commit_shown())
     }
 }
