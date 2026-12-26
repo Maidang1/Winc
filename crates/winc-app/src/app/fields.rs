@@ -32,7 +32,7 @@ impl App {
             Copy | TerminalCopy => {
                 if self.focus == Focus::AgentChat
                     && let Some(selected) = self.shown_chat_view().and_then(|v| {
-                        if v.picker.is_some() {
+                        if v.picker.is_some() || v.find.is_some() {
                             return None;
                         }
                         let empty_field = if let Some(id) = v.active_cite_note {

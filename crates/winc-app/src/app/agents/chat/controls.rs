@@ -1,6 +1,6 @@
 //! 聊天输入框底部工具栏的模型、思考强度、授权模式与上下文用量菜单。
 
-use winc_agent::transcript::{ChatAgent, format_model_name, format_tokens};
+use winc_agent::transcript::{ChatAgent, format_tokens};
 use winc_i18n::t;
 
 use crate::app::App;
@@ -17,67 +17,29 @@ pub(crate) enum PermTone {
     Neutral,
 }
 
-/// 菜单里的一个模型或思考强度选项。
-#[derive(Debug, Clone)]
-pub(crate) struct Choice {
-    pub(crate) label: String,
-    pub(crate) value: String,
-    pub(crate) command: String,
+/// 不经宿主 API 就能在运行中的 CLI 直接切换的命令。
+pub(crate) fn model_command(agent: ChatAgent) -> Option<&'static str> {
+    match agent {
+        ChatAgent::OpenCode => None,
+        ChatAgent::Omp => Some("/switch"),
+        _ => Some("/model"),
+    }
 }
 
-/// 返回该 agent 的模型预设选项（把当前模型放在第一位并标出）。
-pub(crate) fn model_choices(agent: ChatAgent, current: Option<&str>) -> Vec<Choice> {
-    let presets: &[(&str, &str)] = match agent {
-        ChatAgent::Claude => &[
-            ("opus", "Opus"),
-            ("sonnet", "Sonnet"),
-            ("haiku", "Haiku"),
-            ("default", "Default"),
-        ],
-        _ => &[],
-    };
-    let mut out = Vec::new();
-    if let Some(cur) = current.filter(|s| !s.trim().is_empty()) {
-        out.push(Choice {
-            label: format!("● {}", format_model_name(cur)),
-            value: cur.to_owned(),
-            command: format!("/model {cur}"),
-        });
-    }
-    for &(value, label) in presets {
-        let same = current.is_some_and(|c| {
-            c.eq_ignore_ascii_case(value) || c.to_ascii_lowercase().contains(value)
-        });
-        if same && !out.is_empty() {
-            continue;
+pub(crate) fn levels(agent: ChatAgent) -> &'static [&'static str] {
+    match agent {
+        ChatAgent::Claude => &["low", "medium", "high", "xhigh", "max", "auto"],
+        ChatAgent::Pi | ChatAgent::Omp => {
+            &["off", "minimal", "low", "medium", "high", "xhigh", "max"]
         }
-        out.push(Choice {
-            label: label.to_owned(),
-            value: value.to_owned(),
-            command: format!("/model {value}"),
-        });
+        ChatAgent::Codex | ChatAgent::Grok => &["low", "medium", "high", "xhigh"],
+        ChatAgent::Antigravity => &["low", "medium", "high", "xhigh", "max"],
+        ChatAgent::OpenCode => &[],
     }
-    out
 }
 
-/// 返回该 agent 的思考强度选项。
-pub(crate) fn effort_choices(agent: ChatAgent) -> Vec<Choice> {
-    let (prefix, levels): (&str, &[&str]) = match agent {
-        ChatAgent::Claude => ("/effort", &["low", "medium", "high", "max"]),
-        ChatAgent::Pi | ChatAgent::Omp => ("/thinking", &["off", "low", "medium", "high", "xhigh"]),
-        ChatAgent::Codex | ChatAgent::Antigravity => {
-            ("/effort", &["low", "medium", "high", "xhigh"])
-        }
-        _ => return Vec::new(),
-    };
-    levels
-        .iter()
-        .map(|&value| Choice {
-            label: effort_label(value).to_owned(),
-            value: value.to_owned(),
-            command: format!("{prefix} {value}"),
-        })
-        .collect()
+pub(crate) fn compact_supported(agent: ChatAgent) -> bool {
+    !matches!(agent, ChatAgent::OpenCode | ChatAgent::Grok)
 }
 
 /// 思考强度在工具栏和菜单上的短文字。
@@ -165,66 +127,6 @@ impl App {
         self.open_context_menu(target, (x, top));
     }
 
-    /// 模型菜单项。
-    pub(in crate::app) fn chat_model_menu_entries(&self, address: &str) -> Vec<MenuEntry> {
-        let agent = self.chat_agent(address).unwrap_or(ChatAgent::Claude);
-        let current = self.effective_chat_model(address);
-        let choices = model_choices(agent, current);
-        let mut out: Vec<MenuEntry> = (0..choices.len())
-            .map(|i| MenuEntry::Item(MenuCommand::ChatSelectModel(i), true))
-            .collect();
-        if !out.is_empty() {
-            out.push(MenuEntry::Separator);
-        }
-        out.push(MenuEntry::Item(MenuCommand::ChatCustomModel, true));
-        out
-    }
-
-    /// 模型菜单第 `index` 项的文字。
-    pub(in crate::app) fn chat_model_menu_label(&self, index: usize) -> String {
-        let Some(MenuTarget::ChatModel(address)) =
-            self.overlays.context_menu.as_ref().map(|m| &m.target)
-        else {
-            return String::new();
-        };
-        let agent = self.chat_agent(address).unwrap_or(ChatAgent::Claude);
-        let current = self.effective_chat_model(address);
-        model_choices(agent, current)
-            .get(index)
-            .map(|c| c.label.clone())
-            .unwrap_or_default()
-    }
-
-    /// 思考强度菜单项。
-    pub(in crate::app) fn chat_effort_menu_entries(&self, address: &str) -> Vec<MenuEntry> {
-        let agent = self.chat_agent(address).unwrap_or(ChatAgent::Claude);
-        let choices = effort_choices(agent);
-        (0..choices.len())
-            .map(|i| MenuEntry::Item(MenuCommand::ChatSelectEffort(i), true))
-            .collect()
-    }
-
-    /// 思考强度菜单第 `index` 项的文字。
-    pub(in crate::app) fn chat_effort_menu_label(&self, index: usize) -> String {
-        let Some(MenuTarget::ChatEffort(address)) =
-            self.overlays.context_menu.as_ref().map(|m| &m.target)
-        else {
-            return String::new();
-        };
-        let agent = self.chat_agent(address).unwrap_or(ChatAgent::Claude);
-        let current = self.effective_chat_effort(address);
-        effort_choices(agent)
-            .get(index)
-            .map(|c| {
-                if current == Some(c.value.as_str()) {
-                    format!("● {}", c.label)
-                } else {
-                    c.label.clone()
-                }
-            })
-            .unwrap_or_default()
-    }
-
     /// 授权模式菜单项。
     pub(in crate::app) fn chat_permission_menu_entries(&self, address: &str) -> Vec<MenuEntry> {
         let agent = self.chat_agent(address).unwrap_or(ChatAgent::Claude);
@@ -246,7 +148,13 @@ impl App {
     }
 
     /// 上下文用量菜单项。
-    pub(in crate::app) fn chat_context_menu_entries(&self, _address: &str) -> Vec<MenuEntry> {
+    pub(in crate::app) fn chat_context_menu_entries(&self, address: &str) -> Vec<MenuEntry> {
+        if !self.chat_agent(address).is_some_and(compact_supported) {
+            return vec![
+                MenuEntry::Item(MenuCommand::ChatContextInfo, false),
+                MenuEntry::Item(MenuCommand::ChatOpenTerminal, true),
+            ];
+        }
         vec![
             MenuEntry::Item(MenuCommand::ChatContextInfo, false),
             MenuEntry::Separator,
@@ -303,27 +211,13 @@ impl App {
 
     /// 执行聊天工具栏菜单中的命令。
     pub(in crate::app) fn run_chat_menu_command(&mut self, address: &str, command: MenuCommand) {
-        let agent = self.chat_agent(address).unwrap_or(ChatAgent::Claude);
+        let Some(agent) = self.chat_agent(address) else {
+            return;
+        };
+        if command != MenuCommand::ChatOpenTerminal && self.chat_busy(address) {
+            return;
+        }
         match command {
-            MenuCommand::ChatSelectModel(index) => {
-                let current = self.effective_chat_model(address);
-                if let Some(choice) = model_choices(agent, current).into_iter().nth(index) {
-                    self.send_chat_command(address, &choice.command);
-                }
-            }
-            MenuCommand::ChatCustomModel => {
-                if let Some(view) = self.agents.chat.views.get_mut(address) {
-                    view.field.set_text("/model ");
-                    view.field.set_caret(7, false);
-                }
-                self.settle_focus();
-                self.reset_blink();
-            }
-            MenuCommand::ChatSelectEffort(index) => {
-                if let Some(choice) = effort_choices(agent).into_iter().nth(index) {
-                    self.send_chat_command(address, &choice.command);
-                }
-            }
             MenuCommand::ChatCyclePermission => {
                 self.send_chat_action(
                     address,
@@ -342,27 +236,18 @@ impl App {
                 }
             }
             MenuCommand::ChatApprovals => {
-                self.open_codex_command(address, "/permissions");
+                self.open_agent_command(address, "/permissions");
             }
             MenuCommand::ChatCompact => {
                 self.send_chat_command(address, "/compact");
             }
-            MenuCommand::ChatClearSession => {
+            MenuCommand::ChatClearSession if compact_supported(agent) => {
                 self.send_chat_command(address, clear_command(agent));
             }
-            MenuCommand::ChatOpenTerminal => self.set_agent_chat(address, false),
+            MenuCommand::ChatOpenTerminal => self.choose_agent_view(address, false),
             _ => {}
         }
         self.request_redraw();
-    }
-
-    // terminal.send 只能确认文字已发出，实际生效的配置以 agent 写入的元数据为准。
-    fn effective_chat_model(&self, address: &str) -> Option<&str> {
-        self.agents.chat.views.get(address)?.meta.model.as_deref()
-    }
-
-    fn effective_chat_effort(&self, address: &str) -> Option<&str> {
-        self.agents.chat.views.get(address)?.meta.effort.as_deref()
     }
 }
 
@@ -426,6 +311,7 @@ impl App {
         }
         items.extend([
             MenuEntry::Item(ChatCopyMessage, true),
+            MenuEntry::Item(ChatCopyPlain, true),
             MenuEntry::Item(ChatReply, true),
         ]);
         if user {
@@ -454,6 +340,12 @@ impl App {
         let part = match cmd {
             MenuCommand::ChatCopySelection if selected => ChatPart::CopySelection,
             MenuCommand::ChatQuote if selected => ChatPart::QuoteSelection,
+            MenuCommand::ChatCopyPlain => {
+                if let Some(layout) = self.agents.chat.views[address].layout_for_row(key, false) {
+                    self.set_clipboard(layout.plain_text().to_owned(), false);
+                }
+                return;
+            }
             MenuCommand::ChatCopyMessage => ChatPart::Copy(i),
             MenuCommand::ChatReply => ChatPart::Reply(i),
             MenuCommand::ChatEdit if user => ChatPart::EditResend(i),

@@ -3,7 +3,10 @@ use super::{
     App, ChatPart, ChatView, Focus, Key, NamedKey, Rect, RequestId, TextField, UserEvent, composer,
     controls,
 };
-use winc_agent::transcript::catalog::{Model, codex_models};
+use winc_agent::transcript::{
+    ChatAgent,
+    catalog::{self, Model, valid_id},
+};
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -28,8 +31,10 @@ impl Kind {
 
 pub(crate) enum Action {
     Command(String),
-    Terminal(&'static str),
+    Current,
+    Rewind,
     Draft(String),
+    Prefix(String),
     Menu(Kind),
 }
 
@@ -64,12 +69,14 @@ pub(crate) struct Picker {
     pub(crate) max_scroll: f32,
     pub(crate) reveal: bool,
     pub(crate) loading: bool,
+    pub(crate) agent: ChatAgent,
 }
 
 impl Picker {
-    fn new(kind: Kind, rows: Vec<Entry>) -> Self {
+    fn new(agent: ChatAgent, kind: Kind, rows: Vec<Entry>) -> Self {
         let selected = rows.iter().position(|r| r.checked).unwrap_or(0);
         Self {
+            agent,
             kind,
             field: TextField::default(),
             matches: (0..rows.len()).collect(),
@@ -107,24 +114,43 @@ impl Picker {
 #[derive(Default)]
 pub(crate) struct Catalog {
     pub(crate) models: Vec<Model>,
-    pending: Option<Receiver<Vec<Model>>>,
-    loaded: bool,
+    pub(super) mentions: Vec<String>,
+    pending: Option<Receiver<(Vec<Model>, Vec<String>)>>,
+    loaded_at: Option<std::time::Instant>,
+    agent: Option<ChatAgent>,
+    requested_at: Option<std::time::Instant>,
     context_end: Option<u64>,
     requested_model: Option<(RequestId, String)>,
     requested_effort: Option<(RequestId, String)>,
 }
 
 impl Catalog {
-    // hc 只确认按键已送达。等 Codex 写入下一轮 turn_context，再用真实值覆盖选择。
+    // 只临时显示已请求的值。下一轮元数据、失败或超时都会解除。
     pub(super) fn requested(&mut self, id: RequestId, command: &str) {
-        if let Some(level) = command.strip_prefix("/model --reasoning=") {
-            self.requested_effort = Some((id, level.to_owned()));
-        } else if let Some(model) = command.strip_prefix("/model ")
-            && self.models.iter().any(|m| m.id == model)
+        if let Some((_, level)) = command
+            .split_once(" --reasoning=")
+            .or_else(|| command.split_once("/effort "))
+            .or_else(|| command.split_once("/thinking "))
         {
+            self.requested_effort = Some((id, level.to_owned()));
+        } else if let Some((_, model)) = command.split_once(' ') {
             self.requested_model = Some((id, model.to_owned()));
             self.requested_effort = None;
         }
+        self.requested_at = Some(std::time::Instant::now());
+    }
+
+    pub(super) fn expire(&mut self, now: std::time::Instant) -> bool {
+        if self
+            .requested_at
+            .is_some_and(|at| now.duration_since(at).as_secs() >= 10)
+        {
+            self.requested_at = None;
+            self.requested_model = None;
+            self.requested_effort = None;
+            return true;
+        }
+        false
     }
 
     pub(super) fn failed(&mut self, id: RequestId) {
@@ -172,59 +198,129 @@ impl ChatView {
         {
             return Some(level);
         }
-        self.current_model()?.default_effort.as_deref()
+        let model = self.current_model()?;
+        if self.catalog.agent == Some(ChatAgent::Antigravity)
+            && let Some((base, level)) = self.selected_model()?.rsplit_once('-')
+            && model.id == base
+            && model.efforts.iter().any(|e| e == level)
+        {
+            return Some(level);
+        }
+        model.default_effort.as_deref()
     }
 
     pub(crate) fn current_model(&self) -> Option<&Model> {
         let id = self.selected_model()?;
-        self.catalog.models.iter().find(|m| m.id == id)
+        let models = &self.catalog.models;
+        if let Some(m) = models.iter().find(|m| m.id.eq_ignore_ascii_case(id)) {
+            return Some(m);
+        }
+        match self.catalog.agent? {
+            ChatAgent::Pi | ChatAgent::Omp => {
+                let mut matches = models
+                    .iter()
+                    .filter(|m| m.id.split_once('/').is_some_and(|(_, name)| name == id));
+                let first = matches.next()?;
+                matches.next().is_none().then_some(first)
+            }
+            ChatAgent::Antigravity => models.iter().find(|m| {
+                m.label.eq_ignore_ascii_case(id)
+                    || m.efforts.iter().any(|lv| id == format!("{}-{lv}", m.id))
+            }),
+            ChatAgent::Claude => models.iter().find(|m| {
+                m.description == id
+                    || (id.starts_with("claude-") && id.split('-').nth(1) == Some(m.id.as_str()))
+            }),
+            _ => None,
+        }
     }
 
-    fn model_rows(&self, kind: Kind) -> Vec<Entry> {
+    pub(crate) fn has_efforts(&self, agent: ChatAgent) -> bool {
+        match agent {
+            ChatAgent::OpenCode => false,
+            ChatAgent::Codex => self.selected_model().is_some_and(valid_id),
+            ChatAgent::Antigravity => self
+                .current_model()
+                .map_or(self.selected_effort().is_some(), |m| !m.efforts.is_empty()),
+            _ => true,
+        }
+    }
+
+    fn model_rows(&self, agent: ChatAgent, kind: Kind) -> Vec<Entry> {
+        let Some(prefix) = controls::model_command(agent) else {
+            return vec![];
+        };
         if kind == Kind::Effort {
-            let fallback = ["low", "medium", "high", "xhigh"];
+            if !self.has_efforts(agent) {
+                return vec![];
+            }
             let levels: Vec<_> = self
                 .current_model()
                 .filter(|m| !m.efforts.is_empty())
                 .map(|m| m.efforts.iter().map(String::as_str).collect())
-                .unwrap_or_else(|| fallback.to_vec());
-            let current = self.selected_effort();
+                .unwrap_or_else(|| controls::levels(agent).to_vec());
             return levels
                 .into_iter()
+                .filter(|lv| valid_id(lv))
                 .map(|level| {
-                    let mut row = Entry::new(
-                        controls::effort_label(level),
-                        Action::Command(format!("/model --reasoning={level}")),
-                    );
-                    row.checked = current == Some(level);
+                    let command = match agent {
+                        ChatAgent::Codex => format!(
+                            "/model {} --reasoning={level}",
+                            self.selected_model().unwrap()
+                        ),
+                        ChatAgent::Pi => format!("/thinking {level}"),
+                        _ => format!("/effort {level}"),
+                    };
+                    let mut row =
+                        Entry::new(controls::effort_label(level), Action::Command(command));
+                    row.checked = self.selected_effort() == Some(level);
                     row.id = level.to_owned();
                     row
                 })
                 .collect();
         }
-        let mut rows: Vec<_> = self
-            .catalog
-            .models
+        let aliases;
+        let models = if agent == ChatAgent::Claude && self.catalog.models.is_empty() {
+            aliases = catalog::claude_aliases();
+            &aliases
+        } else {
+            &self.catalog.models
+        };
+        let checked = self
+            .current_model()
+            .map(|m| m.id.as_str())
+            .or(self.selected_model());
+        let mut rows: Vec<_> = models
             .iter()
             .map(|m| {
-                let mut row = Entry::new(&m.label, Action::Command(format!("/model {}", m.id)));
-                row.checked = Some(m.id.as_str()) == self.selected_model();
-                if m.id != m.label {
-                    row.id.clone_from(&m.id);
+                let mut id = m.id.clone();
+                if agent == ChatAgent::Antigravity
+                    && !m.efforts.is_empty()
+                    && let Some(lv) = self
+                        .selected_effort()
+                        .filter(|lv| m.efforts.iter().any(|e| e == lv))
+                        .or(m.default_effort.as_deref())
+                {
+                    id = format!("{id}-{lv}");
+                }
+                let mut row = Entry::new(&m.label, Action::Command(format!("{prefix} {id}")));
+                row.checked = checked == Some(m.id.as_str());
+                if id != m.label {
+                    row.id = id;
                 }
                 row.detail.clone_from(&m.description);
                 row
             })
             .collect();
-        if rows.is_empty()
-            && let Some(id) = self.meta.model.as_deref()
+        if !rows.iter().any(|r| r.checked)
+            && let Some(id) = self.selected_model()
         {
             let mut row = Entry::new(
                 &winc_agent::transcript::format_model_name(id),
-                Action::Terminal("/model"),
+                Action::Current,
             );
-            row.checked = true;
             row.id = id.to_owned();
+            row.checked = true;
             rows.push(row);
         }
         rows
@@ -234,13 +330,14 @@ impl ChatView {
         let Some(rx) = &self.catalog.pending else {
             return false;
         };
-        let models = match rx.try_recv() {
+        let (models, mentions) = match rx.try_recv() {
             Ok(list) => list,
             Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => Vec::new(),
+            Err(TryRecvError::Disconnected) => Default::default(),
         };
+        self.catalog.mentions = mentions;
         self.catalog.pending = None;
-        self.catalog.loaded = true;
+        self.catalog.loaded_at = Some(std::time::Instant::now());
         if !models.is_empty() && self.catalog.models == models {
             return false;
         }
@@ -248,7 +345,8 @@ impl ChatView {
         if let Some(kind) = self.picker.as_ref().map(|p| p.kind)
             && matches!(kind, Kind::Model | Kind::Effort)
         {
-            let mut next = Picker::new(kind, self.model_rows(kind));
+            let agent = self.picker.as_ref().unwrap().agent;
+            let mut next = Picker::new(agent, kind, self.model_rows(agent, kind));
             if let Some(old) = self.picker.take() {
                 next.field = old.field;
                 next.bounds = old.bounds;
@@ -268,7 +366,17 @@ impl App {
         let Some(view) = self.agents.chat.views.get(address) else {
             return;
         };
-        if view.catalog.pending.is_some() || (!refresh && view.catalog.loaded) {
+        let Some(agent) = self.chat_agent(address) else {
+            return;
+        };
+        if agent == ChatAgent::OpenCode || (agent == ChatAgent::Antigravity && !refresh) {
+            return;
+        }
+        if view.catalog.pending.is_some()
+            || view.catalog.loaded_at.is_some_and(|at| {
+                !refresh || (agent == ChatAgent::Antigravity && at.elapsed().as_secs() < 30)
+            })
+        {
             return;
         }
         let Some(proxy) = self.link.proxy.clone() else {
@@ -278,20 +386,28 @@ impl App {
         let session = view.session_path();
         let pid = self.chat_process(address).and_then(|t| t.pid);
         let (tx, rx) = mpsc::channel();
-        self.agents
-            .chat
-            .views
-            .get_mut(address)
-            .unwrap()
-            .catalog
-            .pending = Some(rx);
+        let catalog = &mut self.agents.chat.views.get_mut(address).unwrap().catalog;
+        catalog.agent = Some(agent);
+        catalog.pending = Some(rx);
         winc_editor::background::spawn_blocking(move || {
-            let _ = tx.send(codex_models(session.as_deref(), pid, cwd.as_deref()));
+            let mentions = composer::mention_names(agent, cwd.as_deref(), session.as_deref());
+            let _ = tx.send((
+                catalog::models(agent, session.as_deref(), pid, cwd.as_deref()),
+                mentions,
+            ));
             let _ = proxy.send_event(UserEvent::Agents);
         });
     }
 
     pub(super) fn toggle_chat_picker(&mut self, address: &str, kind: Kind) {
+        let Some(agent) = self.chat_agent(address) else {
+            return;
+        };
+        if matches!(kind, Kind::Model | Kind::Effort)
+            && (self.chat_busy(address) || controls::model_command(agent).is_none())
+        {
+            return;
+        }
         let Some(view) = self.agents.chat.views.get_mut(address) else {
             return;
         };
@@ -301,7 +417,7 @@ impl App {
             return;
         }
         let rows = match kind {
-            Kind::Model | Kind::Effort => view.model_rows(kind),
+            Kind::Model | Kind::Effort => view.model_rows(agent, kind),
             Kind::History => composer::recent_prompts(view, 100)
                 .into_iter()
                 .map(|prompt| {
@@ -309,9 +425,9 @@ impl App {
                     Entry::new(&title, Action::Draft(prompt))
                 })
                 .collect(),
-            Kind::Commands => composer::codex_commands(),
+            Kind::Commands => composer::commands(agent),
         };
-        let mut picker = Picker::new(kind, rows);
+        let mut picker = Picker::new(agent, kind, rows);
         if matches!(kind, Kind::Model | Kind::Effort) {
             self.load_chat_catalog(address, true);
         }
@@ -326,13 +442,14 @@ impl App {
     }
 
     pub(super) fn choose_chat_entry(&mut self, address: &str, index: usize) {
+        let agent = self.chat_agent(address);
         let Some(view) = self.agents.chat.views.get_mut(address) else {
             return;
         };
         let Some(mut picker) = view.picker.take() else {
             return;
         };
-        if !picker.matches.contains(&index) {
+        if agent != Some(picker.agent) || !picker.matches.contains(&index) {
             return;
         }
         let row = picker.rows.swap_remove(index);
@@ -344,8 +461,18 @@ impl App {
             Action::Command(cmd) => {
                 self.send_chat_command(address, &cmd);
             }
-            Action::Terminal(cmd) => {
-                self.open_codex_command(address, cmd);
+            Action::Current => {}
+            Action::Prefix(prefix) => {
+                let draft = view.field.text();
+                let body = if prefix.starts_with("/loop ") || prefix == "/goal " {
+                    draft.split_whitespace().collect::<Vec<_>>().join(" ")
+                } else {
+                    draft.to_owned()
+                };
+                view.field.select_all();
+                view.field.insert(&format!("{prefix}{body}"));
+                view.active_cite_note = None;
+                self.reset_blink();
             }
             Action::Draft(text) => {
                 view.field.select_all();
@@ -353,13 +480,14 @@ impl App {
                 view.active_cite_note = None;
                 self.reset_blink();
             }
+            Action::Rewind => self.open_chat_rewind(address, None),
             Action::Menu(kind) => self.toggle_chat_picker(address, kind),
         }
         self.request_redraw();
     }
 
-    pub(super) fn open_codex_command(&mut self, address: &str, cmd: &str) -> bool {
-        if cmd == "/permissions" {
+    pub(super) fn open_agent_command(&mut self, address: &str, cmd: &str) -> bool {
+        if cmd == "/permissions" && self.chat_agent(address) == Some(ChatAgent::Codex) {
             return self.open_permissions(address);
         }
         if !self.send_chat_command(address, cmd) {
@@ -406,7 +534,7 @@ impl App {
                 };
                 p.reveal = true;
             }
-            _ => return p.kind == Kind::Effort,
+            _ => return false,
         }
         self.request_redraw();
         true
@@ -471,6 +599,7 @@ impl App {
     pub(in crate::app) fn use_test_catalog(&mut self, models: Vec<Model>) {
         let target = self.chat_process("t66");
         let view = self.shown_chat_view_mut().unwrap();
+        view.catalog.agent = target.map(|t| t.agent);
         view.target = target;
         view.meta.model = Some(models[0].id.clone());
         view.catalog.models = models;
@@ -498,7 +627,7 @@ mod tests {
         view.catalog.requested(1, "/model new");
         assert_eq!(view.selected_model(), Some("new"));
         assert_eq!(view.selected_effort(), Some("low"));
-        assert_eq!(view.model_rows(Kind::Effort).len(), 2);
+        assert_eq!(view.model_rows(ChatAgent::Codex, Kind::Effort).len(), 2);
         view.catalog.requested(2, "/model --reasoning=medium");
         view.catalog.failed(2);
         assert_eq!(view.selected_effort(), Some("low"));

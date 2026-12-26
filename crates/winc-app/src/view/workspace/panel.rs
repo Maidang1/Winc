@@ -1237,6 +1237,8 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             let label = match target {
                 T::WaitingList => t!("agents-status-waiting", count = app.agents_waiting_count()),
                 T::ToggleSplit => t!("agents-split-tip").to_owned(),
+                T::SessionView { chat: true, .. } => t!("agents-view-chat").to_owned(),
+                T::SessionView { chat: false, .. } => t!("agents-view-terminal").to_owned(),
                 T::Settings => winc_keymap::Action::Settings.title().to_owned(),
                 T::OpenFolder => t!("agents-add-space").to_owned(),
                 T::LaunchMenu => t!("agents-launch").to_owned(),
@@ -1303,17 +1305,21 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                             t!("agents-perm-pending").to_owned()
                         }
                         P::PermissionMenu if codex => t!("agents-perm-title").to_owned(),
-                        P::ContextMenu if codex => {
+                        P::ContextMenu
+                            if app.chat_agent(address).is_some_and(
+                                crate::app::agents::chat::controls::compact_supported,
+                            ) =>
+                        {
                             let hint = t!("agents-chat-compact-action");
                             if let Some(tokens) = view.meta.context_tokens {
-                                let count = winc_agent::transcript::format_tokens(tokens);
+                                let count = tokens.to_string();
                                 let usage = if let Some(window) = view.meta.context_window
                                     && window > 0
                                 {
                                     t!(
                                         "agents-chat-context-tokens-window",
                                         count = count,
-                                        window = winc_agent::transcript::format_tokens(window),
+                                        window = window.to_string(),
                                         percent =
                                             (100.0 * tokens as f64 / window as f64).round() as u64
                                     )
@@ -1324,6 +1330,10 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                             } else {
                                 hint.to_owned()
                             }
+                        }
+                        P::Send if view.expanded => t!("agents-chat-send-expanded").to_owned(),
+                        P::Send if app.chat_busy(address) => {
+                            t!("agents-chat-send-interrupt").to_owned()
                         }
                         P::Send => t!("agents-chat-send-button").to_owned(),
                         P::Suggestion(_) => t!("agents-chat-suggestion-tip").to_owned(),

@@ -39,10 +39,6 @@ pub enum MenuTarget {
     AgentLaunch,
     /// 会话地址和消息的稳定键。菜单打开时可能有新消息插入。
     ChatMessage(String, usize),
-    /// 聊天工具栏的模型选择菜单。
-    ChatModel(String),
-    /// 聊天工具栏的思考强度菜单。
-    ChatEffort(String),
     /// 聊天工具栏的授权模式菜单。
     ChatPermission(String),
     /// 聊天工具栏的上下文用量菜单。

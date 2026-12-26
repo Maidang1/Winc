@@ -14,18 +14,16 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         | MenuCommand::AgentWaiting(_)
         | MenuCommand::AgentSpace(_)
         | MenuCommand::AgentLaunch(_)
-        | MenuCommand::ChatSelectModel(_)
-        | MenuCommand::ChatSelectEffort(_)
         | MenuCommand::ChatContextInfo
         | MenuCommand::ChatClearSession => "",
-        MenuCommand::ChatCopyMessage => t!("agents-chat-copy-message"),
+        MenuCommand::ChatCopyMessage => t!("agents-chat-copy-markdown"),
+        MenuCommand::ChatCopyPlain => t!("agents-chat-copy-plain"),
         MenuCommand::ChatCopySelection => t!("agents-chat-copy-selection"),
         MenuCommand::ChatQuote => t!("agents-chat-quote"),
         MenuCommand::ChatReply => t!("agents-chat-reply"),
         MenuCommand::ChatEdit => t!("agents-chat-edit"),
         MenuCommand::ChatShowRewind => t!("agents-chat-rewind"),
         MenuCommand::ChatRewind => t!("agents-chat-rewind-to-here"),
-        MenuCommand::ChatCustomModel => t!("agents-chat-model-custom"),
         MenuCommand::ChatCyclePermission => t!("agents-chat-perm-cycle"),
         MenuCommand::ChatPlanMode => t!("agents-chat-perm-plan-cmd"),
         MenuCommand::ChatClaudeRules => t!("agents-perm-rules"),

@@ -183,7 +183,7 @@ impl App {
 
     pub(super) fn open_permissions(&mut self, address: &str) -> bool {
         let prompt = self.chat_blocked(address);
-        if !prompt && !self.chat_can_send(address) {
+        if !prompt && (self.chat_busy(address) || !self.chat_can_send(address)) {
             return false;
         }
         let Some(identity) = self.permission_identity(address) else {
@@ -196,6 +196,7 @@ impl App {
         let ok = d.request(self, address, if prompt { Step::Read } else { Step::Open });
         if let Some(v) = self.agents.chat.views.get_mut(address) {
             v.picker = None;
+            v.find = None;
             v.popup.close();
             v.permissions.seen = prompt.then_some(identity);
             if ok {

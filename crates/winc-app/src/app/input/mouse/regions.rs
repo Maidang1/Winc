@@ -669,7 +669,11 @@ impl App {
             (
                 Focus::AgentChat,
                 true,
-                view.picker.as_ref().map_or(&view.field, |p| &p.field),
+                view.picker
+                    .as_ref()
+                    .map(|p| &p.field)
+                    .or_else(|| view.find.as_ref().map(|f| &f.field))
+                    .unwrap_or(&view.field),
             )
         });
         let shown = self.panel_shown();

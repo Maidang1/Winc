@@ -20,6 +20,7 @@ cpui-icons.workspace = true
 winc-editor.workspace = true
 winc-lsp.workspace = true
 winc-preview.workspace = true
+winc-search.workspace = true
 winc-theme.workspace = true
 winc-typeset.workspace = true
 winc-vim.workspace = true
@@ -140,7 +141,6 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 [dev-dependencies]
 winc-backend = { workspace = true, features = ["test-support"] }
 winc-editor = { workspace = true, features = ["test-support"] }
-winc-search.workspace = true
 
 [lints]
 workspace = true

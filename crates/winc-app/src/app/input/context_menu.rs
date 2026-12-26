@@ -152,18 +152,13 @@ pub enum MenuCommand {
     /// 启动第 `n` 个可用 agent 命令。
     AgentLaunch(usize),
     ChatCopyMessage,
+    ChatCopyPlain,
     ChatCopySelection,
     ChatQuote,
     ChatReply,
     ChatEdit,
     ChatRewind,
     ChatShowRewind,
-    /// 聊天输入框中选择第 `n` 个模型。
-    ChatSelectModel(usize),
-    /// 聊天输入框中输入自定义模型。
-    ChatCustomModel,
-    /// 聊天输入框中选择第 `n` 个思考强度。
-    ChatSelectEffort(usize),
     /// 聊天输入框中切换授权模式（`⇧Tab`）。
     ChatCyclePermission,
     /// 聊天输入框中进入计划模式（`/plan`）。

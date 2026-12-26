@@ -67,7 +67,7 @@ impl App {
                 let at = self.pointer.mouse;
                 self.open_context_menu(MenuTarget::AgentNode(address), at);
             }
-            AgentTarget::SessionView { address, chat } => self.set_agent_chat(&address, chat),
+            AgentTarget::SessionView { address, chat } => self.choose_agent_view(&address, chat),
             AgentTarget::Chat { address, part } => self.press_chat(&address, part),
             AgentTarget::ToggleExited(key) => {
                 if !self.agents.exited_open.remove(&key) {
@@ -222,6 +222,10 @@ impl App {
                     Some(MenuTarget::AgentNode(address.clone()))
                 }
                 AgentTarget::SessionMenu(a) => Some(MenuTarget::AgentNode(a.clone())),
+                AgentTarget::Chat {
+                    address,
+                    part: super::chat::ChatPart::ContextMenu,
+                } => Some(MenuTarget::ChatContext(address.clone())),
                 AgentTarget::Workspace(root) if footer.contains(x, y) => {
                     Some(MenuTarget::AgentWorkspace(root.clone()))
                 }
@@ -249,7 +253,13 @@ impl App {
         let mut entries = if chat {
             vec![
                 MenuEntry::Item(MenuCommand::ChatOpenTerminal, live),
-                MenuEntry::Item(MenuCommand::ChatCompact, live),
+                MenuEntry::Item(
+                    MenuCommand::ChatCompact,
+                    live && !self.chat_busy(addr)
+                        && self
+                            .chat_agent(addr)
+                            .is_some_and(super::chat::controls::compact_supported),
+                ),
                 MenuEntry::Item(MenuCommand::ChatShowRewind, live),
                 MenuEntry::Separator,
             ]

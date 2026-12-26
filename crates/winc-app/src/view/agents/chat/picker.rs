@@ -3,6 +3,7 @@ use super::*;
 use crate::app::Focus;
 use crate::app::agents::chat::picker::{Kind, Picker};
 use crate::view::fields;
+use winc_agent::transcript::ChatAgent;
 
 pub(super) fn draw(
     app: &mut App,
@@ -15,14 +16,22 @@ pub(super) fn draw(
     let chrome = &paint.chrome;
     let area = app.layout.editor.inset(5.0, 5.0);
     let model = picker.kind == Kind::Model;
-    let search = picker.kind != Kind::Effort;
     let width = area.w.min(match picker.kind {
         Kind::Model => 340.,
         Kind::Effort => 200.,
         _ => 372.,
     });
-    let header = if search { 36. } else { 0. };
-    let footer = if model { 70. } else { 0. };
+    let header = 36.;
+    let compact = crate::app::agents::chat::controls::compact_supported(picker.agent);
+    let more = matches!(
+        picker.agent,
+        ChatAgent::Codex | ChatAgent::Pi | ChatAgent::Omp
+    ) || (!picker.loading && picker.rows.iter().all(|r| r.checked));
+    let footer = match (model && more, model && compact) {
+        (false, false) => 0.,
+        (true, true) => 70.,
+        _ => 39.,
+    };
     let bottom = (anchor.y - 6.)
         .max(area.y + header + footer + 36.)
         .min(area.bottom());
@@ -55,10 +64,11 @@ pub(super) fn draw(
     raised(frame, paint, card, 11., chrome.line, area);
     button(app, card, paint.target(ChatPart::PickerSurface));
     let list = Rect::new(x, card.y + header, width, viewport);
-    if search {
+    {
         let label = match picker.kind {
             Kind::Model => t!("agents-chat-picker-search"),
             Kind::History => t!("agents-chat-history"),
+            Kind::Effort => t!("agents-chat-effort"),
             _ => t!("agents-chat-commands"),
         };
         icons::search(frame, (x + 17., card.y + 18.), 0.86, p.text_dim, card);
@@ -142,7 +152,7 @@ pub(super) fn draw(
             ui_text_small(frame, app, left, rect, line, p.text_muted, clip);
         }
     }
-    if model {
+    if footer > 0. {
         frame.rect_clipped(
             Rect::new(x, list.bottom(), width, 1.),
             0.,
@@ -150,10 +160,20 @@ pub(super) fn draw(
             card,
         );
         for (i, (part, label)) in [
-            (ChatPart::MoreModels, t!("agents-chat-picker-more")),
+            (
+                ChatPart::MoreModels,
+                t!("agents-chat-picker-more", name = picker.agent.label()).as_str(),
+            ),
             (ChatPart::Compact, t!("agents-chat-picker-compact")),
         ]
         .into_iter()
+        .filter(|(part, _)| {
+            if *part == ChatPart::MoreModels {
+                more
+            } else {
+                compact
+            }
+        })
         .enumerate()
         {
             let row = Rect::new(
@@ -166,7 +186,7 @@ pub(super) fn draw(
                 frame.rect_clipped(row, 7., chrome.wash2, card);
             }
             let mid = (row.x + 14., row.y + 15.);
-            if i == 0 {
+            if part == ChatPart::MoreModels {
                 icons::terminal(frame, mid, p.text_muted, card);
             } else {
                 icons::layers(frame, mid, p.text_muted, card);

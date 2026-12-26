@@ -45,8 +45,6 @@ pub(crate) enum PopupKind {
     Slash,
     /// `@` 工作区文件引用补全（记录 `@query` 在输入框中的字节范围）。
     Mention { start: usize, end: usize },
-    /// `🕒` 历史消息选择。
-    History,
 }
 
 /// 浮窗中的一项。
@@ -58,8 +56,6 @@ pub(crate) struct PopupItem {
     pub(crate) detail: String,
     /// 选中后填入或发送的内容。
     pub(crate) insert: String,
-    /// 在命令浮窗里按 `Enter` 时是否直接发送（带参数的命令如 `/model ` 为 `false`）。
-    pub(crate) auto_submit: bool,
     /// 是否是文件项（绘制文件图标）。
     pub(crate) is_file: bool,
 }
@@ -105,104 +101,129 @@ pub(crate) struct ChatSuggestion {
     pub(crate) prompt: String,
 }
 
-/// 一条斜杠命令定义。
-struct SlashSpec {
-    command: &'static str,
-    desc: &'static str,
-    auto_submit: bool,
-}
-
-fn slash_specs(agent: ChatAgent) -> Vec<SlashSpec> {
-    let mut specs = Vec::new();
-    let mut push = |command, desc, auto_submit| {
-        specs.push(SlashSpec {
-            command,
-            desc,
-            auto_submit,
-        });
-    };
-    push("/compact", t!("agents-cmd-compact"), true);
-    match agent {
-        ChatAgent::Codex | ChatAgent::Pi | ChatAgent::Omp | ChatAgent::OpenCode => {
-            push("/new", t!("agents-cmd-new"), true);
-        }
-        _ => {
-            push("/clear", t!("agents-cmd-clear"), true);
-        }
-    }
-    push("/model ", t!("agents-cmd-model"), false);
-    match agent {
-        ChatAgent::Pi | ChatAgent::Omp => push("/thinking ", t!("agents-cmd-thinking"), false),
-        ChatAgent::Codex => push("/model --reasoning=", t!("agents-cmd-effort"), false),
-        ChatAgent::Claude | ChatAgent::Antigravity => {
-            push("/effort ", t!("agents-cmd-effort"), false);
-        }
-        _ => {}
-    }
+/// 只列 CLI 接受的命令名，参数由用户在草稿里填写。
+fn slash_names(agent: ChatAgent) -> impl Iterator<Item = &'static str> {
     match agent {
         ChatAgent::Claude => {
-            push("/plan", t!("agents-cmd-plan"), true);
-            push("/review", t!("agents-cmd-review"), true);
-            push("/cost", t!("agents-cmd-cost"), true);
-            push("/status", t!("agents-cmd-status"), true);
+            "compact clear context cost init review security-review pr-comments add-dir model
+            effort plan status permissions help goal loop"
         }
         ChatAgent::Codex => {
-            push("/permissions", t!("agents-cmd-approvals"), true);
-            push("/resume", t!("agents-cmd-resume"), true);
-            push("/fork", t!("agents-cmd-fork"), true);
-            push("/diff", t!("agents-cmd-diff"), true);
-            push("/skills", t!("agents-cmd-skills"), true);
-            push("/review", t!("agents-cmd-review"), true);
-            push("/status", t!("agents-cmd-status"), true);
+            "model permissions review new resume fork init compact diff mention status mcp quit
+            skills goal"
+        }
+        ChatAgent::Pi => {
+            "model thinking new resume compact tree fork clone session name settings scoped-models
+            export copy reload hotkeys quit"
+        }
+        ChatAgent::Omp => {
+            "model switch new clear compact handoff resume retry plan goal btw queue fast context
+            usage todo rename export restart effort loop guided-goal plan-review vibe ultrafast
+            slow skillful extended-context computer advisor force schedule pause tan cleanse omfg
+            ratchet commit prewalk modelpreset sampling fresh shake delete branch fork tree pin
+            unpin move wt add-dir remove-dir dirs session jobs tools memory secrets mcp ssh skills
+            plugins marketplace reload-plugins extensions agents hub git local copy open dump
+            share collab join leave trace stats security live record browser forget-approvals
+            debug settings setup login logout hotkeys changelog quit"
         }
         ChatAgent::Antigravity => {
-            push("/goal ", t!("agents-cmd-goal"), false);
-            push("/plan", t!("agents-cmd-plan"), true);
-            push("/grill-me ", t!("agents-cmd-grill"), false);
-            push("/schedule ", t!("agents-cmd-schedule"), false);
-            push("/teamwork ", t!("agents-cmd-teamwork"), false);
-            push("/boost ", t!("agents-cmd-boost"), false);
-            push("/learn", t!("agents-cmd-learn"), true);
+            "add-dir agents artifact btw changelog clear codesearch config context copy credits
+            diff effort exit feedback fork help hooks keybindings logout mcp model open
+            permissions plugin projects record remote-control rename resume skills statusline
+            tasks thinking title usage voice goal compact schedule browser plan grill-me teamwork
+            learn boost"
         }
-        _ => {}
+        ChatAgent::Grok => "model effort",
+        ChatAgent::OpenCode => "",
     }
-    if agent != ChatAgent::Codex {
-        push("/help", t!("agents-cmd-help"), true);
-    }
-    specs
+    .split_ascii_whitespace()
+    .chain(["rewind"])
 }
 
-pub(super) fn codex_terminal_command(command: &str) -> bool {
-    matches!(
-        command,
-        "/model"
-            | "/permissions"
-            | "/resume"
-            | "/fork"
-            | "/diff"
-            | "/skills"
-            | "/review"
-            | "/status"
-    )
+fn description(name: &str) -> &'static str {
+    match name {
+        "model" | "switch" => t!("agents-cmd-model"),
+        "permissions" => t!("agents-cmd-approvals"),
+        "rewind" => t!("agents-chat-rewind"),
+        "compact" => t!("agents-cmd-compact"),
+        "clear" => t!("agents-cmd-clear"),
+        "new" => t!("agents-cmd-new"),
+        "effort" => t!("agents-cmd-effort"),
+        "thinking" => t!("agents-cmd-thinking"),
+        "plan" => t!("agents-cmd-plan"),
+        "review" => t!("agents-cmd-review"),
+        "cost" => t!("agents-cmd-cost"),
+        "status" => t!("agents-cmd-status"),
+        "help" => t!("agents-cmd-help"),
+        "resume" => t!("agents-cmd-resume"),
+        "fork" => t!("agents-cmd-fork"),
+        "skills" => t!("agents-cmd-skills"),
+        "diff" => t!("agents-cmd-diff"),
+        "goal" => t!("agents-cmd-goal"),
+        "loop" => t!("agents-cmd-loop"),
+        "schedule" => t!("agents-cmd-schedule"),
+        "teamwork" => t!("agents-cmd-teamwork"),
+        "boost" => t!("agents-cmd-boost"),
+        "learn" => t!("agents-cmd-learn"),
+        "grill-me" => t!("agents-cmd-grill"),
+        _ => "",
+    }
 }
 
-pub(super) fn codex_commands() -> Vec<super::picker::Entry> {
+pub(super) fn terminal_command(agent: ChatAgent, command: &str) -> bool {
+    Some(command) == super::controls::model_command(agent)
+        || match agent {
+            ChatAgent::Codex => matches!(
+                command,
+                "/permissions"
+                    | "/resume"
+                    | "/fork"
+                    | "/diff"
+                    | "/skills"
+                    | "/review"
+                    | "/status"
+                    | "/mcp"
+                    | "/mention"
+            ),
+            ChatAgent::Claude => {
+                matches!(command, "/permissions" | "/status" | "/context" | "/help")
+            }
+            ChatAgent::Pi | ChatAgent::Omp => matches!(
+                command,
+                "/resume" | "/tree" | "/settings" | "/model" | "/scoped-models" | "/hotkeys"
+            ),
+            ChatAgent::Antigravity => matches!(
+                command,
+                "/resume" | "/config" | "/permissions" | "/projects" | "/skills" | "/mcp" | "/help"
+            ),
+            _ => false,
+        }
+}
+
+pub(super) fn commands(agent: ChatAgent) -> Vec<super::picker::Entry> {
     use super::picker::{Action, Entry, Kind};
-    slash_specs(ChatAgent::Codex)
-        .into_iter()
-        .map(|spec| {
-            let command = spec.command.trim();
-            let action = match command {
-                "/model" => Action::Menu(Kind::Model),
-                "/model --reasoning=" => Action::Menu(Kind::Effort),
-                cmd if codex_terminal_command(cmd) => Action::Terminal(command),
-                _ => Action::Command(command.to_owned()),
+    let presets: &[&str] = if agent == ChatAgent::Claude {
+        &["loop 10m", "loop 30m", "loop 1h"]
+    } else {
+        &[]
+    };
+    slash_names(agent)
+        .chain(presets.iter().copied())
+        .map(|name| {
+            let title = format!("/{name}");
+            let action = match name {
+                "rewind" => Action::Rewind,
+                "model" | "switch" => Action::Menu(Kind::Model),
+                "thinking" if agent == ChatAgent::Pi => Action::Menu(Kind::Effort),
+                "effort" => Action::Menu(Kind::Effort),
+                _ => Action::Prefix(format!("{title} ")),
             };
             Entry {
-                title: command.to_owned(),
-                id: String::new(),
-                detail: spec.desc.to_owned(),
+                title,
+                detail: description(name.split_ascii_whitespace().next().unwrap_or(name))
+                    .to_owned(),
                 checked: false,
+                id: String::new(),
                 action,
             }
         })
@@ -227,11 +248,51 @@ fn fit_thumb(pixels: Pixels) -> Arc<Pixels> {
     Arc::new(winc_preview::image::resize(&pixels, nw, nh))
 }
 
+/// 只在输入换行时延续 Markdown 列表。正文为空时移除标记，保留下一行。
+pub(super) fn newline(field: &mut super::TextField) -> bool {
+    let (start, end) = field.selection();
+    let text = field.text();
+    let line = text[..start].rsplit('\n').next().unwrap_or_default();
+    let Some((prefix, body)) = list_item(line) else {
+        return field.insert("\n");
+    };
+    let tail = text[end..].split('\n').next().unwrap_or_default();
+    if start == end && body.trim().is_empty() && tail.trim().is_empty() {
+        let range = start - line.len()..end + tail.len();
+        field.set_caret(range.start, false);
+        field.set_caret(range.end, true);
+        return field.delete(crate::field::Unit::Char, false);
+    }
+    field.insert(&format!("\n{prefix}"))
+}
+
+fn list_item(line: &str) -> Option<(String, &str)> {
+    let item = line.trim_start_matches([' ', '\t']);
+    let indent = &line[..line.len() - item.len()];
+    let (marker, rest) = item.split_once([' ', '\t'])?;
+    let body = rest.trim_start_matches([' ', '\t']);
+    if matches!(marker, "-" | "+" | "*") {
+        if matches!(body.get(..3), Some("[ ]" | "[x]" | "[X]"))
+            && let Some(task) = body[3..].strip_prefix([' ', '\t'])
+        {
+            return Some((format!("{indent}{marker} [ ] "), task));
+        }
+        return Some((format!("{indent}{marker} "), body));
+    }
+    let digits = marker.strip_suffix(['.', ')'])?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let next = digits.parse::<u64>().ok()?.checked_add(1)?;
+    let punctuation = &marker[digits.len()..];
+    Some((format!("{indent}{next}{punctuation} "), body))
+}
+
 /// 在光标前寻找 `@<query>` 片段，返回 `(start_byte, end_byte, query)`。
 fn active_mention(text: &str, caret: usize) -> Option<(usize, usize, &str)> {
     let caret = caret.min(text.len());
     let before = text.get(..caret)?;
-    let at = before.rfind('@')?;
+    let at = before.rfind(['@', '$'])?;
     if at > 0 {
         let prev = before[..at].chars().next_back()?;
         if !prev.is_whitespace() {
@@ -243,6 +304,92 @@ fn active_mention(text: &str, caret: usize) -> Option<(usize, usize, &str)> {
         return None;
     }
     Some((at, caret, query))
+}
+
+/// 只读取本机技能目录名和子代理文件名，不解析或执行其中的指令。
+pub(super) fn mention_names(
+    agent: ChatAgent,
+    cwd: Option<&Path>,
+    session: Option<&Path>,
+) -> Vec<String> {
+    let Some(home) = std::env::home_dir() else {
+        return vec![];
+    };
+    let mut dirs = Vec::new();
+    match agent {
+        ChatAgent::Claude => {
+            let config = session
+                .and_then(|p| p.ancestors().find(|a| a.ends_with("projects")))
+                .and_then(Path::parent)
+                .map(Path::to_owned)
+                .unwrap_or_else(|| home.join(".claude"));
+            dirs.push(config.join("agents"));
+            if let Some(cwd) = cwd {
+                dirs.push(cwd.join(".claude/agents"));
+            }
+        }
+        ChatAgent::Codex => {
+            let config = session
+                .and_then(|p| p.ancestors().find(|a| a.ends_with("sessions")))
+                .and_then(Path::parent)
+                .map(Path::to_owned)
+                .unwrap_or_else(|| home.join(".codex"));
+            dirs.extend([config.join("skills"), home.join(".agents/skills")]);
+            if let Some(cwd) = cwd {
+                dirs.extend([cwd.join(".agents/skills"), cwd.join(".codex/skills")]);
+            }
+        }
+        _ => return vec![],
+    }
+    let mut names = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = winc_backend::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten().take(2048) {
+            let path = entry.path();
+            let name = if agent == ChatAgent::Claude {
+                if path.extension().is_none_or(|e| e != "md") {
+                    continue;
+                }
+                path.file_stem()
+            } else {
+                if !winc_backend::fs::is_file(path.join("SKILL.md")) {
+                    continue;
+                }
+                path.file_name()
+            };
+            if let Some(s) = name.and_then(|n| n.to_str())
+                && !s.starts_with('.')
+                && s.chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
+                names.push(s.to_owned());
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn agent_mentions(agent: ChatAgent, names: &[String], sigil: u8, query: &str) -> Vec<PopupItem> {
+    let (prefix, q) = match (agent, sigil) {
+        (ChatAgent::Claude, b'@') => ("@agent-", query.strip_prefix("agent-").unwrap_or(query)),
+        (ChatAgent::Codex, b'$') => ("$", query),
+        _ => return vec![],
+    };
+    let q = q.to_lowercase();
+    names
+        .iter()
+        .filter(|s| s.to_lowercase().contains(&q))
+        .map(|s| PopupItem {
+            label: format!("{prefix}{s}"),
+            insert: format!("{prefix}{s} "),
+            detail: agent.label().to_owned(),
+            is_file: false,
+        })
+        .collect()
 }
 
 /// 拼装发给终端的消息：图片和工作区外的文件写本机路径，工作区内的普通文件写 `@相对路径`，
@@ -397,7 +544,10 @@ impl App {
 
     /// 处理聊天输入框里的 `⌘V` 粘贴：有剪贴板文件或图片时附加为附件，返回是否已接管。
     pub(in crate::app) fn paste_chat_attachments(&mut self) -> bool {
-        if self.shown_chat_view().is_some_and(|v| v.picker.is_some()) {
+        if self
+            .shown_chat_view()
+            .is_some_and(|v| v.picker.is_some() || v.find.is_some())
+        {
             return false;
         }
         let Some((_, address)) = self.shown_chat() else {
@@ -485,6 +635,19 @@ impl App {
 
     /// 根据输入框当前内容和光标位置刷新 `/` 命令或 `@` 文件补全浮窗。
     pub(crate) fn refresh_chat_popup(&mut self) {
+        if let Some(v) = self.shown_chat_view_mut()
+            && let Some(f) = &mut v.find
+        {
+            f.hits.clear();
+            v.update_find();
+            return;
+        }
+        if self
+            .shown_chat_view()
+            .is_some_and(|v| v.active_cite_note.is_some() && v.picker.is_none())
+        {
+            return;
+        }
         if let Some(p) = self.shown_chat_view_mut().and_then(|v| v.picker.as_mut()) {
             p.filter();
             return;
@@ -507,7 +670,7 @@ impl App {
                     view.popup.close();
                 } else {
                     view.popup.kind = PopupKind::Slash;
-                    view.popup.selected = view.popup.selected.min(items.len() - 1);
+                    view.popup.selected = 0;
                     view.popup.items = items;
                 }
             }
@@ -515,7 +678,21 @@ impl App {
         }
         if let Some((start, end, query)) = active_mention(&text, caret) {
             let query = query.to_owned();
-            let items = self.mention_items(&query);
+            let sigil = text.as_bytes()[start];
+            let names = &self.agents.chat.views[&address].catalog.mentions;
+            let mut items = agent_mentions(agent, names, sigil, &query);
+            if sigil == b'@' {
+                items.extend(self.mention_items(&query));
+            } else if items.is_empty() {
+                self.agents
+                    .chat
+                    .views
+                    .get_mut(&address)
+                    .unwrap()
+                    .popup
+                    .close();
+                return;
+            }
             if let Some(view) = self.agents.chat.views.get_mut(&address) {
                 view.popup.kind = PopupKind::Mention { start, end };
                 view.popup.selected = 0;
@@ -529,26 +706,32 @@ impl App {
     }
 
     fn slash_items(&self, agent: ChatAgent, query: &str) -> Vec<PopupItem> {
-        slash_specs(agent)
-            .into_iter()
-            .filter(|spec| {
-                query.is_empty()
-                    || query == "/"
-                    || spec.command.to_ascii_lowercase().contains(query)
-                    || spec
-                        .desc
-                        .to_ascii_lowercase()
-                        .contains(query.trim_start_matches('/'))
+        let q = query.trim_start_matches('/');
+        let mut hits: Vec<_> = slash_names(agent)
+            .filter_map(|name| {
+                let desc = description(name);
+                let rank = if name.starts_with(q) {
+                    0
+                } else if name.contains(q) {
+                    1
+                } else if desc.to_lowercase().contains(q) {
+                    2
+                } else {
+                    return None;
+                };
+                Some((
+                    rank,
+                    PopupItem {
+                        label: format!("/{name}"),
+                        detail: desc.to_owned(),
+                        insert: format!("/{name} "),
+                        is_file: false,
+                    },
+                ))
             })
-            .take(MAX_POPUP_ITEMS)
-            .map(|spec| PopupItem {
-                label: spec.command.trim_end().to_owned(),
-                detail: spec.desc.to_owned(),
-                insert: spec.command.to_owned(),
-                auto_submit: spec.auto_submit,
-                is_file: false,
-            })
-            .collect()
+            .collect();
+        hits.sort_by_key(|(rank, _)| *rank);
+        hits.into_iter().map(|(_, item)| item).collect()
     }
 
     fn mention_items(&mut self, query: &str) -> Vec<PopupItem> {
@@ -572,79 +755,14 @@ impl App {
                     label: name,
                     detail: dir,
                     insert,
-                    auto_submit: false,
                     is_file: true,
                 })
             })
             .collect()
     }
 
-    /// 点击 `◎` 打开/关闭 `/` 命令浮窗。
-    pub(super) fn toggle_chat_commands_popup(&mut self, address: &str) {
-        let agent = self.chat_agent(address).unwrap_or(ChatAgent::Claude);
-        let open_now = self
-            .agents
-            .chat
-            .views
-            .get(address)
-            .is_some_and(|v| v.popup.kind == PopupKind::Slash);
-        if open_now {
-            if let Some(view) = self.agents.chat.views.get_mut(address) {
-                view.popup.close();
-            }
-            return;
-        }
-        let items = self.slash_items(agent, "");
-        let view = self
-            .agents
-            .chat
-            .views
-            .entry(address.to_owned())
-            .or_default();
-        view.popup.kind = PopupKind::Slash;
-        view.popup.selected = 0;
-        view.popup.items = items;
-    }
-
-    /// 点击 `🕒` 打开/关闭历史消息浮窗。
-    pub(super) fn toggle_chat_history_popup(&mut self, address: &str) {
-        let view = self
-            .agents
-            .chat
-            .views
-            .entry(address.to_owned())
-            .or_default();
-        if view.popup.kind == PopupKind::History {
-            view.popup.close();
-            return;
-        }
-        let items: Vec<PopupItem> = recent_prompts(view, MAX_POPUP_ITEMS)
-            .into_iter()
-            .map(|prompt| PopupItem {
-                label: one_line_preview(&prompt),
-                detail: String::new(),
-                insert: prompt,
-                auto_submit: false,
-                is_file: false,
-            })
-            .collect();
-        if items.is_empty() {
-            view.note = Some(t!("agents-chat-history-empty").to_owned());
-            view.popup.close();
-            return;
-        }
-        view.popup.kind = PopupKind::History;
-        view.popup.selected = 0;
-        view.popup.items = items;
-    }
-
     /// 接受补全或历史浮窗的第 `index` 项。
-    pub(super) fn accept_chat_popup_item(
-        &mut self,
-        address: &str,
-        index: usize,
-        allow_submit: bool,
-    ) {
+    pub(super) fn accept_chat_popup_item(&mut self, address: &str, index: usize) {
         let (kind, item) = {
             let Some(view) = self.agents.chat.views.get(address) else {
                 return;
@@ -656,23 +774,10 @@ impl App {
         };
         match kind {
             PopupKind::Slash => {
-                let submit = allow_submit && item.auto_submit;
-                let terminal = self.chat_agent(address) == Some(ChatAgent::Codex)
-                    && codex_terminal_command(&item.insert);
-                let sent = submit
-                    && if terminal {
-                        self.open_codex_command(address, &item.insert)
-                    } else {
-                        self.send_chat_command(address, &item.insert)
-                    };
                 if let Some(view) = self.agents.chat.views.get_mut(address) {
                     view.popup.close();
-                    if !submit {
-                        view.field.set_text(&item.insert);
-                        view.field.set_caret(item.insert.len(), false);
-                    } else if sent && view.field.text().trim_start().starts_with('/') {
-                        view.field.set_text("");
-                    }
+                    view.field.select_all();
+                    view.field.insert(&item.insert);
                 }
             }
             PopupKind::Mention { start, end } => {
@@ -688,13 +793,6 @@ impl App {
                     }
                 }
             }
-            PopupKind::History => {
-                if let Some(view) = self.agents.chat.views.get_mut(address) {
-                    view.field.set_text(&item.insert);
-                    view.field.set_caret(item.insert.len(), false);
-                    view.popup.close();
-                }
-            }
             PopupKind::None => {}
         }
         self.settle_focus();
@@ -703,12 +801,22 @@ impl App {
     }
 
     /// 根据指定视图状态生成最多 3 条快捷建议（不调用外部云端模型）。
-    pub(crate) fn chat_suggestions_for(&self, view: &ChatView) -> Vec<ChatSuggestion> {
+    pub(crate) fn chat_suggestions_for(
+        &self,
+        address: &str,
+        view: &ChatView,
+    ) -> Vec<ChatSuggestion> {
         if !view.suggestions_open || view.rows.is_empty() {
             return Vec::new();
         }
         let mut out: Vec<ChatSuggestion> = Vec::new();
+        let compact = self
+            .chat_agent(address)
+            .is_some_and(super::controls::compact_supported);
         let mut push = |label: &str, prompt: &str| {
+            if !compact && prompt == "/compact" {
+                return;
+            }
             if out.len() < 3 && !out.iter().any(|s| s.prompt == prompt) {
                 out.push(ChatSuggestion {
                     label: label.to_owned(),
@@ -746,6 +854,54 @@ impl App {
         let Some(view) = self.agents.chat.views.get(address) else {
             return Vec::new();
         };
-        self.chat_suggestions_for(view)
+        self.chat_suggestions_for(address, view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiline_markers_continue_and_exit_at_the_caret() {
+        let mut field = crate::field::TextField::multiline();
+        for (input, expected) in [
+            ("  9) 中文", "  9) 中文\n  10) "),
+            ("* [x] 完成", "* [x] 完成\n* [ ] "),
+            ("+ [ ] 任务", "+ [ ] 任务\n+ [ ] "),
+            ("- 项目", "- 项目\n- "),
+            ("1. a\n2. ", "1. a\n"),
+            ("- [ ] ", ""),
+            ("a. 文本", "a. 文本\n"),
+        ] {
+            field.set_text(input);
+            field.set_caret(input.len(), false);
+            assert!(newline(&mut field));
+            assert_eq!(field.text(), expected);
+            assert_eq!(field.caret(), expected.len());
+        }
+        field.set_text("3. 甲丙乙");
+        field.set_caret("3. 甲".len(), false);
+        field.set_caret("3. 甲丙".len(), true);
+        assert!(newline(&mut field));
+        assert_eq!(field.text(), "3. 甲\n4. 乙");
+        assert_eq!(field.caret(), "3. 甲\n4. ".len());
+    }
+
+    #[test]
+    fn mentions_preserve_prefix_and_are_agent_specific() {
+        let names = vec!["review".to_owned()];
+        let text = "看看 $rev";
+        let (start, _, q) = active_mention(text, text.len()).unwrap();
+        assert_eq!(&text[..start], "看看 ");
+        assert_eq!(
+            agent_mentions(ChatAgent::Codex, &names, b'$', q)[0].insert,
+            "$review "
+        );
+        assert_eq!(
+            agent_mentions(ChatAgent::Claude, &names, b'@', "agent-re")[0].insert,
+            "@agent-review "
+        );
+        assert!(agent_mentions(ChatAgent::Pi, &names, b'$', q).is_empty());
     }
 }

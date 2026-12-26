@@ -243,6 +243,13 @@ impl App {
             return;
         }
 
+        if self.focus == Focus::AgentChat
+            && self.input.pending_chord.is_none()
+            && self.chat_navigation(&event.logical_key, &base, cmd)
+        {
+            return;
+        }
+
         // 快捷键都定义在键位表中，先查表；不是快捷键的按键（打字、方向键、回车）再交给
         // 焦点所在的部件。
         if let Some(stroke) = stroke

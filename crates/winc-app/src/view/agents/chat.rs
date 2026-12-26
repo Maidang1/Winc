@@ -5,6 +5,7 @@
 //! 用于链接和引用。
 
 mod composer;
+mod find;
 mod permissions;
 mod picker;
 mod rewind;
@@ -104,7 +105,13 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) -> bool {
     if width > 60.0 && area.h > 120.0 {
         let top = composer::draw_composer(app, frame, column, &paint, &mut view);
         let top = tasks::draw(app, frame, &paint, &mut view.tasks, column, top);
-        let list = Rect::new(area.x, area.y, area.w, (top - 4.0 - area.y).max(0.0));
+        let start = if let Some(f) = &mut view.find {
+            find::draw(app, frame, &paint, f, area);
+            area.y + 40.
+        } else {
+            area.y
+        };
+        let list = Rect::new(area.x, start, area.w, (top - 4.0 - start).max(0.0));
         draw_list(app, frame, list, column, &paint, &mut view);
         draw_selection_bar(app, frame, list, column, &paint, &view);
         if let Some(menu) = &mut view.picker {
@@ -339,6 +346,17 @@ fn draw_list(
         view.row_tops.clear();
         view.hover_rows.clear();
         view.settle_turn(paint.working);
+        if view.find.as_ref().is_some_and(|f| f.dirty) {
+            for i in 0..view.rows.len() {
+                if matches!(
+                    view.rows[i].item.as_ref(),
+                    ChatItem::User(_) | ChatItem::Assistant(_)
+                ) {
+                    ensure_layout(app, frame, column.w, i, view);
+                }
+            }
+            view.update_find();
+        }
     }
     if view.rows.is_empty() && view.outgoing.is_empty() {
         view.content_h = 0.0;
@@ -792,7 +810,14 @@ fn draw_block(
         .as_ref()
         .filter(|f| f.row_key == key)
         .map(|f| (f.range.clone(), f.alpha(now)))
-        .filter(|(_, a)| *a > 0.01);
+        .filter(|(_, a)| *a > 0.01)
+        .or_else(|| {
+            view.find
+                .as_ref()
+                .and_then(|f| f.hits.get(f.index))
+                .filter(|(k, _)| *k == key)
+                .map(|(_, r)| (r.clone(), 0.85))
+        });
     let item = Arc::clone(&view.rows[index].item);
     match &*item {
         ChatItem::User(raw) => {

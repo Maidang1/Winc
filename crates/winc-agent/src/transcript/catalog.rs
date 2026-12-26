@@ -1,5 +1,7 @@
-//! 从本地 Codex 配置解析模型目录。目录可能包含几 MB 的提示词，只保留选择器需要的字段。
+//! 从本地配置解析各 Agent 的模型目录。目录可能包含几 MB 的提示词，只保留选择器需要的字段。
+mod local;
 use super::process::Procs;
+pub use local::{claude_aliases, models, valid_id};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use toml_edit::Document;
@@ -8,7 +10,7 @@ use winc_config::Json;
 /// 模型选择器使用的目录条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Model {
-    /// 传给 Codex 的模型标识。
+    /// 传给 CLI 的模型标识。
     pub id: String,
     /// 目录中的显示名。
     pub label: String,
@@ -99,11 +101,7 @@ fn parse(text: &str) -> Option<Vec<Model>> {
                 }
                 let id = item.get("slug")?.as_str()?.trim();
                 // 选择后原样传给 /model，不能让目录条目附带参数或额外按键。
-                if id.is_empty()
-                    || id.starts_with('-')
-                    || id.chars().any(|c| c.is_control() || c.is_whitespace())
-                    || !seen.insert(id)
-                {
+                if !valid_id(id) || !seen.insert(id) {
                     return None;
                 }
                 let value = |key| {

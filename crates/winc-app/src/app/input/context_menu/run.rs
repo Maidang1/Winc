@@ -309,10 +309,7 @@ impl App {
                 _ => {}
             },
             MenuTarget::ChatMessage(addr, key) => self.run_chat_message_menu(&addr, key, command),
-            MenuTarget::ChatModel(addr)
-            | MenuTarget::ChatEffort(addr)
-            | MenuTarget::ChatPermission(addr)
-            | MenuTarget::ChatContext(addr) => {
+            MenuTarget::ChatPermission(addr) | MenuTarget::ChatContext(addr) => {
                 self.run_chat_menu_command(&addr, command);
             }
             MenuTarget::AgentsWaiting => {

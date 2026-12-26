@@ -53,6 +53,8 @@ impl HcWorkspace {
 /// Agent 看板的持久化状态。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AgentsState {
+    /// 新打开的本地 Agent 默认显示聊天，用户手动选择终端后记住偏好。
+    pub prefer_terminal: bool,
     /// 已看过的节点记录：`(address, created_ms, turn)`，按最近更新排在末尾。
     pub seen: Vec<(String, u64, u64)>,
     /// 各工作区的侧栏是否停在文件列表；没有记录时停在 Agent 列表。
@@ -69,7 +71,8 @@ impl AgentsState {
     /// 是否没有需要写入文件的内容。
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.seen.is_empty()
+        !self.prefer_terminal
+            && self.seen.is_empty()
             && self.sidebar_files.is_empty()
             && self.tint.is_empty()
             && self.split_ratio.is_empty()
@@ -265,6 +268,7 @@ pub(super) fn read_agents_state(root: &BTreeMap<String, Json>) -> AgentsState {
     }
 
     AgentsState {
+        prefer_terminal: obj.get("viewMode").and_then(Json::as_str) == Some("terminal"),
         seen,
         sidebar_files,
         tint,
@@ -296,6 +300,9 @@ pub(super) fn agents_state_json(state: &AgentsState) -> Option<Json> {
         return None;
     }
     let mut fields = Vec::new();
+    if state.prefer_terminal {
+        fields.push(("viewMode", Json::String("terminal".into())));
+    }
     if !state.seen.is_empty() {
         let entries = state
             .seen
@@ -389,6 +396,7 @@ mod tests {
         );
         state.agents.mark_seen("t1", 100, 1);
         state.agents.mark_seen("t1", 100, 3);
+        state.agents.prefer_terminal = true;
         state.agents.set_sidebar_files(Path::new("/repo/a"), true);
         state.agents.set_split_ratio(Path::new("/repo/a"), 0.375);
         state.agents.set_split_ratio(Path::new("/repo/b"), 1.5);
@@ -405,6 +413,7 @@ mod tests {
         let parsed = State::parse(&state.to_json());
         assert_eq!(parsed.workspaces, state.workspaces);
         assert_eq!(parsed.agents.seen, vec![("t1".into(), 100, 3)]);
+        assert!(parsed.agents.prefer_terminal);
         assert_eq!(parsed.agents.sidebar_files, state.agents.sidebar_files);
         assert_eq!(parsed.agents.split_ratio, state.agents.split_ratio);
         assert_eq!(parsed.agents.split_ratio.len(), 1);

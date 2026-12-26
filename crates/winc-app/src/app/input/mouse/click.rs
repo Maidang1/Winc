@@ -698,6 +698,7 @@ impl App {
                 self.set_focus(Focus::AgentChat);
                 if in_composer {
                     if let Some(view) = self.shown_chat_view_mut() {
+                        view.find = None;
                         view.selection = None;
                         view.active_cite_note = None;
                     }

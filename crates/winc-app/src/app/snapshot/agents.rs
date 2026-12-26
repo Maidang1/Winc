@@ -267,6 +267,7 @@ fn terminal_output_redraws_only_the_changed_rows() {
         ..Line::default()
     };
     let mut app = setup_active_dispatch_app(false);
+    app.set_agent_chat("t66", false);
     for (row, slot) in app.terminal.tabs[0].rows.iter_mut().take(10).enumerate() {
         *slot = line(format!("line {row}"));
     }
@@ -1113,6 +1114,7 @@ pub(in crate::app) fn chat_app(dark: bool, dir: &std::path::Path) -> App {
     write_claude_session(dir, 4242, &CHAT);
     app.relayout();
     paint(&mut app);
+    assert_eq!(app.shown_chat().unwrap().1, "t66");
     let toggle = |t: &AgentTarget| matches!(t, AgentTarget::SessionView { chat: true, .. });
     let at = hit_center(&app, toggle);
     click(&mut app, at);
@@ -1164,7 +1166,9 @@ fn session_switches_between_chat_and_terminal() {
         assert_eq!(app.focus, Focus::Terminal);
         assert!(app.shown_chat().is_none());
         assert!(app.terminal_contains(x, y));
+        assert!(app.state.agents.prefer_terminal);
         app.toggle_agent_chat();
+        assert!(!app.state.agents.prefer_terminal);
         assert_eq!(app.focus, Focus::AgentChat);
         assert_eq!(
             app.shown_chat_view().unwrap().field.text(),
@@ -1194,6 +1198,10 @@ fn chat_scrolls_and_follows_new_content_only_at_the_bottom() {
     app.scroll_chat(false, -300.0);
     paint(&mut app);
     let held = app.shown_chat_view().unwrap().scroll;
+    app.toggle_agent_chat();
+    app.toggle_agent_chat();
+    paint(&mut app);
+    assert_eq!(app.shown_chat_view().unwrap().scroll, held);
     text += &(long[40..].join("\n") + "\n");
     std::fs::write(&file, &text).unwrap();
     app.load_chat_for_test("t66", 4242, &[dir.path().to_path_buf()]);
@@ -1638,32 +1646,35 @@ fn chat_composer_toolbar_renders_meta_and_opens_menus() {
         );
         press_chat_part(&mut app, |p| *p == ChatPart::QuickActions);
 
-        for (part, check_target) in [
-            (
-                ChatPart::ModelMenu,
-                (|t: &MenuTarget| matches!(t, MenuTarget::ChatModel(_))) as fn(&MenuTarget) -> bool,
-            ),
-            (ChatPart::EffortMenu, |t: &MenuTarget| {
-                matches!(t, MenuTarget::ChatEffort(_))
-            }),
-            (ChatPart::PermissionMenu, |t: &MenuTarget| {
-                matches!(t, MenuTarget::ChatPermission(_))
-            }),
-            (ChatPart::ContextMenu, |t: &MenuTarget| {
-                matches!(t, MenuTarget::ChatContext(_))
-            }),
-        ] {
+        for part in [ChatPart::ModelMenu, ChatPart::EffortMenu] {
             press_chat_part(&mut app, |p| *p == part);
-            let menu = app
-                .overlays
-                .context_menu
-                .as_ref()
-                .expect("menu should open");
-            assert!(check_target(&menu.target), "dark={dark} part={part:?}");
-            assert!(!menu.entries.is_empty());
-            app.overlays.context_menu = None;
-            paint(&mut app);
+            let picker = app.shown_chat_view().unwrap().picker.as_ref().unwrap();
+            assert_eq!(picker.kind.button(), part);
+            assert!(!picker.rows.is_empty());
+            press_chat_part(&mut app, |p| *p == part);
         }
+        press_chat_part(&mut app, |p| *p == ChatPart::PermissionMenu);
+        let menu = app.overlays.context_menu.take().unwrap();
+        assert!(matches!(menu.target, MenuTarget::ChatPermission(_)));
+        assert!(!menu.entries.is_empty());
+        paint(&mut app);
+
+        let (rect, _) = app
+            .hits
+            .agents
+            .iter()
+            .find(|(_, t)| {
+                matches!(
+                    t,
+                    AgentTarget::Chat {
+                        part: ChatPart::ContextMenu,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert!(matches!(app.agent_context_target(rect.x + 1., rect.y + 1.),
+            Some(MenuTarget::ChatContext(addr)) if addr == "t66"));
 
         // 所有工具栏图标都在点击表里。
         for part in [
@@ -1782,8 +1793,8 @@ fn chat_composer_slash_mention_history_and_expand() {
     let popup = &app.shown_chat_view().unwrap().popup;
     assert!(popup.is_open());
     assert!(popup.items.iter().any(|i| i.label == "/compact"));
-    app.chat_key(&Key::Named(NamedKey::Tab), false, false);
-    assert_eq!(app.shown_chat_view().unwrap().field.text(), "/compact");
+    app.chat_key(&Key::Named(NamedKey::Enter), false, false);
+    assert_eq!(app.shown_chat_view().unwrap().field.text(), "/compact ");
 
     // 输入 `@main` 触发工作区文件补全并插入 `@src/main.rs `。
     app.edit_field(|f| {
@@ -1813,15 +1824,15 @@ fn chat_composer_slash_mention_history_and_expand() {
         true
     });
     press_chat_part(&mut app, |p| *p == ChatPart::History);
-    assert!(app.shown_chat_view().unwrap().popup.is_open());
+    assert!(app.shown_chat_view().unwrap().picker.is_some());
     let list = app.shown_chat_view().unwrap().list;
     click(&mut app, (list.x + list.w / 2.0, list.y + 40.0));
     paint(&mut app);
     assert!(!app.shown_chat_view().unwrap().popup.is_open());
 
     press_chat_part(&mut app, |p| *p == ChatPart::History);
-    assert!(app.shown_chat_view().unwrap().popup.is_open());
-    press_chat_part(&mut app, |p| *p == ChatPart::PopupItem(0));
+    assert!(app.shown_chat_view().unwrap().picker.is_some());
+    press_chat_part(&mut app, |p| *p == ChatPart::PickerRow(0));
     assert!(!app.shown_chat_view().unwrap().field.text().is_empty());
 
     let _ = std::fs::remove_dir_all(&ws);
@@ -1870,22 +1881,29 @@ fn chat_rejects_a_restarted_terminal_and_ambiguous_session() {
 
 #[test]
 fn chat_failed_controls_keep_confirmed_metadata_and_command_draft() {
-    use crate::app::input::context_menu::MenuCommand;
     use winit::keyboard::{Key, NamedKey};
     let dir = tempfile::tempdir().unwrap();
     let mut app = chat_app(false, dir.path());
     let view = app.shown_chat_view_mut().unwrap();
     view.meta.effort = Some("medium".to_owned());
     view.meta.model = Some("opus".to_owned());
-    app.run_chat_menu_command("t66", MenuCommand::ChatSelectEffort(3));
-    app.run_chat_menu_command("t66", MenuCommand::ChatSelectModel(1));
+    let hub = app.agents_hub();
+    let mut term = hub.borrow().registry().get("t66").unwrap().clone();
+    term.status.as_mut().unwrap().state = "idle".into();
+    hub.borrow_mut().replace_for_test(vec![term], 3);
+    app.press_chat("t66", ChatPart::EffortMenu);
+    app.press_chat("t66", ChatPart::PickerRow(3));
+    app.press_chat("t66", ChatPart::ModelMenu);
+    app.press_chat("t66", ChatPart::PickerRow(0));
     let view = app.shown_chat_view().unwrap();
     assert!(view.note.is_some());
     assert_eq!(view.meta.effort.as_deref(), Some("medium"));
     assert_eq!(view.meta.model.as_deref(), Some("opus"));
     app.edit_field(|f| f.insert("/compact"));
     app.chat_key(&Key::Named(NamedKey::Enter), false, false);
-    assert_eq!(app.shown_chat_view().unwrap().field.text(), "/compact");
+    assert_eq!(app.shown_chat_view().unwrap().field.text(), "/compact ");
+    app.chat_key(&Key::Named(NamedKey::Enter), false, false);
+    assert_eq!(app.shown_chat_view().unwrap().field.text().trim(), "/compact");
 }
 
 #[test]
@@ -2208,8 +2226,10 @@ fn codex_toolbar_picker_keeps_draft_and_routes_commands() {
     let mut app = chat_app(true, dir.path());
     let hub = app.agents_hub();
     let mut term = hub.borrow().registry().get("t66").unwrap().clone();
+    term.status.as_mut().unwrap().state = "idle".into();
     term.status.as_mut().unwrap().app = Some("codex".into());
     hub.borrow_mut().replace_for_test(vec![term], 3);
+    hub.borrow_mut().simulate_replies = true;
     let models: Vec<_> = (0..72)
         .map(|i| Model {
             id: format!("test-{i}"),
@@ -2274,7 +2294,7 @@ fn codex_toolbar_picker_keeps_draft_and_routes_commands() {
     );
     app.chat_key(&Key::Named(NamedKey::ArrowUp), false, false);
     app.chat_key(&Key::Named(NamedKey::Enter), false, false);
-    sent("/model --reasoning=low");
+    sent("/model test-71 --reasoning=high");
     paint(&mut app);
     press(&mut app, ChatPart::ModelMenu);
     press(&mut app, ChatPart::Compact);
@@ -2282,8 +2302,9 @@ fn codex_toolbar_picker_keeps_draft_and_routes_commands() {
     press(&mut app, ChatPart::ModelMenu);
     press(&mut app, ChatPart::MoreModels);
     sent("/model");
-    press(&mut app, ChatPart::PermissionMenu);
-    sent("/permissions");
+    assert!(app.shown_chat().is_none());
+    app.toggle_agent_chat();
+    paint(&mut app);
     press(&mut app, ChatPart::ContextMenu);
     sent("/compact");
     for part in [ChatPart::History, ChatPart::Commands] {
@@ -2295,6 +2316,8 @@ fn codex_toolbar_picker_keeps_draft_and_routes_commands() {
         assert_eq!(app.shown_chat_view().unwrap().field.text(), "保留草稿");
         paint(&mut app);
     }
+    press(&mut app, ChatPart::PermissionMenu);
+    sent("/permissions");
 }
 
 #[test]
@@ -2304,6 +2327,7 @@ fn shoot_local_codex_picker() {
     let mut app = chat_app(true, dir.path());
     let hub = app.agents_hub();
     let mut term = hub.borrow().registry().get("t66").unwrap().clone();
+    term.status.as_mut().unwrap().state = "idle".into();
     term.status.as_mut().unwrap().app = Some("codex".into());
     hub.borrow_mut().replace_for_test(vec![term], 3);
     let models = winc_agent::transcript::catalog::codex_models(None, None, None);
@@ -2689,4 +2713,125 @@ fn chat_tasks_reveal_current_step_and_scroll_separately_in_narrow_pane() {
     press_chat_part(&mut app, |p| *p == ChatPart::FoldTasks);
     press_chat_part(&mut app, |p| *p == ChatPart::FoldTasks);
     assert!(app.shown_chat_view().unwrap().tasks.scroll > 0.);
+}
+
+#[test]
+fn chat_find_steps_through_rendered_text_and_preserves_draft() {
+    use winit::keyboard::{Key, NamedKey};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(false, dir.path());
+    app.edit_field(|f| f.insert("草稿"));
+    assert!(app.chat_navigation(&Key::Character("f".into()), "f", true));
+    app.edit_field(|f| f.insert("CONFIG"));
+    paint(&mut app);
+    let find = app.shown_chat_view().unwrap().find.as_ref().unwrap();
+    // 正文两处，Rust 代码块三处，工具参数不参与查找。
+    assert_eq!(find.hits.len(), 5);
+    assert_eq!(find.index, 4);
+    app.chat_key(&Key::Named(NamedKey::Enter), false, true);
+    paint(&mut app);
+    assert_eq!(
+        app.shown_chat_view().unwrap().find.as_ref().unwrap().index,
+        3
+    );
+    app.chat_key(&Key::Named(NamedKey::Escape), false, false);
+    assert_eq!(app.shown_chat_view().unwrap().field.text(), "草稿");
+    assert!(app.shown_chat_view().unwrap().find.is_none());
+}
+
+#[test]
+fn chat_expanded_enter_and_slash_never_submit_on_completion() {
+    use winit::keyboard::{Key, NamedKey};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(false, dir.path());
+    let hub = app.agents_hub();
+    let n = hub.borrow().sent_requests_for_test().len();
+    app.edit_field(|f| f.insert("/cle"));
+    app.chat_key(&Key::Named(NamedKey::Enter), false, false);
+    assert_eq!(app.shown_chat_view().unwrap().field.text(), "/clear ");
+    app.press_chat("t66", ChatPart::Expand);
+    app.chat_key(&Key::Named(NamedKey::Enter), false, false);
+    assert_eq!(app.shown_chat_view().unwrap().field.text(), "/clear \n");
+    app.chat_key(&Key::Named(NamedKey::Escape), false, false);
+    assert!(!app.shown_chat_view().unwrap().expanded);
+    assert_eq!(hub.borrow().sent_requests_for_test().len(), n);
+}
+
+#[test]
+fn chat_each_cli_routes_its_model_and_reasoning_commands() {
+    use winc_agent::{RpcRequest, transcript::catalog::Model};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(false, dir.path());
+    let hub = app.agents_hub();
+    hub.borrow_mut().simulate_replies = true;
+    for (name, model, level) in [
+        ("claude", "/model second", "/effort low"),
+        ("codex", "/model second", "/model second --reasoning=low"),
+        ("pi", "/model second", "/thinking low"),
+        ("omp", "/switch second", "/effort low"),
+        ("agy", "/model second-high", "/effort low"),
+        ("grok", "/model second", "/effort low"),
+        ("opencode", "", ""),
+    ] {
+        let mut term = mk_term("t66", None, "/repo", "idle", 100, true);
+        term.status.as_mut().unwrap().app = Some(name.into());
+        hub.borrow_mut().replace_for_test(vec![term], 4);
+        app.shown_chat_view_mut().unwrap().catalog = Default::default();
+        app.use_test_catalog(
+            ["first", "second"]
+                .into_iter()
+                .map(|id| Model {
+                    id: id.to_owned(),
+                    label: id.to_owned(),
+                    description: String::new(),
+                    efforts: vec!["low".into(), "high".into()],
+                    default_effort: Some("high".into()),
+                })
+                .collect(),
+        );
+        app.press_chat("t66", ChatPart::ModelMenu);
+        if name == "opencode" {
+            assert!(app.shown_chat_view().unwrap().picker.is_none());
+            app.press_chat("t66", ChatPart::EffortMenu);
+            assert!(app.shown_chat_view().unwrap().picker.is_none());
+            continue;
+        }
+        for (index, cmd) in [(1, model), (0, level)] {
+            if index == 0 {
+                app.press_chat("t66", ChatPart::EffortMenu);
+            }
+            app.press_chat("t66", ChatPart::PickerRow(index));
+            assert!(
+                matches!(hub.borrow().sent_requests_for_test().last(),Some(RpcRequest::Send{text,..}) if text==cmd),
+                "{name} {cmd}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chat_goal_and_loop_prepare_the_draft_without_sending() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(false, dir.path());
+    let hub = app.agents_hub();
+    let n = hub.borrow().sent_requests_for_test().len();
+    for name in ["/goal", "/loop 10m", "/loop 30m", "/loop 1h"] {
+        app.shown_chat_view_mut()
+            .unwrap()
+            .field
+            .set_text("检查\n测试结果");
+        app.press_chat("t66", ChatPart::Commands);
+        let picker = app.shown_chat_view().unwrap().picker.as_ref().unwrap();
+        let index = picker
+            .rows
+            .iter()
+            .position(|row| row.title == name)
+            .unwrap();
+        app.press_chat("t66", ChatPart::PickerRow(index));
+        assert_eq!(
+            app.shown_chat_view().unwrap().field.text(),
+            format!("{name} 检查 测试结果")
+        );
+    }
+    assert_eq!(hub.borrow().sent_requests_for_test().len(), n);
 }

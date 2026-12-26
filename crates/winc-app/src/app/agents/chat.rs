@@ -6,6 +6,7 @@
 pub(crate) mod cite;
 pub(crate) mod composer;
 pub(crate) mod controls;
+pub(crate) mod find;
 pub(crate) mod permissions;
 pub(crate) mod picker;
 pub(crate) mod rewind;
@@ -131,6 +132,9 @@ pub(crate) enum ChatPart {
     ModelMenu,
     PickerRow(usize),
     PickerSurface,
+    FindField,
+    FindStep(bool),
+    FindClose,
     MoreModels,
     Compact,
     /// 打开思考强度菜单。
@@ -233,9 +237,12 @@ impl Outgoing {
     /// 气泡下方的说明。
     pub(crate) fn caption(&self, name: &str) -> String {
         match self.stage {
-            Stage::Waiting | Stage::Snapshot(_) | Stage::SnapshotReady => {
-                t!("agents-chat-queued").to_owned()
-            }
+            Stage::Waiting
+            | Stage::Interrupt
+            | Stage::Stopping(_)
+            | Stage::Settling(_)
+            | Stage::Snapshot(_)
+            | Stage::SnapshotReady => t!("agents-chat-queued").to_owned(),
             Stage::Sending(_) => t!("agents-chat-sending").to_owned(),
             Stage::Sent(_) => t!("agents-chat-sent", name = name),
         }
@@ -246,6 +253,9 @@ impl Outgoing {
 enum Stage {
     /// 前面还有没发完的消息。
     Waiting,
+    Interrupt,
+    Stopping(RequestId),
+    Settling(Instant),
     Snapshot(u64),
     SnapshotReady,
     Sending(RequestId),
@@ -295,6 +305,7 @@ pub(crate) struct ChatView {
     /// 会话中读出的模型、思考强度、授权模式和上下文用量。
     pub(crate) meta: TranscriptMeta,
     pub(crate) field: TextField,
+    pub(crate) find: Option<find::Find>,
     /// 是否将输入框展开到更高高度。
     pub(crate) expanded: bool,
     /// 待发送的图片/文件附件。
@@ -380,6 +391,7 @@ impl Default for ChatView {
             next_cite_id: 1,
             active_cite_note: None,
             selection: None,
+            find: None,
             cite_flash: None,
             painted_rows: Vec::new(),
             row_tops: HashMap::new(),
@@ -542,6 +554,9 @@ impl ChatView {
         if let Some(p) = &mut self.picker {
             return &mut p.field;
         }
+        if let Some(f) = &mut self.find {
+            return &mut f.field;
+        }
         if let Some(id) = self.active_cite_note
             && let Some(pos) = self.cites.iter().position(|c| c.id == id)
         {
@@ -633,7 +648,12 @@ impl ChatView {
             .partition(|out| match out.stage {
                 Stage::Sent(_) => true,
                 Stage::Sending(_) => !include_sending,
-                Stage::Waiting | Stage::Snapshot(_) | Stage::SnapshotReady => false,
+                Stage::Waiting
+                | Stage::Interrupt
+                | Stage::Stopping(_)
+                | Stage::Settling(_)
+                | Stage::Snapshot(_)
+                | Stage::SnapshotReady => false,
             });
         self.outgoing = kept;
         if unsent.is_empty() {
@@ -723,8 +743,8 @@ struct Loaded {
 /// 每个窗口的聊天视图状态。
 #[derive(Default)]
 pub(crate) struct ChatState {
-    /// 切到聊天视图的 agent。
-    on: HashSet<String>,
+    /// 当前会话的显式选择。自动进入 CLI 菜单时不改全局偏好。
+    pub(crate) modes: HashMap<String, bool>,
     pub(crate) views: HashMap<String, ChatView>,
     /// 已发出的斜杠命令或按键请求，用于把 RPC 失败原因写回对应会话的提示栏。
     pending_actions: HashMap<RequestId, String>,
@@ -872,12 +892,30 @@ impl App {
 
     /// 文档 `id` 正显示成聊天视图时返回它的 agent 地址。
     pub(crate) fn chat_address(&self, id: DocumentId) -> Option<String> {
-        if self.agents.chat.on.is_empty() || !self.agents_enabled() {
+        if !self.agents_enabled() {
             return None;
         }
         let address = self.agent_address_for_doc(id)?;
-        (self.agents.chat.on.contains(address) && self.chat_supported(address))
-            .then(|| address.to_owned())
+        (self.chat_mode(address) && self.chat_supported(address)).then(|| address.to_owned())
+    }
+
+    fn chat_mode(&self, address: &str) -> bool {
+        self.agents
+            .chat
+            .modes
+            .get(address)
+            .copied()
+            .unwrap_or(!self.state.agents.prefer_terminal)
+    }
+
+    pub(super) fn choose_agent_view(&mut self, address: &str, chat: bool) {
+        if !self.chat_supported(address) {
+            return;
+        }
+        if self.state.agents.prefer_terminal == chat {
+            self.update_state(move |s| s.agents.prefer_terminal = !chat);
+        }
+        self.set_agent_chat(address, chat);
     }
 
     /// 各窗格中显示着的聊天视图：文档和 agent 地址。会话标签只有一个，最多有一个聊天视图。
@@ -924,22 +962,20 @@ impl App {
             if !self.chat_supported(address) {
                 return;
             }
-            self.agents.chat.on.insert(address.to_owned());
-            let view = self
-                .agents
+
+            self.agents
                 .chat
                 .views
                 .entry(address.to_owned())
                 .or_default();
-            view.stick = true;
             self.agents.chat.next = None;
-        } else {
-            if let Some(view) = self.agents.chat.views.get_mut(address) {
-                view.picker = None;
-                view.permissions.leave();
-            }
-            self.agents.chat.on.remove(address);
+        } else if let Some(view) = self.agents.chat.views.get_mut(address) {
+            view.picker = None;
+            view.find = None;
+            view.popup.close();
+            view.permissions.leave();
         }
+        self.agents.chat.modes.insert(address.to_owned(), chat);
         if let Some(id) = self.find_agent_document(address) {
             self.focus_editor_terminal_document(id);
         }
@@ -954,8 +990,8 @@ impl App {
         let address = (front.and_then(|id| self.session_address(id)))
             .or_else(|| self.session_address(self.session_doc()?));
         if let Some(address) = address {
-            let on = self.agents.chat.on.contains(&address);
-            self.set_agent_chat(&address, !on);
+            let on = self.chat_mode(&address);
+            self.choose_agent_view(&address, !on);
         }
     }
 
@@ -989,6 +1025,7 @@ impl App {
         let mut redraw = false;
         if let Some(view) = self.shown_chat_view_mut() {
             redraw |= view.receive_catalog();
+            redraw |= view.catalog.expire(now);
             if let Some((_, at)) = view.copied {
                 if now >= at + COPIED_KEEP {
                     view.copied = None;
@@ -1010,6 +1047,22 @@ impl App {
         }
         if redraw {
             self.request_redraw();
+        }
+        let mut due = Vec::new();
+        for (address, v) in &mut self.agents.chat.views {
+            for out in &mut v.outgoing {
+                if let Stage::Settling(at) = out.stage {
+                    if now >= at {
+                        out.stage = Stage::Waiting;
+                        due.push(address.clone());
+                    } else {
+                        wake = Some(wake.map_or(at, |t| t.min(at)));
+                    }
+                }
+            }
+        }
+        for address in due {
+            self.pump_chat(&address);
         }
         let rewind_wake = self.drive_active_rewind(now);
         let poll = self.poll_chat(now);
@@ -1090,6 +1143,7 @@ impl App {
             return;
         };
         let chat = &mut self.agents.chat;
+        chat.modes.remove(&address);
         let Some(view) = chat.views.get_mut(&address) else {
             return;
         };
@@ -1106,7 +1160,6 @@ impl App {
             && view.outgoing.is_empty()
         {
             chat.views.remove(&address);
-            chat.on.remove(&address);
         } else {
             // 保留尚未发出的草稿，重新打开时重新定位。
             *view = ChatView {
@@ -1160,8 +1213,9 @@ impl App {
                 view.restore_unsent(false);
                 view.outgoing
                     .retain(|out| !matches!(out.stage, Stage::Sent(_)));
-                view.popup.close();
                 view.picker = None;
+                view.find = None;
+                view.popup.close();
                 view.catalog = Default::default();
                 view.permissions = Default::default();
                 view.request_earlier = false;
@@ -1213,6 +1267,7 @@ impl App {
             view.meta = loaded.meta;
             if let Some(rows) = loaded.rows {
                 view.replace_rows(rows);
+                view.dirty_find();
                 let kept: HashSet<usize> = (view.rows.iter())
                     .map(|row| Arc::as_ptr(&row.item) as usize)
                     .collect();
@@ -1241,7 +1296,7 @@ impl App {
             }
             changed
         };
-        if loaded.process.agent == ChatAgent::Codex && loaded.attached {
+        if loaded.attached {
             self.load_chat_catalog(&loaded.address, false);
         }
         if changed {
@@ -1291,6 +1346,10 @@ impl App {
 
     /// 发送输入框中的文字与附件。
     pub(crate) fn submit_chat(&mut self) {
+        self.submit_chat_with_interrupt(false);
+    }
+
+    fn submit_chat_with_interrupt(&mut self, interrupt: bool) {
         if self
             .shown_chat_view()
             .is_some_and(|v| v.permissions.dialog.is_some())
@@ -1327,12 +1386,19 @@ impl App {
         if !view.has_sendable_draft() {
             return;
         }
+        if view.attachments.is_empty() && view.cites.is_empty() && text == "/rewind" {
+            view.field.set_text("");
+            view.popup.close();
+            self.open_chat_rewind(&address, None);
+            return;
+        }
         if view.attachments.is_empty()
             && view.cites.is_empty()
-            && composer::codex_terminal_command(&text)
-            && self.chat_agent(&address) == Some(ChatAgent::Codex)
+            && self
+                .chat_agent(&address)
+                .is_some_and(|agent| composer::terminal_command(agent, &text))
         {
-            if self.open_codex_command(&address, &text)
+            if self.open_agent_command(&address, &text)
                 && let Some(view) = self.agents.chat.views.get_mut(&address)
             {
                 view.field.remember();
@@ -1341,11 +1407,11 @@ impl App {
             }
             return;
         }
-        self.enqueue_chat(&address, text, true);
+        self.enqueue_chat(&address, text, true, interrupt);
     }
 
     /// 快捷建议不取走正在编辑的草稿、引用和附件。
-    fn enqueue_chat(&mut self, address: &str, text: String, from_field: bool) {
+    fn enqueue_chat(&mut self, address: &str, text: String, from_field: bool, interrupt: bool) {
         if self
             .agents
             .chat
@@ -1396,7 +1462,11 @@ impl App {
             payload,
             attachments,
             cites,
-            stage: Stage::Waiting,
+            stage: if interrupt {
+                Stage::Interrupt
+            } else {
+                Stage::Waiting
+            },
         });
         view.note = None;
         view.stick = true;
@@ -1406,10 +1476,24 @@ impl App {
         self.request_redraw();
     }
 
+    pub(crate) fn chat_busy(&self, address: &str) -> bool {
+        self.agents_hub()
+            .borrow()
+            .registry()
+            .get(address)
+            .is_none_or(|t| matches!(t.state(), State::Working | State::Blocked(_)))
+    }
+
     /// 只有请求已入队时才允许清空输入框中的斜杠命令。
     fn send_chat_command(&mut self, address: &str, command: &str) -> bool {
         let command = command.trim();
-        if command.is_empty() {
+        if command.is_empty()
+            || self.chat_busy(address)
+            || (command == "/compact"
+                && !self
+                    .chat_agent(address)
+                    .is_some_and(controls::compact_supported))
+        {
             return false;
         }
         let Some(id) = self.send_chat_action(
@@ -1421,8 +1505,9 @@ impl App {
         ) else {
             return false;
         };
-        if command.starts_with("/model ")
-            && self.chat_agent(address) == Some(ChatAgent::Codex)
+        if ["/model ", "/effort ", "/thinking ", "/switch "]
+            .iter()
+            .any(|prefix| command.starts_with(prefix))
             && let Some(view) = self.agents.chat.views.get_mut(address)
         {
             view.catalog.requested(id, command);
@@ -1484,16 +1569,51 @@ impl App {
         let Some(view) = self.agents.chat.views.get(address) else {
             return;
         };
-        if (view.outgoing.iter())
-            .any(|out| matches!(out.stage, Stage::Sending(_) | Stage::Snapshot(_)))
-        {
+        if (view.outgoing.iter()).any(|out| {
+            matches!(
+                out.stage,
+                Stage::Sending(_) | Stage::Snapshot(_) | Stage::Stopping(_) | Stage::Settling(_)
+            )
+        }) {
             return;
         }
-        let Some(at) = (view.outgoing.iter())
-            .position(|out| matches!(out.stage, Stage::Waiting | Stage::SnapshotReady))
-        else {
+        let Some(at) = (view.outgoing.iter()).position(|out| {
+            matches!(
+                out.stage,
+                Stage::Waiting | Stage::Interrupt | Stage::SnapshotReady
+            )
+        }) else {
             return;
         };
+        // 中断只针对按下快捷键时的进程。等待 Esc 的 RPC 应答后再留出 CLI 收尾的时间。
+        if view.outgoing[at].stage == Stage::Interrupt {
+            let working = self
+                .agents_hub()
+                .borrow()
+                .registry()
+                .get(address)
+                .is_some_and(|t| t.state() == State::Working);
+            if working {
+                let id = self.send_chat_action(
+                    address,
+                    RpcRequest::Keys {
+                        terminal: address.to_owned(),
+                        keys: vec!["esc".to_owned()],
+                    },
+                );
+                let v = self.agents.chat.views.get_mut(address).unwrap();
+                if let Some(id) = id {
+                    v.outgoing[at].stage = Stage::Stopping(id);
+                } else {
+                    v.restore_unsent(false);
+                }
+            } else {
+                self.agents.chat.views.get_mut(address).unwrap().outgoing[at].stage =
+                    Stage::Waiting;
+                self.pump_chat(address);
+            }
+            return;
+        }
         // 异步等待发送前快照，避免 agent 已经改写文件才开始拍摄。快照失败不阻止普通发送。
         if view.outgoing[at].stage == Stage::Waiting
             && let Some(store) = self.agents_hub().borrow().checkpoints()
@@ -1574,6 +1694,18 @@ impl App {
         let Some((address, view, at)) = found else {
             if let Some(address) = self.agents.chat.pending_actions.remove(&id) {
                 let name = self.chat_agent_label(&address);
+                if let Some(v) = self.agents.chat.views.get_mut(&address)
+                    && let Some(out) = v
+                        .outgoing
+                        .iter_mut()
+                        .find(|o| o.stage == Stage::Stopping(id))
+                {
+                    if result.is_ok() {
+                        out.stage = Stage::Settling(Instant::now() + Duration::from_millis(300));
+                    } else {
+                        v.restore_unsent(false);
+                    }
+                }
                 if let Err(error) = result
                     && let Some(view) = self.agents.chat.views.get_mut(&address)
                 {
@@ -1614,6 +1746,17 @@ impl App {
         if self.shown_chat_view().is_some_and(|v| v.picker.is_some()) {
             return self.chat_picker_key(key);
         }
+        if let Some(v) = self.shown_chat_view_mut()
+            && v.find.is_some()
+        {
+            match key {
+                Key::Named(NamedKey::Escape) => v.find = None,
+                Key::Named(NamedKey::Enter) => self.find_in_chat(Some(shift)),
+                _ => return false,
+            }
+            self.request_redraw();
+            return true;
+        }
         let popup_target = self.shown_chat().and_then(|(_, address)| {
             let view = self.agents.chat.views.get(&address)?;
             view.popup
@@ -1638,11 +1781,18 @@ impl App {
                     return true;
                 }
                 Key::Named(NamedKey::Tab) => {
-                    self.accept_chat_popup_item(&address, selected, false);
+                    if let Some(v) = self.agents.chat.views.get_mut(&address)
+                        && v.popup.kind == composer::PopupKind::Slash
+                    {
+                        v.popup.move_selection(!shift);
+                        self.request_redraw();
+                    } else {
+                        self.accept_chat_popup_item(&address, selected);
+                    }
                     return true;
                 }
-                Key::Named(NamedKey::Enter) if !shift => {
-                    self.accept_chat_popup_item(&address, selected, true);
+                Key::Named(NamedKey::Enter) => {
+                    self.accept_chat_popup_item(&address, selected);
                     return true;
                 }
                 _ => {}
@@ -1667,6 +1817,12 @@ impl App {
                 self.cancel_chat_edit(&address);
                 return true;
             }
+            if let Some(v) = self.shown_chat_view_mut()
+                && std::mem::take(&mut v.expanded)
+            {
+                self.request_redraw();
+                return true;
+            }
         }
         let note_focused = self
             .shown_chat_view()
@@ -1689,8 +1845,14 @@ impl App {
             }
         }
         match key {
-            Key::Named(NamedKey::Enter) if shift => self.edit_field(|f| f.insert("\n")),
-            Key::Named(NamedKey::Enter) => self.submit_chat(),
+            Key::Named(NamedKey::Enter)
+                if shift || (!cmd && self.shown_chat_view().is_some_and(|v| v.expanded)) =>
+            {
+                self.edit_field(composer::newline)
+            }
+            Key::Named(NamedKey::Enter) => self.submit_chat_with_interrupt(
+                cmd && self.shown_chat_view().is_some_and(|v| !v.expanded),
+            ),
             Key::Named(key @ (NamedKey::PageUp | NamedKey::PageDown)) => {
                 if let Some(view) = self.shown_chat_view_mut() {
                     let page = (view.list.h - 40.0).max(40.0);
@@ -1774,31 +1936,23 @@ impl App {
             return;
         }
         let mouse_x = self.pointer.mouse.0;
-        if self.chat_agent(address) == Some(ChatAgent::Codex) {
-            use picker::Kind;
-            let kind = match part {
-                ChatPart::ModelMenu => Some(Kind::Model),
-                ChatPart::EffortMenu => Some(Kind::Effort),
-                ChatPart::Commands => Some(Kind::Commands),
-                ChatPart::History => Some(Kind::History),
-                ChatPart::PermissionMenu => {
-                    self.open_codex_command(address, "/permissions");
-                    return;
-                }
-                ChatPart::ContextMenu => {
-                    self.send_chat_command(address, "/compact");
-                    return;
-                }
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                self.toggle_chat_picker(address, kind);
-                return;
-            }
+        if !matches!(part, ChatPart::FindField | ChatPart::FindStep(_))
+            && let Some(v) = self.agents.chat.views.get_mut(address)
+        {
+            v.find = None;
         }
+        use picker::Kind;
         match part {
             ChatPart::PickerRow(index) => self.choose_chat_entry(address, index),
-            ChatPart::PickerSurface => {}
+            ChatPart::PickerSurface | ChatPart::FindClose => {}
+            ChatPart::FindStep(previous) => self.find_in_chat(Some(previous)),
+            ChatPart::FindField => {
+                if let Some(f) = self.shown_chat_view_mut().and_then(|v| v.find.as_mut()) {
+                    f.field.set_caret(f.field.view.position_at(mouse_x), false);
+                }
+                self.set_focus(Focus::AgentChat);
+                self.reset_blink();
+            }
             ChatPart::MoreModels | ChatPart::Compact => {
                 let Some(v) = self.agents.chat.views.get_mut(address) else {
                     return;
@@ -1807,7 +1961,9 @@ impl App {
                     return;
                 }
                 if part == ChatPart::MoreModels {
-                    self.open_codex_command(address, "/model");
+                    if let Some(cmd) = self.chat_agent(address).and_then(controls::model_command) {
+                        self.open_agent_command(address, cmd);
+                    }
                 } else {
                     self.send_chat_command(address, "/compact");
                 }
@@ -1947,21 +2103,12 @@ impl App {
                     view.attachments.remove(index);
                 }
             }
-            ChatPart::Commands => self.toggle_chat_commands_popup(address),
-            ChatPart::History => self.toggle_chat_history_popup(address),
-            ChatPart::ModelMenu => {
-                self.open_chat_toolbar_menu(
-                    address,
-                    MenuTarget::ChatModel(address.to_owned()),
-                    mouse_x,
-                );
-            }
-            ChatPart::EffortMenu => {
-                self.open_chat_toolbar_menu(
-                    address,
-                    MenuTarget::ChatEffort(address.to_owned()),
-                    mouse_x,
-                );
+            ChatPart::Commands => self.toggle_chat_picker(address, Kind::Commands),
+            ChatPart::History => self.toggle_chat_picker(address, Kind::History),
+            ChatPart::ModelMenu => self.toggle_chat_picker(address, Kind::Model),
+            ChatPart::EffortMenu => self.toggle_chat_picker(address, Kind::Effort),
+            ChatPart::PermissionMenu if self.chat_agent(address) == Some(ChatAgent::Codex) => {
+                self.open_permissions(address);
             }
             ChatPart::PermissionMenu => {
                 self.open_chat_toolbar_menu(
@@ -1969,6 +2116,13 @@ impl App {
                     MenuTarget::ChatPermission(address.to_owned()),
                     mouse_x,
                 );
+            }
+            ChatPart::ContextMenu
+                if self
+                    .chat_agent(address)
+                    .is_some_and(controls::compact_supported) =>
+            {
+                self.send_chat_command(address, "/compact");
             }
             ChatPart::ContextMenu => {
                 self.open_chat_toolbar_menu(
@@ -1987,11 +2141,11 @@ impl App {
                     if suggestion.prompt.starts_with('/') {
                         self.send_chat_command(address, &suggestion.prompt);
                     } else {
-                        self.enqueue_chat(address, suggestion.prompt, false);
+                        self.enqueue_chat(address, suggestion.prompt, false, false);
                     }
                 }
             }
-            ChatPart::PopupItem(index) => self.accept_chat_popup_item(address, index, true),
+            ChatPart::PopupItem(index) => self.accept_chat_popup_item(address, index),
         }
         self.request_redraw();
     }
@@ -2345,6 +2499,32 @@ fn send_error(error: &str, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupt_then_send_waits_for_ack_and_checks_the_target_again() {
+        use winc_agent::{RpcRequest, RpcResponse};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::snapshot::agents::chat_app(false, dir.path());
+        let hub = app.agents_hub();
+        hub.borrow_mut().simulate_replies = true;
+        app.edit_field(|f| f.insert("下一条"));
+        app.chat_key(&Key::Named(NamedKey::Enter), true, false);
+        let id = hub.borrow().sent_requests_for_test().len() as RequestId;
+        assert!(
+            matches!(hub.borrow().sent_requests_for_test().last(),Some(RpcRequest::Keys{keys,..}) if keys==&["esc"])
+        );
+        app.receive_chat_response(id, &Ok(RpcResponse::Ok));
+        assert!(matches!(
+            app.shown_chat_view().unwrap().outgoing[0].stage,
+            Stage::Settling(_)
+        ));
+        let mut term = hub.borrow().registry().get("t66").unwrap().clone();
+        term.foreground.as_mut().unwrap().pid = Some(4343);
+        hub.borrow_mut().replace_for_test(vec![term], 5);
+        app.agent_chat_tick(Instant::now() + Duration::from_secs(1));
+        assert_eq!(app.shown_chat_view().unwrap().field.text(), "下一条");
+        assert_eq!(hub.borrow().sent_requests_for_test().len() as RequestId, id);
+    }
 
     fn said(text: &str) -> Row {
         Row {

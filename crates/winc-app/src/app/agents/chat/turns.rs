@@ -384,7 +384,7 @@ impl App {
             Some(cwd) => cwd.join(path),
             None => path,
         };
-        if path.is_file() {
+        if winc_backend::fs::is_file(&path) {
             self.open_path(&path);
         }
     }

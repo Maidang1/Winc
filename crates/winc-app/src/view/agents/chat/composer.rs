@@ -7,8 +7,8 @@ use winc_i18n::t;
 use super::{Paint, arrow, button, draw_notice, raised};
 use crate::app::agents::chat::composer::PopupKind;
 use crate::app::agents::chat::controls::{
-    PermTone, context_percent, effort_bars, effort_choices, effort_label, permission_label,
-    permission_tone,
+    PermTone, compact_supported, context_percent, effort_bars, effort_label, model_command,
+    permission_label, permission_tone,
 };
 use crate::app::agents::chat::{ChatPart, ChatView};
 use crate::app::{App, Focus};
@@ -48,6 +48,7 @@ pub(super) fn draw_composer(
     let chrome = &paint.chrome;
     let focused = app.focus == Focus::AgentChat
         && !app.panes.drawing_background
+        && view.find.is_none()
         && view.picker.is_none()
         && view.permissions.dialog.is_none();
     let (pad_x, pad_top) = (14.0, 11.0);
@@ -513,6 +514,8 @@ fn draw_toolbar(
     }
 
     // 📚 上下文用量（有 token 时显示数字如 `320k`）。
+    let agent = app.chat_agent(paint.address).unwrap_or(ChatAgent::Claude);
+    let busy = paint.working || blocked;
     let token_label = view.meta.context_tokens.map(format_tokens);
     let pct = view
         .meta
@@ -522,9 +525,11 @@ fn draw_toolbar(
         .as_deref()
         .map_or(0.0, |s| frame.measure(small, s).ceil() + 5.0);
     let ctx_w = 24.0 + ctx_text_w;
-    if right - ctx_w > bar.x + 120.0 {
+    if (token_label.is_some() || (compact_supported(agent) && !busy))
+        && right - ctx_w > bar.x + 120.0
+    {
         let ctx_rect = Rect::new(right - ctx_w, cy, ctx_w, CTRL_H);
-        let ctx_hovered = button(app, ctx_rect, paint.target(ChatPart::ContextMenu));
+        let ctx_hovered = !busy && button(app, ctx_rect, paint.target(ChatPart::ContextMenu));
         if ctx_hovered {
             frame.rect_clipped(ctx_rect, 7.0, chrome.wash2, card);
         }
@@ -572,7 +577,6 @@ fn draw_toolbar(
         let rect = Rect::new(x, cy, CTRL_H, CTRL_H);
         let active = match part {
             ChatPart::Commands => view.popup.kind == PopupKind::Slash,
-            ChatPart::History => view.popup.kind == PopupKind::History,
             ChatPart::OpenRewind(_) => app.agents.chat.rewind_dialog.is_some(),
             _ => false,
         };
@@ -599,8 +603,6 @@ fn draw_toolbar(
         x = rect.right() + 2.0;
     }
 
-    let agent = app.chat_agent(paint.address).unwrap_or(ChatAgent::Claude);
-
     // 模型选择（绘制期间 `view` 已从 `app.agents.chat.views` 取出，直接读传入的 `view`）。
     let raw_model = view.selected_model();
     let model_text = view
@@ -614,10 +616,12 @@ fn draw_toolbar(
         model_text.push('…');
     }
     let model_w = frame.measure(small, &model_text).ceil() + 26.0;
-    if x + 4.0 + model_w <= right {
+    if (raw_model.is_some() || model_command(agent).is_some()) && x + 4.0 + model_w <= right {
         x += 4.0;
         let rect = Rect::new(x, cy, model_w, CTRL_H);
-        let hovered = button(app, rect, paint.target(ChatPart::ModelMenu))
+        let hovered = !busy
+            && model_command(agent).is_some()
+            && button(app, rect, paint.target(ChatPart::ModelMenu))
             || view
                 .picker
                 .as_ref()
@@ -627,19 +631,21 @@ fn draw_toolbar(
         }
         let color = if hovered { p.text } else { p.text_muted };
         let end = ui_text_small(frame, app, rect.x + 8.0, rect, &model_text, color, card);
-        icons::chevron(
-            frame,
-            (end + 8.0, rect.y + rect.h / 2.0),
-            6.5,
-            Direction::Down,
-            p.text_dim,
-            card,
-        );
+        if !busy && model_command(agent).is_some() {
+            icons::chevron(
+                frame,
+                (end + 8.0, rect.y + rect.h / 2.0),
+                6.5,
+                Direction::Down,
+                p.text_dim,
+                card,
+            );
+        }
         x = rect.right() + 2.0;
     }
 
     // 思考强度（仅对支持的 agent 显示）。
-    if !effort_choices(agent).is_empty() {
+    if view.has_efforts(agent) {
         let effort_raw = view.selected_effort();
         let bars = effort_raw.map_or(2, effort_bars);
         let label = effort_raw.map_or_else(|| t!("agents-chat-effort"), effort_label);
@@ -653,7 +659,7 @@ fn draw_toolbar(
         let eff_w = 18.0 + frame.measure(small, label).ceil() + 22.0;
         if x + eff_w <= right {
             let rect = Rect::new(x, cy, eff_w, CTRL_H);
-            let hovered = button(app, rect, paint.target(ChatPart::EffortMenu))
+            let hovered = !busy && button(app, rect, paint.target(ChatPart::EffortMenu))
                 || view
                     .picker
                     .as_ref()
@@ -671,14 +677,16 @@ fn draw_toolbar(
                 card,
             );
             let end = ui_text_small(frame, app, rect.x + 22.0, rect, label, color, card);
-            icons::chevron(
-                frame,
-                (end + 8.0, rect.y + rect.h / 2.0),
-                6.5,
-                Direction::Down,
-                p.text_dim,
-                card,
-            );
+            if !busy {
+                icons::chevron(
+                    frame,
+                    (end + 8.0, rect.y + rect.h / 2.0),
+                    6.5,
+                    Direction::Down,
+                    p.text_dim,
+                    card,
+                );
+            }
             x = rect.right() + 2.0;
         }
     }
@@ -702,7 +710,8 @@ fn draw_toolbar(
         let perm_w = 24.0 + frame.measure(small, label).ceil() + 10.0;
         if x + perm_w <= right {
             let rect = Rect::new(x, cy, perm_w, CTRL_H);
-            let hovered = button(app, rect, paint.target(ChatPart::PermissionMenu));
+            let hovered = (!busy || (blocked && agent == ChatAgent::Codex))
+                && button(app, rect, paint.target(ChatPart::PermissionMenu));
             if hovered {
                 frame.rect_clipped(rect, 7.0, chrome.wash2, card);
             }
@@ -768,7 +777,7 @@ fn draw_suggestions(
     paint: &Paint<'_>,
     view: &ChatView,
 ) -> f32 {
-    let suggestions = app.chat_suggestions_for(view);
+    let suggestions = app.chat_suggestions_for(paint.address, view);
     if suggestions.is_empty() {
         return bottom + 10.0;
     }
@@ -851,7 +860,8 @@ pub(super) fn draw_popup(
         .popup
         .items
         .len()
-        .max(usize::from(empty_hint.is_some()));
+        .max(usize::from(empty_hint.is_some()))
+        .min(8);
     if rows == 0 {
         return;
     }
@@ -868,10 +878,11 @@ pub(super) fn draw_popup(
         ui_text_small(frame, app, row.x, row, hint, p.text_dim, card);
         return;
     }
-    for (index, item) in view.popup.items.iter().enumerate() {
+    let first = view.popup.selected.saturating_sub(rows - 1);
+    for (index, item) in view.popup.items.iter().enumerate().skip(first).take(rows) {
         let row = Rect::new(
             card.x + pad,
-            card.y + pad + index as f32 * POPUP_ROW_H,
+            card.y + pad + (index - first) as f32 * POPUP_ROW_H,
             card.w - pad * 2.0,
             POPUP_ROW_H,
         );

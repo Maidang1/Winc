@@ -519,6 +519,9 @@ impl App {
             CompareWithSaved => self.compare_with_saved(),
 
             // 日志里 `⌘F` 是提交筛选输入框，不进入分支、标签搜索。
+            Find | FindNext | FindPrevious if self.focus == Focus::AgentChat => {
+                self.find_in_chat((action != Find).then_some(action == FindPrevious))
+            }
             Find if self.log_find_target() => {
                 self.set_focus(Focus::LogFilter);
                 self.git.log.filter.select_all();
