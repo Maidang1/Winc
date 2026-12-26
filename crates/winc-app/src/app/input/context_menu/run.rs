@@ -241,6 +241,17 @@ impl App {
             }
             MenuTarget::AgentNode(addr) => match command {
                 MenuCommand::AgentOpen => self.open_agent(&addr),
+                MenuCommand::ChatOpenTerminal
+                | MenuCommand::ChatCompact
+                | MenuCommand::ChatShowRewind
+                    if self.shown_chat().is_some_and(|(_, a)| a == addr) =>
+                {
+                    if command == MenuCommand::ChatShowRewind {
+                        self.open_chat_rewind(&addr, None);
+                    } else {
+                        self.run_chat_menu_command(&addr, command);
+                    }
+                }
                 MenuCommand::AgentChanges => {
                     self.open_agent_changes(&addr);
                 }
@@ -297,6 +308,7 @@ impl App {
                 }
                 _ => {}
             },
+            MenuTarget::ChatMessage(addr, key) => self.run_chat_message_menu(&addr, key, command),
             MenuTarget::ChatModel(addr)
             | MenuTarget::ChatEffort(addr)
             | MenuTarget::ChatPermission(addr)

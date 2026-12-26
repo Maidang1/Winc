@@ -14,8 +14,8 @@ use winc_layout::scrollbar_thumb;
 
 use super::shell::WorkbenchChrome;
 use super::{
-    AgentColors, draw_diff_nums, draw_icon, draw_rounded_border, format_elapsed,
-    measure_diff_nums, now_ms, small_ascent, state_word, truncate_text,
+    AgentColors, draw_diff_nums, draw_icon, draw_rounded_border, format_elapsed, measure_diff_nums,
+    now_ms, small_ascent, state_word, truncate_text,
 };
 use crate::app::agents::{AgentScope, AgentTarget};
 use crate::app::{App, Hover, ScrollArea};
@@ -56,10 +56,18 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
         );
         frame.rect_clipped(banner, 7.0, chrome.need_bg, clip);
         draw_rounded_border(frame, banner, 7.0, chrome.need_dot.alpha(0.35), clip);
-        let msg = truncate_text(frame, small_font, t!("agents-disconnected"), (banner.w - 16.0).max(0.0));
+        let msg = truncate_text(
+            frame,
+            small_font,
+            t!("agents-disconnected"),
+            (banner.w - 16.0).max(0.0),
+        );
         frame.text(
             small_font,
-            (banner.x + 8.0, banner.y + (banner.h + s_ascent * 0.72) / 2.0),
+            (
+                banner.x + 8.0,
+                banner.y + (banner.h + s_ascent * 0.72) / 2.0,
+            ),
             &msg,
             chrome.need,
             clip,
@@ -73,10 +81,14 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
         ConnectionState::Missing | ConnectionState::Incompatible { .. }
     ) {
         app.agents.query_rect = Rect::default();
-        app.agents.sidebar_area = Rect::new(sidebar.x, y, sidebar.w, (sidebar.bottom() - y).max(0.0));
+        app.agents.sidebar_area =
+            Rect::new(sidebar.x, y, sidebar.w, (sidebar.bottom() - y).max(0.0));
         app.agents.sidebar_content_h = 0.0;
         let (title, desc) = match conn_state {
-            ConnectionState::Missing => (t!("agents-missing-title"), t!("agents-missing-desc").to_owned()),
+            ConnectionState::Missing => (
+                t!("agents-missing-title"),
+                t!("agents-missing-desc").to_owned(),
+            ),
             ConnectionState::Incompatible { version } => (
                 t!("agents-incompatible-title"),
                 t!("agents-incompatible-desc", version = version),
@@ -85,7 +97,13 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
         };
         let cy = y + 64.0;
         let tw = frame.measure(ui_font, title);
-        frame.text(ui_font, (sidebar.x + (sidebar.w - tw) / 2.0, cy), title, chrome.ink, clip);
+        frame.text(
+            ui_font,
+            (sidebar.x + (sidebar.w - tw) / 2.0, cy),
+            title,
+            chrome.ink,
+            clip,
+        );
         let shown_desc = truncate_text(frame, small_font, &desc, (sidebar.w - 28.0).max(0.0));
         let dw = frame.measure(small_font, &shown_desc);
         frame.text(
@@ -97,10 +115,20 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
         );
         let label = t!("agents-recheck");
         let bw = frame.measure(small_font, label) + 24.0;
-        let btn = Rect::new((sidebar.x + (sidebar.w - bw) / 2.0).round(), cy + 48.0, bw, 28.0);
+        let btn = Rect::new(
+            (sidebar.x + (sidebar.w - bw) / 2.0).round(),
+            cy + 48.0,
+            bw,
+            28.0,
+        );
         let target = AgentTarget::Recheck;
         let hovered = app.pointer.hover == Hover::Agent(target.key());
-        frame.rect_clipped(btn, 8.0, if hovered { chrome.hover } else { chrome.sel }, clip);
+        frame.rect_clipped(
+            btn,
+            8.0,
+            if hovered { chrome.hover } else { chrome.sel },
+            clip,
+        );
         draw_rounded_border(frame, btn, 8.0, chrome.sel_border, clip);
         frame.text(
             small_font,
@@ -117,12 +145,7 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
     app.agents.query_rect = Rect::default();
 
     // 可滚动列表区域。
-    let list_area = Rect::new(
-        sidebar.x,
-        y,
-        sidebar.w,
-        (sidebar.bottom() - y).max(0.0),
-    );
+    let list_area = Rect::new(sidebar.x, y, sidebar.w, (sidebar.bottom() - y).max(0.0));
     app.agents.sidebar_area = list_area;
     let query_lower = app.agents.query.text().trim().to_lowercase();
     let key = app.agent_lists_key();
@@ -155,7 +178,10 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
     for (at, group) in groups.iter().enumerate() {
         let searching = !query_lower.is_empty();
         let forest = if searching {
-            let matched = group.members.iter().filter(|t| matches_query(t, &query_lower));
+            let matched = group
+                .members
+                .iter()
+                .filter(|t| matches_query(t, &query_lower));
             flat_forest(matched.cloned().collect())
         } else if group.include_live_shells {
             flat_forest(group.members.clone())
@@ -262,12 +288,7 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
                 }
             }
             for row in &list.rows {
-                let rect = Rect::new(
-                    row_x,
-                    moved.y + list.y + row.y - scroll,
-                    row_w,
-                    row.h,
-                );
+                let rect = Rect::new(row_x, moved.y + list.y + row.y - scroll, row_w, row.h);
                 if rect.intersect(list_area).h <= 0.0 {
                     continue;
                 }
@@ -325,7 +346,9 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
     drop(hub);
 
     if lists.is_empty() && query_lower.is_empty() {
-        frame.with_opacity(opacity, |frame| super::empty::draw(app, frame, moved, list_area));
+        frame.with_opacity(opacity, |frame| {
+            super::empty::draw(app, frame, moved, list_area)
+        });
     } else if !rendered_any && !query_lower.is_empty() {
         let msg = t!("agents-filter-empty");
         let mw = frame.measure(ui_font, msg);
@@ -338,7 +361,11 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
         );
     }
 
-    if let Some(thumb) = scrollbar_thumb(list_area, app.agents.sidebar_scroll, app.agents.sidebar_content_h) {
+    if let Some(thumb) = scrollbar_thumb(
+        list_area,
+        app.agents.sidebar_scroll,
+        app.agents.sidebar_content_h,
+    ) {
         let look = app.scrollbar_look(
             ScrollArea::AgentsSidebar,
             0,
@@ -628,13 +655,7 @@ fn draw_agent_row(
         if mark_weight == Weight::Running {
             app.note_agent_spinner(spinner_rect((right - MARK_INSET, mark_y)), clip);
         }
-        right = draw_mark(
-            frame,
-            paint,
-            mark_weight,
-            term.state(),
-            (right, mark_y),
-        );
+        right = draw_mark(frame, paint, mark_weight, term.state(), (right, mark_y));
         // 右侧辅助文字：等你处理时只留琥珀圆点；收起有子任务时写数量；否则写经过的时间。
         let small = Font::ui(app.fonts.ui_small);
         let right_row = if tall { rect } else { line };
@@ -646,7 +667,15 @@ fn draw_agent_row(
             };
             let w = frame.measure(small, &meta);
             if right - w > icon.right() + 72.0 {
-                crate::view::ui_text_small(frame, app, right - w, right_row, &meta, chrome.dim, clip);
+                crate::view::ui_text_small(
+                    frame,
+                    app,
+                    right - w,
+                    right_row,
+                    &meta,
+                    chrome.dim,
+                    clip,
+                );
                 right -= w + 7.0;
             }
         }
@@ -851,15 +880,32 @@ pub(in crate::view) fn draw_changed_files(app: &mut App, frame: &mut Frame<'_>) 
         let letter_w = frame.measure(small, &letter);
         let change_color = crate::view::workspace::sidebar::git_color(&app.palette, change);
         let right = row.right() - 10.0;
-        crate::view::ui_text_small(frame, app, right - letter_w, row, &letter, change_color, area);
+        crate::view::ui_text_small(
+            frame,
+            app,
+            right - letter_w,
+            row,
+            &letter,
+            change_color,
+            area,
+        );
         let name_right = right - letter_w - 8.0;
         let cy = row.y + row.h / 2.0;
         let x = crate::view::draw_file_icon(frame, app, (row.x + 10.0, cy), &name, area);
-        let shown = truncate_text(frame, Font::ui(app.fonts.ui), &name, (name_right - x - 6.0).max(0.0));
+        let shown = truncate_text(
+            frame,
+            Font::ui(app.fonts.ui),
+            &name,
+            (name_right - x - 6.0).max(0.0),
+        );
         let text_color = if is_cur { chrome.ink } else { chrome.mute };
         let end = crate::view::ui_text(frame, app, x + 6.0, row, &shown, text_color, area);
         let dir = (path.parent())
-            .map(|dir| root.as_ref().and_then(|r| dir.strip_prefix(r).ok()).unwrap_or(dir))
+            .map(|dir| {
+                root.as_ref()
+                    .and_then(|r| dir.strip_prefix(r).ok())
+                    .unwrap_or(dir)
+            })
             .map_or_else(String::new, |dir| dir.to_string_lossy().into_owned());
         if name_right - end > 40.0 && !dir.is_empty() {
             let dir = truncate_text(frame, small, &dir, name_right - end - 6.0);
@@ -917,10 +963,9 @@ fn build_groups(app: &App) -> Vec<SidebarGroup> {
                     continue;
                 }
                 if let Some(ref cur) = cur_canon {
-                    if app
-                        .agent_owner_in(&term, &ws_pairs)
-                        .is_some_and(|owner| crate::app::agents::ownership::canonical(&owner) == *cur)
-                    {
+                    if app.agent_owner_in(&term, &ws_pairs).is_some_and(|owner| {
+                        crate::app::agents::ownership::canonical(&owner) == *cur
+                    }) {
                         members.push(term);
                     }
                 } else {
@@ -947,8 +992,7 @@ fn build_groups(app: &App) -> Vec<SidebarGroup> {
                 all_terms
                     .into_iter()
                     .filter(|t| {
-                        let (root_addr, _, cwd) =
-                            crate::app::agents::ownership::root_info(t, reg);
+                        let (root_addr, _, cwd) = crate::app::agents::ownership::root_info(t, reg);
                         if let Some(owner) =
                             crate::app::agents::ownership::resolve_hc_workspace_owner(
                                 &root_addr,

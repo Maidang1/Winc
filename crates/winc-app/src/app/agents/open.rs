@@ -255,7 +255,12 @@ impl App {
             return;
         }
         if let Some(ws) = self.agents.active_remote.clone() {
-            self.run_agent(command, task, Some(ws.machine), Some(PathBuf::from(ws.path)));
+            self.run_agent(
+                command,
+                task,
+                Some(ws.machine),
+                Some(PathBuf::from(ws.path)),
+            );
             return;
         }
         if let super::AgentScope::Machine(machine) = self.agents.scope.clone() {
@@ -377,10 +382,11 @@ impl App {
             return;
         }
         let name = self.agent_display_name(&address);
-        if let Some(req_id) = self.agents_hub().borrow_mut().request(
-            self.link.key,
-            RpcRequest::Kill { terminal: address },
-        ) {
+        if let Some(req_id) = self
+            .agents_hub()
+            .borrow_mut()
+            .request(self.link.key, RpcRequest::Kill { terminal: address })
+        {
             self.agents.pending_actions.insert(req_id, (true, name));
         }
     }

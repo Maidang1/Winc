@@ -665,7 +665,13 @@ impl App {
             .over_chat(x, y)
             .then(|| self.shown_chat_view())
             .flatten())
-        .map(|view| (Focus::AgentChat, true, &view.field));
+        .map(|view| {
+            (
+                Focus::AgentChat,
+                true,
+                view.picker.as_ref().map_or(&view.field, |p| &p.field),
+            )
+        });
         let shown = self.panel_shown();
         let g = &self.panels.global;
         let panel = [

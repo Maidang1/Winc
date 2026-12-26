@@ -10,6 +10,7 @@ use winc_i18n::t;
 use winc_preview::image::Pixels;
 
 use super::ChatView;
+use super::cite::{ChatCite, format_cites_and_body};
 use crate::app::{App, NoticeKind, UserEvent};
 
 /// 单条消息最多附加多少个文件或图片。
@@ -132,7 +133,8 @@ fn slash_specs(agent: ChatAgent) -> Vec<SlashSpec> {
     push("/model ", t!("agents-cmd-model"), false);
     match agent {
         ChatAgent::Pi | ChatAgent::Omp => push("/thinking ", t!("agents-cmd-thinking"), false),
-        ChatAgent::Claude | ChatAgent::Codex | ChatAgent::Antigravity => {
+        ChatAgent::Codex => push("/model --reasoning=", t!("agents-cmd-effort"), false),
+        ChatAgent::Claude | ChatAgent::Antigravity => {
             push("/effort ", t!("agents-cmd-effort"), false);
         }
         _ => {}
@@ -145,7 +147,11 @@ fn slash_specs(agent: ChatAgent) -> Vec<SlashSpec> {
             push("/status", t!("agents-cmd-status"), true);
         }
         ChatAgent::Codex => {
-            push("/approvals", t!("agents-cmd-approvals"), true);
+            push("/permissions", t!("agents-cmd-approvals"), true);
+            push("/resume", t!("agents-cmd-resume"), true);
+            push("/fork", t!("agents-cmd-fork"), true);
+            push("/diff", t!("agents-cmd-diff"), true);
+            push("/skills", t!("agents-cmd-skills"), true);
             push("/review", t!("agents-cmd-review"), true);
             push("/status", t!("agents-cmd-status"), true);
         }
@@ -160,8 +166,47 @@ fn slash_specs(agent: ChatAgent) -> Vec<SlashSpec> {
         }
         _ => {}
     }
-    push("/help", t!("agents-cmd-help"), true);
+    if agent != ChatAgent::Codex {
+        push("/help", t!("agents-cmd-help"), true);
+    }
     specs
+}
+
+pub(super) fn codex_terminal_command(command: &str) -> bool {
+    matches!(
+        command,
+        "/model"
+            | "/permissions"
+            | "/resume"
+            | "/fork"
+            | "/diff"
+            | "/skills"
+            | "/review"
+            | "/status"
+    )
+}
+
+pub(super) fn codex_commands() -> Vec<super::picker::Entry> {
+    use super::picker::{Action, Entry, Kind};
+    slash_specs(ChatAgent::Codex)
+        .into_iter()
+        .map(|spec| {
+            let command = spec.command.trim();
+            let action = match command {
+                "/model" => Action::Menu(Kind::Model),
+                "/model --reasoning=" => Action::Menu(Kind::Effort),
+                cmd if codex_terminal_command(cmd) => Action::Terminal(command),
+                _ => Action::Command(command.to_owned()),
+            };
+            Entry {
+                title: command.to_owned(),
+                id: String::new(),
+                detail: spec.desc.to_owned(),
+                checked: false,
+                action,
+            }
+        })
+        .collect()
 }
 
 /// 从文件解码并生成适配 [`THUMB_MAX`] 的缩略图。
@@ -200,9 +245,11 @@ fn active_mention(text: &str, caret: usize) -> Option<(usize, usize, &str)> {
     Some((at, caret, query))
 }
 
-/// 拼装发给终端的消息：图片和工作区外的文件写本机路径，工作区内的普通文件写 `@相对路径`。
+/// 拼装发给终端的消息：图片和工作区外的文件写本机路径，工作区内的普通文件写 `@相对路径`，
+/// 引用卡片以 Markdown `> ` blockquote 拼装在正文之前。
 pub(super) fn format_outgoing_payload(
     text: &str,
+    cites: &[ChatCite],
     attachments: &[ChatAttachment],
     cwd: Option<&Path>,
 ) -> String {
@@ -223,16 +270,16 @@ pub(super) fn format_outgoing_payload(
             tokens.push(crate::app::terminal::editor::path_text(&att.path));
         }
     }
-    let body = text.trim();
+    let body = format_cites_and_body(cites, text);
     match (tokens.is_empty(), body.is_empty()) {
-        (true, _) => body.to_owned(),
+        (true, _) => body,
         (false, true) => tokens.join(" "),
         (false, false) => format!("{}\n{body}", tokens.join(" ")),
     }
 }
 
 /// 返回用户消息的简短预览，用于历史浮窗。
-fn one_line_preview(text: &str) -> String {
+pub(super) fn one_line_preview(text: &str) -> String {
     let line = text
         .lines()
         .map(str::trim)
@@ -247,7 +294,7 @@ fn one_line_preview(text: &str) -> String {
 }
 
 /// 从 `ChatView` 收集最近发过的用户消息（最新在前，去重）。
-fn recent_prompts(view: &ChatView) -> Vec<String> {
+pub(super) fn recent_prompts(view: &ChatView, limit: usize) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     let out_texts = view.outgoing.iter().rev().map(|o| o.text.as_str());
@@ -262,7 +309,7 @@ fn recent_prompts(view: &ChatView) -> Vec<String> {
         }
         if seen.insert(trimmed.to_owned()) {
             out.push(trimmed.to_owned());
-            if out.len() >= MAX_POPUP_ITEMS {
+            if out.len() >= limit {
                 break;
             }
         }
@@ -350,6 +397,9 @@ impl App {
 
     /// 处理聊天输入框里的 `⌘V` 粘贴：有剪贴板文件或图片时附加为附件，返回是否已接管。
     pub(in crate::app) fn paste_chat_attachments(&mut self) -> bool {
+        if self.shown_chat_view().is_some_and(|v| v.picker.is_some()) {
+            return false;
+        }
         let Some((_, address)) = self.shown_chat() else {
             return false;
         };
@@ -435,6 +485,10 @@ impl App {
 
     /// 根据输入框当前内容和光标位置刷新 `/` 命令或 `@` 文件补全浮窗。
     pub(crate) fn refresh_chat_popup(&mut self) {
+        if let Some(p) = self.shown_chat_view_mut().and_then(|v| v.picker.as_mut()) {
+            p.filter();
+            return;
+        }
         let Some((_, address)) = self.shown_chat() else {
             return;
         };
@@ -564,7 +618,7 @@ impl App {
             view.popup.close();
             return;
         }
-        let items: Vec<PopupItem> = recent_prompts(view)
+        let items: Vec<PopupItem> = recent_prompts(view, MAX_POPUP_ITEMS)
             .into_iter()
             .map(|prompt| PopupItem {
                 label: one_line_preview(&prompt),
@@ -603,7 +657,14 @@ impl App {
         match kind {
             PopupKind::Slash => {
                 let submit = allow_submit && item.auto_submit;
-                let sent = submit && self.send_chat_command(address, &item.insert);
+                let terminal = self.chat_agent(address) == Some(ChatAgent::Codex)
+                    && codex_terminal_command(&item.insert);
+                let sent = submit
+                    && if terminal {
+                        self.open_codex_command(address, &item.insert)
+                    } else {
+                        self.send_chat_command(address, &item.insert)
+                    };
                 if let Some(view) = self.agents.chat.views.get_mut(address) {
                     view.popup.close();
                     if !submit {

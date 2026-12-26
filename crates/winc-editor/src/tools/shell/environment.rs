@@ -7,7 +7,7 @@
 )]
 
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -158,25 +158,12 @@ fn account_shell() -> Option<OsString> {
 }
 
 /// 返回回退用的环境：继承来的环境，并在 `PATH` 之后补上存在且尚未包含的常见安装目录。
-///
-/// 补充的目录为 `/opt/homebrew/bin`、`/usr/local/bin`、`$HOME/.cargo/bin` 和 `$HOME/go/bin`。
 fn fallback() -> Vars {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let extra = [
-        Some(PathBuf::from("/opt/homebrew/bin")),
-        Some(PathBuf::from("/usr/local/bin")),
-        home.as_ref().map(|h| h.join(".cargo/bin")),
-        home.as_ref().map(|h| h.join("go/bin")),
-    ];
-
     let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
-    for dir in extra.into_iter().flatten() {
-        if dir.is_dir() && !paths.contains(&dir) {
-            paths.push(dir);
-        }
-    }
+    append_fallback_dirs(&mut paths, home.as_deref());
 
     let mut vars: Vars = std::env::vars_os()
         .filter(|(name, _)| name != "PATH")
@@ -185,6 +172,22 @@ fn fallback() -> Vars {
         vars.push((OsString::from("PATH"), path));
     }
     vars
+}
+
+/// 只追加已有的目录，保留用户原有的程序查找顺序。
+fn append_fallback_dirs(paths: &mut Vec<PathBuf>, home: Option<&Path>) {
+    let extra = [
+        Some(PathBuf::from("/opt/homebrew/bin")),
+        Some(PathBuf::from("/usr/local/bin")),
+        home.map(|h| h.join(".cargo/bin")),
+        home.map(|h| h.join("go/bin")),
+        home.map(|h| h.join(".local/bin")),
+    ];
+    for dir in extra.into_iter().flatten() {
+        if dir.is_dir() && !paths.contains(&dir) {
+            paths.push(dir);
+        }
+    }
 }
 
 #[cfg(test)]

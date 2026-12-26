@@ -151,6 +151,13 @@ pub enum MenuCommand {
     AgentKill,
     /// 启动第 `n` 个可用 agent 命令。
     AgentLaunch(usize),
+    ChatCopyMessage,
+    ChatCopySelection,
+    ChatQuote,
+    ChatReply,
+    ChatEdit,
+    ChatRewind,
+    ChatShowRewind,
     /// 聊天输入框中选择第 `n` 个模型。
     ChatSelectModel(usize),
     /// 聊天输入框中输入自定义模型。
@@ -163,6 +170,7 @@ pub enum MenuCommand {
     ChatPlanMode,
     /// 聊天输入框中打开审批设置（`/approvals`）。
     ChatApprovals,
+    ChatClaudeRules,
     /// 聊天输入框中的上下文用量说明（只读项）。
     ChatContextInfo,
     /// 聊天输入框中压缩上下文（`/compact`）。

@@ -122,7 +122,8 @@ fn advance_art(
     hovered_key: Option<usize>,
 ) -> (EmptyArt, usize, f32) {
     let count = count.clamp(1, MAX_KEYS);
-    let key_center_rel = |i: usize| (dock.x - art.x) + DOCK_PAD + i as f32 * (KEY_SIZE + KEY_GAP) + KEY_SIZE / 2.0;
+    let key_center_rel =
+        |i: usize| (dock.x - art.x) + DOCK_PAD + i as f32 * (KEY_SIZE + KEY_GAP) + KEY_SIZE / 2.0;
     let now = app.can_animate_agent_art().then(Instant::now);
     if let Some(now) = now {
         app.note_agent_spinner(art, clip);
@@ -229,9 +230,7 @@ fn draw_dock(
         } else {
             (white.alpha(0.55), black.alpha(0.05))
         };
-        if hot
-            && let Some(shadow) = chrome.sel_shadow
-        {
+        if hot && let Some(shadow) = chrome.sel_shadow {
             let covered = frame.covered(rect, KEY_RADIUS);
             frame.shadow(rect, KEY_RADIUS, 4.0, 1.0, shadow, Some(covered));
         }
@@ -538,8 +537,18 @@ fn draw_ghost_tree(
     );
     let check_alpha = (0.14 + c2 * 0.66) * 0.78;
     let check = [
-        Stroke::Line(child_right - 3.3, row2_cy + 0.2, child_right - 1.1, row2_cy + 2.4),
-        Stroke::Line(child_right - 1.1, row2_cy + 2.4, child_right + 3.4, row2_cy - 2.2),
+        Stroke::Line(
+            child_right - 3.3,
+            row2_cy + 0.2,
+            child_right - 1.1,
+            row2_cy + 2.4,
+        ),
+        Stroke::Line(
+            child_right - 1.1,
+            row2_cy + 2.4,
+            child_right + 3.4,
+            row2_cy - 2.2,
+        ),
     ];
     frame.stroke(&check, 1.3, chrome.dot.alpha(check_alpha), clip);
 }
@@ -573,7 +582,12 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect, clip: Rect)
         copy_h
     };
     let top = area.y + ((area.h - total_h) * 0.42).max(12.0);
-    let art_inner = Rect::new((cx - stage_w / 2.0).round(), top.round(), stage_w.round(), STAGE_H);
+    let art_inner = Rect::new(
+        (cx - stage_w / 2.0).round(),
+        top.round(),
+        stage_w.round(),
+        STAGE_H,
+    );
     let art = art_inner.inset(-ART_PAD, -ART_PAD);
     let dock = Rect::new((cx - dock_w / 2.0).round(), art_inner.y, dock_w, DOCK_H);
     let tree = Rect::new(
@@ -649,11 +663,17 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect, clip: Rect)
 
     let shortcut = winc_keymap::shortcut(winc_keymap::Action::QuickOpen).unwrap_or_default();
     let (hint_raw, hint_color) = if let Some(i) = hovered_key {
-        (t!("agents-launch-kind", name = keys[i].label.as_str()), chrome.mute)
+        (
+            t!("agents-launch-kind", name = keys[i].label.as_str()),
+            chrome.mute,
+        )
     } else if shortcut.is_empty() {
         (t!("agents-empty-dock-hint-nokey").to_owned(), chrome.dim)
     } else {
-        (t!("agents-empty-dock-hint", key = shortcut.as_str()), chrome.dim)
+        (
+            t!("agents-empty-dock-hint", key = shortcut.as_str()),
+            chrome.dim,
+        )
     };
     let hint = truncate_text(frame, small_font, &hint_raw, available);
     let hint_w = frame.measure(small_font, &hint);

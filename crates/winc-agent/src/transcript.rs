@@ -9,10 +9,13 @@
 //!
 //! 这些文件都是各 agent 的内部格式：不认识的行和字段一律跳过。
 
+pub mod catalog;
 mod database;
 mod formats;
 mod locate;
 mod process;
+mod tasks;
+pub use tasks::{Task, TaskStatus};
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
@@ -313,6 +316,116 @@ pub fn claude_transcript(config_dirs: &[PathBuf], id: &str, cwd: &Path) -> Optio
     })
 }
 
+/// 与 [`Transcript::items`] 下标一一对应的条目元数据，供代码快照对齐与会话回退定位。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemMeta {
+    /// 源会话中的消息编号（如 Claude `uuid`、pi `id`、Antigravity `agy-<step>`）。
+    pub id: Option<String>,
+    /// 该条目的 Unix 毫秒时间戳。
+    pub timestamp_ms: Option<i64>,
+    /// 该行在原 JSONL 文件中的起始字节偏移。
+    pub byte_offset: Option<u64>,
+    /// 该行在原 JSONL 文件中的结束字节偏移（不含末尾换行）。
+    pub byte_end: Option<u64>,
+    /// 该条用户消息之前最近一次助手/工具活动时间戳（毫秒）。
+    pub activity_before_ms: Option<i64>,
+    /// 该条用户消息之后最近一次助手/工具活动时间戳（毫秒）。
+    pub activity_after_ms: Option<i64>,
+    /// Antigravity 对应的 `step_index`。
+    pub step_index: Option<i64>,
+}
+
+/// 解析 RFC3339 时间戳字符串（支持 `Z`、`+HH:MM`、`-HH:MM` 和小数秒）为 Unix 毫秒。
+#[must_use]
+pub fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.len() < 19 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || (bytes[10] != b'T' && bytes[10] != b't' && bytes[10] != b' ')
+    {
+        return None;
+    }
+    let num = |a: usize, b: usize| -> Option<i64> { s.get(a..b)?.parse().ok() };
+    let year = num(0, 4)?;
+    let month = num(5, 7)?;
+    let day = num(8, 10)?;
+    if bytes[13] != b':' || bytes[16] != b':' {
+        return None;
+    }
+    let hour = num(11, 13)?;
+    let minute = num(14, 16)?;
+    let second = num(17, 19)?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let mut pos = 19;
+    let mut millis = 0_i64;
+    if bytes.get(pos) == Some(&b'.') {
+        pos += 1;
+        let frac_start = pos;
+        while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+            pos += 1;
+        }
+        let frac = &s[frac_start..pos];
+        if frac.is_empty() {
+            return None;
+        }
+        let mut scale = 100_i64;
+        for d in frac.bytes().take(3) {
+            millis += i64::from(d - b'0') * scale;
+            scale /= 10;
+        }
+    }
+    let offset_secs = match bytes.get(pos) {
+        None | Some(b'Z' | b'z') => 0_i64,
+        Some(sign @ (b'+' | b'-')) => {
+            let sign = if *sign == b'+' { 1_i64 } else { -1_i64 };
+            let off_h = num(pos + 1, pos + 3)?;
+            let min_start = if bytes.get(pos + 3) == Some(&b':') {
+                pos + 4
+            } else {
+                pos + 3
+            };
+            let off_m = num(min_start, min_start + 2)?;
+            sign * (off_h * 3600 + off_m * 60)
+        }
+        _ => return None,
+    };
+    let days = days_from_civil(year, month, day);
+    let secs = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_secs;
+    Some(secs * 1_000 + millis)
+}
+
+/// Howard Hinnant 算法：公历 `(year, month, day)` 转为距 `1970-01-01` 的天数。
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// 解析单行 JSONL 时暂存的定位元数据。
+#[derive(Debug, Clone, Default)]
+struct LineCtx {
+    id: Option<String>,
+    timestamp_ms: Option<i64>,
+    byte_offset: Option<u64>,
+    byte_end: Option<u64>,
+    step_index: Option<i64>,
+}
+
 /// 一份正在读取的对话。
 ///
 /// [`Transcript::poll`] 每次只读新增的完整行；各项用 [`Arc`] 保存，没有变化的项指针不变，
@@ -327,8 +440,17 @@ pub struct Transcript {
     /// 开头还有没读取的部分。
     truncated: bool,
     items: Vec<Arc<ChatItem>>,
+    /// 与 `items` 严格等长的定位与时间戳元数据。
+    metas: Vec<ItemMeta>,
+    /// 当前正在解析的 JSONL 行上下文。
+    current_line: LineCtx,
+    /// 最近一次助手/工具活动时间戳（毫秒）。
+    last_activity_ms: Option<i64>,
+    codex_context_end: Option<u64>,
+    tail_start: u64,
     /// 最近读出的会话元数据。
     meta: TranscriptMeta,
+    tasks: tasks::Tasks,
     /// 还没有结果的工具调用：编号 → 在 `items` 中的下标。
     running: HashMap<String, usize>,
     /// Antigravity 的调用没有编号，结果按先后对应最近一次回复里的调用。
@@ -347,7 +469,13 @@ impl Transcript {
             offset: 0,
             truncated: false,
             items: Vec::new(),
+            metas: Vec::new(),
+            current_line: LineCtx::default(),
+            codex_context_end: None,
+            tail_start: 0,
+            last_activity_ms: None,
             meta: TranscriptMeta::default(),
+            tasks: tasks::Tasks::default(),
             running: HashMap::new(),
             waiting: VecDeque::new(),
             steps: Vec::new(),
@@ -366,10 +494,28 @@ impl Transcript {
         &self.items
     }
 
+    /// 与 [`Transcript::items`] 一一对应的元数据列表（含字节偏移、消息编号、时间戳和活动窗口）。
+    #[must_use]
+    pub fn item_metas(&self) -> &[ItemMeta] {
+        &self.metas
+    }
+
     /// 较早的内容是否因为文件太长没有读取。
     #[must_use]
     pub fn truncated(&self) -> bool {
         self.truncated
+    }
+
+    /// 最近一次有效的任务清单。
+    #[must_use]
+    pub fn tasks(&self) -> &[Task] {
+        &self.tasks.rows
+    }
+
+    /// 最近一次 Codex `turn_context` 在会话文件中的结束位置。即使选择没变，也能辨识新一轮。
+    #[must_use]
+    pub fn codex_context_end(&self) -> Option<u64> {
+        self.codex_context_end
     }
 
     /// 会话当前的模型、思考强度、授权模式和上下文用量。
@@ -388,6 +534,26 @@ impl Transcript {
             return self.poll_database();
         }
         self.poll_tail(TAIL_BYTES)
+    }
+
+    /// 把文件读取范围向前扩一页。从完整记录开始重建工具调用和引用关系。
+    ///
+    /// # Errors
+    ///
+    /// 读取失败时保持原来的会话不变。
+    pub fn load_earlier(&mut self) -> io::Result<bool> {
+        if !self.truncated || self.database.is_some() {
+            return Ok(false);
+        }
+        let len = std::fs::metadata(&self.session.path)?.len();
+        let tail = len.saturating_sub(self.tail_start).saturating_add(TAIL_BYTES);
+        let mut next = Self::new(self.session.clone());
+        next.poll_tail(tail)?;
+        if next.offset < self.offset {
+            return Ok(false);
+        }
+        *self = next;
+        Ok(true)
     }
 
     /// 数据库有变化时重新读取，与原来相同的项沿用原来的指针。
@@ -420,9 +586,11 @@ impl Transcript {
         }
         let meta_changed = self.meta != fresh.meta;
         let changed = meta_changed
+            || fresh.metas != self.metas
             || fresh.items.len() != self.items.len()
             || (fresh.items.iter().zip(&self.items)).any(|(a, b)| !Arc::ptr_eq(a, b));
         self.items = fresh.items;
+        self.metas = fresh.metas;
         self.meta = fresh.meta;
         self.truncated = fresh.truncated;
         Ok(changed)
@@ -457,20 +625,38 @@ impl Transcript {
         let Some(end) = bytes.iter().rposition(|&b| b == b'\n') else {
             return Ok(changed);
         };
+        if self.offset == 0 {
+            self.tail_start = from + start as u64;
+        }
         self.truncated |= skip;
         if self.offset == 0 && !skip && self.session.agent == ChatAgent::Antigravity {
             self.read_history(bytes.get(..end).unwrap_or_default());
         }
         self.offset = from + end as u64 + 1;
+        let mut cursor = from + start as u64;
         for line in bytes
             .get(start..end)
             .unwrap_or_default()
             .split(|&b| b == b'\n')
         {
+            let line_start = cursor;
+            let line_end = cursor + line.len() as u64;
+            cursor = line_end + 1;
             if let Ok(line) = std::str::from_utf8(line)
                 && let Some(json) = Json::parse(line)
             {
+                self.current_line = LineCtx {
+                    id: extract_entry_id(self.session.agent, &json, line_start),
+                    timestamp_ms: extract_entry_timestamp(&json),
+                    byte_offset: Some(line_start),
+                    byte_end: Some(line_end),
+                    step_index: json
+                        .get("step_index")
+                        .and_then(Json::as_number)
+                        .map(|n| n as i64),
+                };
                 changed |= self.read_entry(&json);
+                self.current_line = LineCtx::default();
             }
         }
         Ok(changed)
@@ -516,7 +702,10 @@ impl Transcript {
                                 images += 1;
                                 false
                             }
-                            Some("tool_result") => self.finish_tool(block),
+                            Some("tool_result") => {
+                                self.tasks.result(block, entry);
+                                self.finish_tool(block)
+                            }
                             _ => false,
                         };
                     }
@@ -604,7 +793,38 @@ impl Transcript {
     }
 
     fn push(&mut self, item: ChatItem) -> bool {
+        let is_user = matches!(&item, ChatItem::User(_));
+        let is_activity = matches!(
+            &item,
+            ChatItem::Assistant(_)
+                | ChatItem::Thinking(_)
+                | ChatItem::Tool { .. }
+                | ChatItem::Error(_)
+        );
+        let ts = self.current_line.timestamp_ms;
+        let meta = ItemMeta {
+            id: self.current_line.id.clone(),
+            timestamp_ms: ts,
+            byte_offset: self.current_line.byte_offset,
+            byte_end: self.current_line.byte_end,
+            activity_before_ms: is_user.then_some(self.last_activity_ms).flatten(),
+            activity_after_ms: None,
+            step_index: self.current_line.step_index,
+        };
+        if is_activity && let Some(ts) = ts {
+            self.last_activity_ms = Some(ts);
+            for (prev_item, prev) in self.items.iter().zip(self.metas.iter_mut()).rev() {
+                if !matches!(&**prev_item, ChatItem::User(_)) {
+                    continue;
+                }
+                if prev.activity_after_ms.is_some() {
+                    break;
+                }
+                prev.activity_after_ms = Some(ts);
+            }
+        }
         self.items.push(Arc::new(item));
+        self.metas.push(meta);
         true
     }
 
@@ -634,6 +854,9 @@ impl Transcript {
             Some("tool_use") => {
                 let name = block.get("name").and_then(Json::as_str).unwrap_or("?");
                 let id = block.get("id").and_then(Json::as_str).unwrap_or_default();
+                if let Some(input) = block.get("input") {
+                    self.tasks.tool(name, id, input);
+                }
                 self.start_tool(id, name, tool_detail(block.get("input")))
             }
             _ => false,
@@ -681,6 +904,43 @@ impl Transcript {
     fn push_reply(&mut self, text: &str) -> bool {
         let text = text.trim();
         !text.is_empty() && self.push(ChatItem::Assistant(text.to_owned()))
+    }
+}
+
+/// 提取一行记录的消息编号（用于 pi/omp 父链分叉及回退点标识）。
+fn extract_entry_id(agent: ChatAgent, entry: &Json, byte_offset: u64) -> Option<String> {
+    let raw = match agent {
+        ChatAgent::Claude => entry.get("uuid"),
+        ChatAgent::Codex => entry
+            .get("id")
+            .or_else(|| entry.get("payload").and_then(|p| p.get("id"))),
+        ChatAgent::Pi | ChatAgent::Omp | ChatAgent::Grok | ChatAgent::OpenCode => entry.get("id"),
+        ChatAgent::Antigravity => {
+            return entry
+                .get("step_index")
+                .and_then(Json::as_number)
+                .map(|n| format!("agy-{}", n as i64));
+        }
+    };
+    raw.and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| Some(format!("off-{byte_offset}")))
+}
+
+/// 提取一行记录的时间戳（毫秒）。
+fn extract_entry_timestamp(entry: &Json) -> Option<i64> {
+    let raw = entry
+        .get("timestamp")
+        .or_else(|| entry.get("created_at"))
+        .or_else(|| entry.get("payload").and_then(|p| p.get("timestamp")));
+    match raw {
+        Some(Json::String(s)) => parse_rfc3339_ms(s),
+        Some(Json::Number(n)) if *n > 0.0 => {
+            let v = *n as i64;
+            Some(if v < 10_000_000_000 { v * 1_000 } else { v })
+        }
+        _ => None,
     }
 }
 
@@ -948,6 +1208,11 @@ mod tests {
             assert!(t.poll_tail(tail).unwrap());
             assert!(t.truncated());
             assert_eq!(items(&t)[0], user(&format!("第 {first} 条")), "tail {tail}");
+            assert!(t.load_earlier().unwrap());
+            assert!(!t.truncated());
+            assert_eq!(items(&t).len(), 5);
+            assert_eq!(items(&t)[0], user("第 0 条"));
+            assert!(!t.load_earlier().unwrap());
         }
     }
 
@@ -983,5 +1248,43 @@ mod tests {
         );
         assert!(t.poll().unwrap());
         assert_eq!(t.meta().context_tokens, None);
+    }
+
+    #[test]
+    fn parses_rfc3339_and_tracks_byte_offsets_and_activity_windows() {
+        assert_eq!(
+            parse_rfc3339_ms("2026-01-02T03:04:05Z"),
+            Some(1_767_323_045_000)
+        );
+        assert_eq!(
+            parse_rfc3339_ms("2026-01-02T11:04:05.25+08:00"),
+            Some(1_767_323_045_250)
+        );
+        assert_eq!(parse_rfc3339_ms("not-a-date"), None);
+
+        let dir = TempDir::new("meta-offsets");
+        let path = dir.0.join("s.jsonl");
+        let l1 = r#"{"type":"user","uuid":"u1","timestamp":"2026-01-02T03:00:00Z","message":{"content":"你好"}}"#;
+        let l2 = r#"{"type":"assistant","uuid":"a1","timestamp":"2026-01-02T03:00:10Z","message":{"content":[{"type":"text","text":"在的"}]}}"#;
+        let l3 = r#"{"type":"user","uuid":"u2","timestamp":"2026-01-02T03:01:00Z","message":{"content":"第二步"}}"#;
+        std::fs::write(&path, format!("{l1}\n{l2}\n{l3}\n")).unwrap();
+
+        let mut t = Transcript::new(claude_file(path));
+        assert!(t.poll().unwrap());
+        let metas = t.item_metas();
+        assert_eq!(metas.len(), t.items().len());
+        assert_eq!(metas[0].id.as_deref(), Some("u1"));
+        assert_eq!(metas[0].byte_offset, Some(0));
+        assert_eq!(metas[0].byte_end, Some(l1.len() as u64));
+        assert_eq!(metas[0].activity_before_ms, None);
+        assert_eq!(metas[0].activity_after_ms, Some(1_767_322_810_000));
+
+        assert_eq!(metas[2].id.as_deref(), Some("u2"));
+        assert_eq!(
+            metas[2].byte_offset,
+            Some((l1.len() + 1 + l2.len() + 1) as u64)
+        );
+        assert_eq!(metas[2].activity_before_ms, Some(1_767_322_810_000));
+        assert_eq!(metas[2].activity_after_ms, None);
     }
 }

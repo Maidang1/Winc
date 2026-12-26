@@ -18,7 +18,7 @@ use winc_layout::{
     row_actions, theme_tile,
 };
 
-mod agents;
+pub(super) mod agents;
 mod editor;
 #[cfg(unix)]
 mod git;

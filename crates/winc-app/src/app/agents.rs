@@ -610,9 +610,7 @@ impl App {
                 (self.agents.waiting_cursor.as_ref()).is_some_and(|last| key(t) > *last)
                     && current.as_deref() != Some(t.address.as_str())
             })
-            .or_else(|| {
-                (waiting.iter()).find(|t| current.as_deref() != Some(t.address.as_str()))
-            })
+            .or_else(|| (waiting.iter()).find(|t| current.as_deref() != Some(t.address.as_str())))
             .or(waiting.first())
             .cloned();
         if let Some(term) = picked {
@@ -852,15 +850,17 @@ impl App {
         self.terminal.tabs.push(tab);
         let doc_idx = self.editor.new_terminal(address);
         let doc_id = self.editor.documents[doc_idx].id;
-        self.terminal.groups.push(crate::app::terminal::groups::TermGroup {
-            tabs: Vec::new(),
-            active: 0,
-            strip: Default::default(),
-            share: 1.0,
-            dock: crate::app::terminal::Dock::Primary,
-            editor: Some(doc_id),
-            shown: true,
-        });
+        self.terminal
+            .groups
+            .push(crate::app::terminal::groups::TermGroup {
+                tabs: Vec::new(),
+                active: 0,
+                strip: Default::default(),
+                share: 1.0,
+                dock: crate::app::terminal::Dock::Primary,
+                editor: Some(doc_id),
+                shown: true,
+            });
         self.activate_tab(doc_idx);
         self.agents.current_address = Some(address.to_owned());
     }

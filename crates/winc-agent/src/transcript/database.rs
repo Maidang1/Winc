@@ -19,6 +19,10 @@ const MAX_MESSAGES: usize = 400;
 /// 从数据库读出的一项。
 #[derive(Debug)]
 pub(super) enum Entry {
+    Message {
+        id: String,
+        timestamp_ms: Option<i64>,
+    },
     Item(ChatItem),
     Step(Step),
     Meta {
@@ -143,7 +147,7 @@ fn text<'a>(json: &'a Json, key: &str) -> &'a str {
 }
 
 /// 一条消息：编号、类型和内容。
-type Message = (String, String, Json);
+type Message = (String, String, Json, Option<i64>);
 
 fn messages(
     connection: &Connection,
@@ -153,12 +157,26 @@ fn messages(
     let mut query = connection.prepare(sql)?;
     let limit = MAX_MESSAGES as i64 + 1;
     let rows = query.query_map(params![session, limit], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<i64>>(3)?,
+        ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, kind, data) = row?;
-        out.push((id, kind, Json::parse(&data).unwrap_or(Json::Null)));
+        let (id, kind, data, created) = row?;
+        let json = Json::parse(&data).unwrap_or(Json::Null);
+        let timestamp_ms = created
+            .or_else(|| super::extract_entry_timestamp(&json))
+            .or_else(|| {
+                json.get("time")?
+                    .get("created")?
+                    .as_number()
+                    .map(|v| v as i64)
+            });
+        out.push((id, kind, json, timestamp_ms));
     }
     let truncated = out.len() > MAX_MESSAGES;
     out.truncate(MAX_MESSAGES);
@@ -169,8 +187,14 @@ fn messages(
 fn opencode(connection: &Connection, session: &str) -> rusqlite::Result<Read> {
     // OpenCode 2 的表；升级后旧的会话仍然在 OpenCode 1 的表里。
     if has_table(connection, "session_message")? {
-        let sql = "SELECT id, type, data FROM session_message
-                   WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2";
+        let sql = if connection
+            .prepare("SELECT time_created FROM session_message LIMIT 0")
+            .is_ok()
+        {
+            "SELECT id, type, data, time_created FROM session_message WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2"
+        } else {
+            "SELECT id, type, data, NULL FROM session_message WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2"
+        };
         let (messages, truncated) = messages(connection, sql, session)?;
         if !messages.is_empty() {
             let mut part = if has_table(connection, "session_part")? {
@@ -182,7 +206,11 @@ fn opencode(connection: &Connection, session: &str) -> rusqlite::Result<Read> {
                 None
             };
             let mut entries = Vec::new();
-            for (id, kind, data) in &messages {
+            for (id, kind, data, timestamp_ms) in &messages {
+                entries.push(Entry::Message {
+                    id: id.clone(),
+                    timestamp_ms: *timestamp_ms,
+                });
                 let mut parts = Vec::new();
                 if let Some(part) = &mut part {
                     let rows = part.query_map([session, id], |row| {
@@ -218,12 +246,16 @@ fn opencode(connection: &Connection, session: &str) -> rusqlite::Result<Read> {
     if !has_table(connection, "message")? || !has_table(connection, "part")? {
         return Ok(Read::default());
     }
-    let sql = "SELECT id, '', data FROM message
+    let sql = "SELECT id, '', data, time_created FROM message
                WHERE session_id = ?1 ORDER BY time_created DESC, id DESC LIMIT ?2";
     let (messages, truncated) = messages(connection, sql, session)?;
     let mut part = connection.prepare("SELECT data FROM part WHERE message_id = ?1 ORDER BY id")?;
     let mut entries = Vec::new();
-    for (id, _, data) in &messages {
+    for (id, _, data, timestamp_ms) in &messages {
+        entries.push(Entry::Message {
+            id: id.clone(),
+            timestamp_ms: *timestamp_ms,
+        });
         let mut parts = Vec::new();
         for row in part.query_map([id], |row| row.get::<_, String>(0))? {
             if let Some(json) = Json::parse(&row?)

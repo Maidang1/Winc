@@ -35,6 +35,25 @@ fn only_what_is_between_the_markers_counts() {
 
 #[cfg(unix)]
 #[test]
+fn fallback_finds_user_tools_without_overriding_path() {
+    let home = scratch("fallback");
+    let bin = home.join(".local/bin");
+    let tool = fake_tool(&bin, "winc-test-hc", "exit 0");
+    let preferred = home.join("preferred");
+    let mut paths = vec![preferred.clone()];
+    append_fallback_dirs(&mut paths, Some(&home));
+    append_fallback_dirs(&mut paths, Some(&home));
+    assert_eq!(paths.iter().filter(|dir| **dir == bin).count(), 1);
+
+    let path = std::env::join_paths(&paths).unwrap();
+    let find = || super::super::find_in_path("winc-test-hc", Some(&path));
+    assert_eq!(find(), Some(tool));
+    let other = fake_tool(&preferred, "winc-test-hc", "exit 0");
+    assert_eq!(find(), Some(other));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_fake_login_shell_is_asked_and_waited_for() {
     // 假的 shell：像 `.zshrc` 那样先打印几行，再用 `sh` 执行传入的脚本，避免运行用户
     // 真正的 shell。

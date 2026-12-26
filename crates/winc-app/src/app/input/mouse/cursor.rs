@@ -187,12 +187,14 @@ impl App {
                 self.pointer.drag,
                 Drag::LogText
                     | Drag::MarkdownText
+                    | Drag::AgentChatText
                     | Drag::DiffSelect { .. }
                     | Drag::DiffSelectRead { .. }
                     | Drag::MergeSelectSide { .. }
                     | Drag::DiffColumns { .. }
             )
             || matches!(target, Target::MarkdownText(None))
+            || (matches!(target, Target::AgentChat) && self.over_chat_text(x, y))
             || (matches!(target, Target::LogText) && self.log_text_at(x, y, false).is_some());
 
         let icon = if let Hover::ResizeEdge(direction) = self.pointer.hover {
@@ -292,23 +294,22 @@ impl App {
                 CursorIcon::ColResize
             }
         } else if matches!(
-                self.pointer.drag,
-                Drag::Splitter { .. }
-                    | Drag::LogDivider { .. }
-                    | Drag::LogBranches { .. }
-                    | Drag::DiffFiles { .. }
-                    | Drag::LogColumn { .. }
-                    | Drag::LogRefsColumn { .. }
-            )
-            || matches!(
-                self.pointer.hover,
-                Hover::Splitter
-                    | Hover::Log(crate::app::git::log::LogTarget::Divider)
-                    | Hover::Log(crate::app::git::log::LogTarget::BranchesEdge)
-                    | Hover::Log(crate::app::git::log::LogTarget::AuthorEdge)
-                    | Hover::Log(crate::app::git::log::LogTarget::RefsEdge)
-                    | Hover::Diff(crate::app::DiffTarget::FilesEdge | crate::app::DiffTarget::Split)
-            ) {
+            self.pointer.drag,
+            Drag::Splitter { .. }
+                | Drag::LogDivider { .. }
+                | Drag::LogBranches { .. }
+                | Drag::DiffFiles { .. }
+                | Drag::LogColumn { .. }
+                | Drag::LogRefsColumn { .. }
+        ) || matches!(
+            self.pointer.hover,
+            Hover::Splitter
+                | Hover::Log(crate::app::git::log::LogTarget::Divider)
+                | Hover::Log(crate::app::git::log::LogTarget::BranchesEdge)
+                | Hover::Log(crate::app::git::log::LogTarget::AuthorEdge)
+                | Hover::Log(crate::app::git::log::LogTarget::RefsEdge)
+                | Hover::Diff(crate::app::DiffTarget::FilesEdge | crate::app::DiffTarget::Split)
+        ) {
             CursorIcon::ColResize
         } else if matches!(
             self.pointer.hover,

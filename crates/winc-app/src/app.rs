@@ -82,17 +82,17 @@ pub(crate) use lifecycle::appearance::{font_set, font_system_from_preload, new_f
 pub(crate) use lifecycle::backup::restore_at_launch;
 pub(crate) use lifecycle::backup::{Prepared, prepare_restore, restore_launch, restore_prepared};
 pub use lifecycle::closing::{CloseRequest, SaveChoice, SavePrompt};
+pub(crate) use lifecycle::damage::DrawnTerminal;
 pub(crate) use lifecycle::notice::NoticeHit;
 pub use lifecycle::notice::{Notice, NoticeAction, NoticeButton, NoticeKey, NoticeKind};
 pub use lifecycle::one_off::TabWait;
 pub(crate) use lifecycle::title_bar::resize_cursor;
 pub use lifecycle::title_bar::{WindowControl, WindowControls};
 pub(crate) use lifecycle::wallpaper::Layer as WallpaperLayer;
-use lifecycle::window::frame_interval;
 pub(crate) use lifecycle::window::Presence as WindowPresence;
-pub(crate) use lifecycle::damage::DrawnTerminal;
 #[cfg(test)]
 pub(crate) use lifecycle::window::UnseenReclaim;
+use lifecycle::window::frame_interval;
 pub(crate) use plugins::rulers;
 pub(crate) use scroll::ScrollTarget;
 pub(crate) use settings::about::UpdateAction;
@@ -187,6 +187,20 @@ pub enum UserEvent {
     ),
     /// 对话附件的图片缩略图已在后台解码完成。
     ChatThumbReady(String, PathBuf, std::sync::Arc<winc_preview::image::Pixels>),
+    /// 回退弹窗已加载工作区代码快照列表。
+    ChatRewindLoaded {
+        address: String,
+        seq: u64,
+        checkpoints: Vec<winc_agent::checkpoint::Checkpoint>,
+    },
+    /// 回退弹窗已计算完成当前选中节点的 diff 预览。
+    ChatRewindPreview {
+        address: String,
+        seq: u64,
+        result: Result<Option<winc_agent::checkpoint::CheckpointDiff>, String>,
+    },
+    /// 一条消息的发送前快照已处理完毕。
+    ChatSnapshotReady { address: String, seq: u64 },
     /// 移除 HC 远端机器确认框的结果。
     HcMachineRemoveConfirmed(bool),
     /// 后台完成服务器查找、项目估算或进程采样。
@@ -731,6 +745,8 @@ enum Drag {
     },
     /// 在终端中拖选文字。
     TerminalSelect,
+    /// 在聊天视图的消息中拖选文字。
+    AgentChatText,
     /// 终端中的程序启用了鼠标上报：按住参数所示的按键拖动，松开时上报。
     TerminalMouse(winc_pty::input::Button),
     /// 拖动编辑区与终端面板之间的间距：按下时的坐标与面板当时的尺寸。
@@ -1284,7 +1300,13 @@ impl App {
     /// 测试辅助：触发一次确认提示框（停放时会排队，显示时会立即弹出）。
     #[cfg(test)]
     pub(crate) fn queue_alert_for_test(&mut self, message: &str) {
-        self.present_alert(message, "", vec![AlertButton::new("确定")], None, |_, _| None);
+        self.present_alert(
+            message,
+            "",
+            vec![AlertButton::new("确定")],
+            None,
+            |_, _| None,
+        );
     }
 
     /// 测试辅助：返回当前不可见位图回收状态。

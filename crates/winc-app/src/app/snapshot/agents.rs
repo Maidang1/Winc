@@ -10,7 +10,7 @@ use super::*;
 use crate::app::agents::chat::ChatPart;
 use crate::app::agents::{AgentScope, AgentTarget};
 
-fn mk_term(
+pub(in crate::app) fn mk_term(
     addr: &str,
     parent: Option<&str>,
     cwd: &str,
@@ -113,7 +113,9 @@ fn empty_sidebar_keeps_launch_hit_and_respects_motion_settings() {
         app.panels.sidebar.width = if dark { 238.0 } else { 200.0 };
         app.show_agents_sidebar();
         app.agents.scope = AgentScope::CurrentWorkspace;
-        app.agents_hub().borrow_mut().replace_for_test(Vec::new(), 1);
+        app.agents_hub()
+            .borrow_mut()
+            .replace_for_test(Vec::new(), 1);
         app.agents_hub()
             .borrow_mut()
             .set_state_for_test(ConnectionState::Ready);
@@ -180,7 +182,9 @@ fn empty_sidebar_dock_keys_hover_without_shifting_launch_button() {
             icon: Some("antigravity"),
         },
     ];
-    app.agents_hub().borrow_mut().replace_for_test(Vec::new(), 1);
+    app.agents_hub()
+        .borrow_mut()
+        .replace_for_test(Vec::new(), 1);
     app.agents_hub()
         .borrow_mut()
         .set_state_for_test(ConnectionState::Ready);
@@ -298,7 +302,10 @@ fn terminal_output_redraws_only_the_changed_rows() {
     app.terminal_message(FromHelper::Frame { tab: id, frame });
     let area = app.terminal_change(id, &[3], true).unwrap();
     let rows = f32::from(cursor.abs_diff(3) + 2);
-    assert!(area.1.h <= rows * app.fonts.terminal_line_height, "{area:?}");
+    assert!(
+        area.1.h <= rows * app.fonts.terminal_line_height,
+        "{area:?}"
+    );
 
     app.frame.dirty = false;
     app.redraw_terminal_for_test(area);
@@ -343,7 +350,14 @@ fn agents_sidebar_renders_waiting_banner_roots_and_exited_fold_light_and_dark() 
 
         let terms = vec![
             mk_term("t1", None, root_dir.to_str().unwrap(), "working", 100, true),
-            mk_term("t2", Some("t1"), root_dir.to_str().unwrap(), "blocked", 200, true),
+            mk_term(
+                "t2",
+                Some("t1"),
+                root_dir.to_str().unwrap(),
+                "blocked",
+                200,
+                true,
+            ),
             mk_term("t3", None, root_dir.to_str().unwrap(), "done", 300, false),
         ];
         app.agents_hub().borrow_mut().replace_for_test(terms, 1);
@@ -367,17 +381,15 @@ fn agents_sidebar_renders_waiting_banner_roots_and_exited_fold_light_and_dark() 
             "dark={dark} should show exited fold button"
         );
         assert!(
-            app.hits
-                .agents
-                .iter()
-                .any(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "t1")),
+            app.hits.agents.iter().any(
+                |(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "t1")
+            ),
             "dark={dark} should show live root agent t1"
         );
         assert!(
-            !app.hits
-                .agents
-                .iter()
-                .any(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "t3")),
+            !app.hits.agents.iter().any(
+                |(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "t3")
+            ),
             "dark={dark} exited root t3 must be folded initially"
         );
 
@@ -388,10 +400,9 @@ fn agents_sidebar_renders_waiting_banner_roots_and_exited_fold_light_and_dark() 
         app.on_mouse_up(winit::event::MouseButton::Left);
         paint(&mut app);
         assert!(
-            app.hits
-                .agents
-                .iter()
-                .any(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "t3")),
+            app.hits.agents.iter().any(
+                |(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "t3")
+            ),
             "dark={dark} expanded exited fold must show t3"
         );
 
@@ -424,7 +435,10 @@ fn agents_sidebar_renders_waiting_banner_roots_and_exited_fold_light_and_dark() 
         );
         let _ = std::fs::remove_dir_all(&root_dir);
     }
-    assert_ne!(shots[0], shots[1], "light and dark sidebar snapshots must differ");
+    assert_ne!(
+        shots[0], shots[1],
+        "light and dark sidebar snapshots must differ"
+    );
 }
 
 #[test]
@@ -439,7 +453,9 @@ fn child_agents_are_nested_and_session_is_centered_light_and_dark() {
         // t68 在等用户处理，t66 自动展开，两个子 agent 都看得到；行背景等宽，与命令框左右对齐。
         let row_of = |addr: &str| {
             (app.hits.agents.iter())
-                .find(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == addr))
+                .find(
+                    |(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == addr),
+                )
                 .map(|(r, _)| *r)
                 .unwrap_or_else(|| panic!("dark={dark} {addr} must be listed"))
         };
@@ -475,7 +491,10 @@ fn folding_a_task_hides_its_children() {
             .any(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == addr))
     };
     assert!(listed(&app, "t67"));
-    let (x, y) = hit_center(&app, |t| matches!(t, AgentTarget::ToggleFold { address, .. } if address == "t66"));
+    let (x, y) = hit_center(
+        &app,
+        |t| matches!(t, AgentTarget::ToggleFold { address, .. } if address == "t66"),
+    );
     app.on_mouse_move(x, y);
     app.on_mouse_down(MouseButton::Left);
     app.on_mouse_up(MouseButton::Left);
@@ -501,7 +520,14 @@ fn top_bar_agent_controls_bypass_titlebar_drag() {
 
     let terms = vec![
         mk_term("t1", None, root_dir.to_str().unwrap(), "working", 100, true),
-        mk_term("t2", Some("t1"), root_dir.to_str().unwrap(), "blocked", 200, true),
+        mk_term(
+            "t2",
+            Some("t1"),
+            root_dir.to_str().unwrap(),
+            "blocked",
+            200,
+            true,
+        ),
     ];
     app.agents_hub().borrow_mut().replace_for_test(terms, 1);
     app.agents_hub().borrow_mut().changes.insert_for_test(
@@ -538,9 +564,10 @@ fn agent_editor_terminal_size_matches_active_tab_area() {
     enable_agents(&mut app);
     app.show_agents_sidebar();
     app.relayout();
-    app.agents_hub()
-        .borrow_mut()
-        .replace_for_test(vec![mk_term("solo", None, "/repo", "working", 100, true)], 1);
+    app.agents_hub().borrow_mut().replace_for_test(
+        vec![mk_term("solo", None, "/repo", "working", 100, true)],
+        1,
+    );
     // 打开之前算出的大小与打开之后一致，不会再触发一次调整。
     let predicted = app.expected_agent_terminal_size();
     let doc = attach_agent_tab(&mut app, "solo", 1);
@@ -623,16 +650,18 @@ fn hc_remote_machines_render_in_footer_sidebar_and_picker() {
         app.show_all_workspaces_sidebar();
         app.relayout();
         paint(&mut app);
-        assert!(app
-            .hits
-            .agents
-            .iter()
-            .any(|(_, t)| matches!(t, AgentTarget::OpenFolder)));
-        assert!(app
-            .hits
-            .agents
-            .iter()
-            .any(|(_, t)| matches!(t, AgentTarget::Machine(n) if n == "cage")));
+        assert!(
+            app.hits
+                .agents
+                .iter()
+                .any(|(_, t)| matches!(t, AgentTarget::OpenFolder))
+        );
+        assert!(
+            app.hits
+                .agents
+                .iter()
+                .any(|(_, t)| matches!(t, AgentTarget::Machine(n) if n == "cage"))
+        );
         assert!(app
             .hits
             .agents
@@ -649,11 +678,12 @@ fn hc_remote_machines_render_in_footer_sidebar_and_picker() {
         assert!(app.panels.sidebar.visible);
         assert_eq!(app.panels.sidebar.view, SidebarView::Agents);
         assert_eq!(app.agents.scope, AgentScope::RemoteWorkspace(hc_ws.clone()));
-        assert!(app
-            .hits
-            .agents
-            .iter()
-            .any(|(_, t)| matches!(t, AgentTarget::HcWorkspace(w) if w == &hc_ws)));
+        assert!(
+            app.hits
+                .agents
+                .iter()
+                .any(|(_, t)| matches!(t, AgentTarget::HcWorkspace(w) if w == &hc_ws))
+        );
 
         // 打开 HC 远程主机面板和添加主机对话框。
         app.agents.connected = true;
@@ -684,19 +714,21 @@ fn all_workspaces_sidebar_groups_hc_workspaces_and_live_remote_shells() {
     app.state
         .agents
         .remember_hc_workspace(&hc_ws.machine, &hc_ws.path);
-    app.agents_hub().borrow_mut().set_machines_for_test(vec![Machine {
-        name: "cage".into(),
-        target: "ssh cage".into(),
-        host: "lima-cage".into(),
-        id: "m1".into(),
-        state: MachineState::Connected,
-        version: "0.1.23".into(),
-        via: true,
-        temporary: false,
-        session: None,
-        why: None,
-        since_ms: None,
-    }]);
+    app.agents_hub()
+        .borrow_mut()
+        .set_machines_for_test(vec![Machine {
+            name: "cage".into(),
+            target: "ssh cage".into(),
+            host: "lima-cage".into(),
+            id: "m1".into(),
+            state: MachineState::Connected,
+            version: "0.1.23".into(),
+            via: true,
+            temporary: false,
+            session: None,
+            why: None,
+            since_ms: None,
+        }]);
     let mut shell = mk_term("cage/t9", None, "/home/cage", "running", 200, true);
     shell.reported = false;
     shell.argv = vec!["zsh".into()];
@@ -714,17 +746,15 @@ fn all_workspaces_sidebar_groups_hc_workspaces_and_live_remote_shells() {
     paint(&mut app);
 
     assert!(
-        app.hits
-            .agents
-            .iter()
-            .any(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "cage/t10")),
+        app.hits.agents.iter().any(
+            |(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "cage/t10")
+        ),
         "All scope must include agent under pinned HC workspace"
     );
     assert!(
-        app.hits
-            .agents
-            .iter()
-            .any(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "cage/t9")),
+        app.hits.agents.iter().any(
+            |(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "cage/t9")
+        ),
         "All scope must include live remote shell consistent with Machine scope"
     );
     let _ = std::fs::remove_dir_all(&root_dir);
@@ -939,11 +969,11 @@ fn workbench_preview_renders_all_states_light_and_dark() {
     {
         let (mut app, dir) = build_scene(false, "wb-files");
         app.show_list(SidebarView::Files);
-        let idx = app.editor.tabs().iter().position(|d| {
-            d.path
-                .as_ref()
-                .is_some_and(|p| p.ends_with("sidebar.rs"))
-        });
+        let idx = app
+            .editor
+            .tabs()
+            .iter()
+            .position(|d| d.path.as_ref().is_some_and(|p| p.ends_with("sidebar.rs")));
         if let Some(i) = idx {
             app.activate_tab(i);
         }
@@ -1068,7 +1098,7 @@ const CHAT: [&str; 11] = [
     r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"Edit","input":{"file_path":"/repo/src/config.rs"}}]}}"#,
 ];
 
-fn chat_app(dark: bool, dir: &std::path::Path) -> App {
+pub(in crate::app) fn chat_app(dark: bool, dir: &std::path::Path) -> App {
     let mut app = setup_active_dispatch_app(dark);
     let mut term = mk_term("t66", None, "/repo", "working", 100, true);
     term.foreground = Some(winc_agent::Foreground {
@@ -1254,14 +1284,15 @@ fn chat_buttons_fold_tools_copy_and_return_to_the_latest() {
 
     // 一轮最后的回复下面有复制按钮，还在进行的一轮没有。
     let copies = |app: &App| {
+        let rows = &app.shown_chat_view().unwrap().rows;
         (app.hits.agents.iter())
             .filter(|(_, t)| {
                 matches!(
                     t,
                     AgentTarget::Chat {
-                        part: ChatPart::Copy(_),
+                        part: ChatPart::Copy(i),
                         ..
-                    }
+                    } if matches!(&*rows[*i].item, winc_agent::transcript::ChatItem::Assistant(_))
                 )
             })
             .count()
@@ -1782,4 +1813,769 @@ fn chat_waits_for_image_save_and_all_attachments_can_be_removed() {
     let view = app.shown_chat_view().unwrap();
     assert_eq!(view.attachments.len(), 11);
     assert_eq!(view.field.text(), "看图");
+}
+
+#[test]
+fn chat_selection_quote_reply_cards_and_jump_back() {
+    use crate::app::agents::chat::cite::{ChatSelection, CiteRole, SelectMode};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    let lines = [
+        r#"{"type":"user","message":{"content":"请检查这个方案"}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"建议先拆分引用模块，再做回退作业。"}]}}"#,
+        r#"{"type":"user","message":{"content":"> 先拆分引用模块\n\n好的，按这个顺序做"}}"#,
+    ];
+    write_claude_session(dir.path(), 4242, &lines);
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_path_buf()]);
+    paint(&mut app);
+
+    // 1. 用户气泡拆分出可点击的引用卡片，点击能回跳并触发闪烁高亮。
+    assert!(app.hits.agents.iter().any(|(_, t)| matches!(
+        t,
+        AgentTarget::Chat {
+            part: ChatPart::JumpCite(2, 0),
+            ..
+        }
+    )));
+    press_chat_part(&mut app, |p| *p == ChatPart::JumpCite(2, 0));
+    let target_key = std::sync::Arc::as_ptr(&app.shown_chat_view().unwrap().rows[1].item) as usize;
+    let flash = app
+        .shown_chat_view()
+        .unwrap()
+        .cite_flash
+        .as_ref()
+        .expect("jump cite should trigger highlight flash");
+    assert_eq!(flash.row_key, target_key);
+
+    // 2. 在助手回复上选中一段文字，浮动条出现「引用回复」，点击后挂到输入框上方。
+    let plain_range = {
+        let view = app.shown_chat_view().unwrap();
+        let layout = view.layouts.get(&target_key).unwrap();
+        let start = layout.plain_text().find("回退作业").unwrap();
+        start..start + "回退作业".len()
+    };
+    app.shown_chat_view_mut().unwrap().selection = Some(ChatSelection {
+        row_key: target_key,
+        row_index: 1,
+        role: CiteRole::Assistant,
+        anchor: plain_range.start,
+        head: plain_range.end,
+        mode: SelectMode::Char,
+    });
+    paint(&mut app);
+    press_chat_part(&mut app, |p| *p == ChatPart::QuoteSelection);
+    {
+        let view = app.shown_chat_view().unwrap();
+        assert!(view.selection.is_none());
+        assert_eq!(view.cites.len(), 1);
+        assert_eq!(view.cites[0].text, "回退作业");
+    }
+
+    // 3. 在引用卡片批注框中输入独立回复，同时点击另一条消息的「回复」挂载第二张卡片。
+    app.edit_field(|f| f.insert("这部分重点看"));
+    assert_eq!(
+        app.shown_chat_view().unwrap().cites[0].note.text(),
+        "这部分重点看"
+    );
+    press_chat_part(&mut app, |p| *p == ChatPart::Reply(2));
+    paint(&mut app);
+    {
+        let view = app.shown_chat_view().unwrap();
+        assert_eq!(view.cites.len(), 2);
+        // 去掉了前导旧引用，避免嵌套套娃。
+        assert_eq!(view.cites[1].text, "好的，按这个顺序做");
+    }
+    shoot_if_asked(&mut app, "agents-chat-cite-composer");
+}
+
+#[test]
+fn chat_rewind_dialog_preview_mode_switch_and_escape() {
+    use winc_agent::checkpoint::{Checkpoint, CheckpointDiff};
+    use winc_agent::rewind::RewindMode;
+    use winit::keyboard::{Key, NamedKey};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    let lines = [
+        r#"{"type":"user","uuid":"u1","timestamp":"2026-01-02T03:00:00Z","message":{"content":"第一步需求"}}"#,
+        r#"{"type":"assistant","uuid":"a1","timestamp":"2026-01-02T03:00:10Z","message":{"content":[{"type":"text","text":"已完成第一步"}]}}"#,
+        r#"{"type":"user","uuid":"u2","timestamp":"2026-01-02T03:01:00Z","message":{"content":"第二步需求"}}"#,
+    ];
+    write_claude_session(dir.path(), 4242, &lines);
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_path_buf()]);
+    paint(&mut app);
+
+    // 从用户气泡的「回退到这里」打开弹窗。
+    press_chat_part(&mut app, |p| *p == ChatPart::OpenRewind(Some(0)));
+    let seq = app.agents.chat.rewind_dialog.as_ref().unwrap().load_seq;
+    assert_eq!(app.agents.chat.rewind_dialog.as_ref().unwrap().selected, 0);
+
+    // 注入快照列表并触发 diff 预览。
+    app.chat_rewind_loaded(
+        "t66",
+        seq,
+        vec![Checkpoint {
+            session: Some("aaaa-1111".into()),
+            at_ms: 1_767_322_799_000,
+            tree: "a".repeat(40),
+        }],
+    );
+    let pseq = app.agents.chat.rewind_dialog.as_ref().unwrap().preview_seq;
+    app.chat_rewind_preview(
+        "t66",
+        pseq,
+        Ok(Some(CheckpointDiff {
+            files: 2,
+            insertions: 10,
+            deletions: 3,
+            paths: vec!["src/main.rs".into(), "src/lib.rs".into()],
+        })),
+    );
+    paint(&mut app);
+    let dialog = app.agents.chat.rewind_dialog.as_ref().unwrap();
+    assert_eq!(dialog.mode, RewindMode::Both);
+    assert!(dialog.points[0].checkpoint_tree.is_some());
+    shoot_if_asked(&mut app, "agents-chat-rewind-dialog");
+
+    // 切换恢复模式为「仅恢复对话」，再按 Escape 关闭。
+    press_chat_part(&mut app, |p| {
+        *p == ChatPart::RewindSelectMode(RewindMode::Conversation)
+    });
+    assert_eq!(
+        app.agents.chat.rewind_dialog.as_ref().unwrap().mode,
+        RewindMode::Conversation
+    );
+    app.chat_key(&Key::Named(NamedKey::Escape), false, false);
+    assert!(app.agents.chat.rewind_dialog.is_none());
+}
+
+#[test]
+fn chat_rewind_drops_stale_previews_and_other_sessions() {
+    use winc_agent::checkpoint::{Checkpoint, CheckpointDiff};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    write_claude_session(
+        dir.path(),
+        4242,
+        &[
+            r#"{"type":"user","timestamp":"2026-01-02T03:00:00Z","message":{"content":"first"}}"#,
+            r#"{"type":"user","message":{"content":"no timestamp"}}"#,
+        ],
+    );
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_path_buf()]);
+    app.open_chat_rewind("t66", Some(0));
+    let seq = app.agents.chat.rewind_dialog.as_ref().unwrap().load_seq;
+    app.chat_rewind_loaded(
+        "t66",
+        seq,
+        vec![
+            Checkpoint {
+                session: Some("aaaa-1111".into()),
+                at_ms: 1_767_322_798_000,
+                tree: "a".repeat(40),
+            },
+            Checkpoint {
+                session: Some("other".into()),
+                at_ms: 1_767_322_799_000,
+                tree: "b".repeat(40),
+            },
+        ],
+    );
+    let dialog = app.agents.chat.rewind_dialog.as_ref().unwrap();
+    assert_eq!(dialog.points[0].checkpoint_tree, Some("a".repeat(40)));
+    assert!(dialog.points[1].checkpoint_tree.is_none());
+    let old = dialog.preview_seq;
+    app.select_rewind_point(1);
+    app.chat_rewind_preview("t66", old, Ok(Some(CheckpointDiff::default())));
+    assert!(
+        app.agents
+            .chat
+            .rewind_dialog
+            .as_ref()
+            .unwrap()
+            .preview
+            .is_none()
+    );
+    app.close_rewind_dialog();
+    app.open_chat_rewind("t66", Some(1));
+    app.chat_rewind_preview("t66", old, Err("stale".into()));
+    assert!(
+        app.agents
+            .chat
+            .rewind_dialog
+            .as_ref()
+            .unwrap()
+            .preview_error
+            .is_none()
+    );
+}
+
+#[test]
+fn chat_plain_text_survives_soft_wraps_and_resize() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    let content = "中文 长路径 https://host/path/very-long-file.js ".repeat(15);
+    let user = format!(r#"{{"type":"user","message":{{"content":"{content}"}}}}"#);
+    let assistant = format!(
+        r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{content}\n\n```js\n{content}\n```"}}]}}}}"#
+    );
+    // 另一个会话，避免把更长的测试内容误作已有会话的尾部追加。
+    let other = tempfile::tempdir().unwrap();
+    write_claude_session(other.path(), 4242, &[&user, &assistant]);
+    let dir = other;
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_path_buf()]);
+    let mut result = Vec::new();
+    for size in [SIZE, (640., 600.)] {
+        app.frame.renderer = Some(offscreen(&app, size, SCALE));
+        app.relayout();
+        paint(&mut app);
+        let view = app.shown_chat_view().unwrap();
+        let width = app.layout.editor.w - 32.;
+        assert_eq!(view.composer_rect.x, app.layout.editor.x + 16.);
+        assert_eq!(view.composer_rect.w, width);
+        let layout = |i: usize| &view.layouts[&(std::sync::Arc::as_ptr(&view.rows[i].item) as usize)];
+        assert!(layout(0).fits(width - 28., app.fonts.ui));
+        assert_eq!(layout(1).codes[0].0.w, width);
+        let texts: Vec<String> = view
+            .rows
+            .iter()
+            .map(|r| {
+                view.layouts[&(std::sync::Arc::as_ptr(&r.item) as usize)]
+                    .plain_text()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(texts[0], content.trim());
+        assert!(texts[1].contains(content.trim()));
+        result.push(texts);
+    }
+    assert_eq!(result[0], result[1]);
+}
+
+#[test]
+fn chat_edit_resend_enters_banner_and_cancel_restores_draft() {
+    use winit::keyboard::{Key, NamedKey};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    // 把 t66 置为 idle，允许进入编辑重发模式。
+    let mut term = app
+        .agents_hub()
+        .borrow()
+        .registry()
+        .get("t66")
+        .unwrap()
+        .clone();
+    term.status.as_mut().unwrap().state = "idle".into();
+    app.agents_hub()
+        .borrow_mut()
+        .replace_for_test(vec![term], 3);
+    app.edit_field(|f| f.insert("未发出的草稿"));
+    app.scroll_chat(false, -100_000.0);
+    paint(&mut app);
+
+    press_chat_part(&mut app, |p| *p == ChatPart::EditResend(0));
+    {
+        let view = app.shown_chat_view().unwrap();
+        assert!(view.editing_rewind.is_some());
+        assert_ne!(view.field.text(), "未发出的草稿");
+    }
+    paint(&mut app);
+    shoot_if_asked(&mut app, "agents-chat-edit-banner");
+
+    app.chat_key(&Key::Named(NamedKey::Escape), false, false);
+    let view = app.shown_chat_view().unwrap();
+    assert!(view.editing_rewind.is_none());
+    assert_eq!(view.field.text(), "未发出的草稿");
+}
+
+#[test]
+fn codex_toolbar_picker_keeps_draft_and_routes_commands() {
+    use winc_agent::{RpcRequest, transcript::catalog::Model};
+    use winit::keyboard::{Key, NamedKey};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    let hub = app.agents_hub();
+    let mut term = hub.borrow().registry().get("t66").unwrap().clone();
+    term.status.as_mut().unwrap().app = Some("codex".into());
+    hub.borrow_mut().replace_for_test(vec![term], 3);
+    let models: Vec<_> = (0..72)
+        .map(|i| Model {
+            id: format!("test-{i}"),
+            label: format!("Example Model {i}"),
+            description: format!(
+                "Model for long coding tasks and tool calls in the current workspace. {i}"
+            ),
+            efforts: vec!["low".into(), "high".into()],
+            default_effort: None,
+        })
+        .collect();
+    app.use_test_catalog(models);
+    app.edit_field(|f| f.insert("保留草稿"));
+    paint(&mut app);
+    let press = |app: &mut App, part| press_chat_part(app, |p| *p == part);
+    press(&mut app, ChatPart::ModelMenu);
+    let picker = app.shown_chat_view().unwrap().picker.as_ref().unwrap();
+    assert_eq!(picker.matches.len(), 72);
+    let card = picker.bounds;
+    app.on_mouse_move(card.x + 60., card.y + 60.);
+    app.scroll_chat(false, 150.);
+    paint(&mut app);
+    assert!(
+        app.shown_chat_view()
+            .unwrap()
+            .picker
+            .as_ref()
+            .unwrap()
+            .scroll
+            > 0.
+    );
+    app.edit_field(|f| f.insert("TEST-71"));
+    paint(&mut app);
+    assert_eq!(
+        app.shown_chat_view()
+            .unwrap()
+            .picker
+            .as_ref()
+            .unwrap()
+            .matches,
+        [71]
+    );
+    press(&mut app, ChatPart::PickerRow(71));
+    let sent = |cmd: &str| {
+        assert!(
+            matches!(hub.borrow().sent_requests_for_test().last(),Some(RpcRequest::Send{terminal,text}) if terminal == "t66" && text==cmd),
+            "{cmd}"
+        )
+    };
+    sent("/model test-71");
+    assert_eq!(app.shown_chat_view().unwrap().field.text(), "保留草稿");
+    press(&mut app, ChatPart::EffortMenu);
+    assert_eq!(
+        app.shown_chat_view()
+            .unwrap()
+            .picker
+            .as_ref()
+            .unwrap()
+            .rows
+            .len(),
+        2
+    );
+    app.chat_key(&Key::Named(NamedKey::ArrowUp), false, false);
+    app.chat_key(&Key::Named(NamedKey::Enter), false, false);
+    sent("/model --reasoning=low");
+    paint(&mut app);
+    press(&mut app, ChatPart::ModelMenu);
+    press(&mut app, ChatPart::Compact);
+    sent("/compact");
+    press(&mut app, ChatPart::ModelMenu);
+    press(&mut app, ChatPart::MoreModels);
+    sent("/model");
+    press(&mut app, ChatPart::PermissionMenu);
+    sent("/permissions");
+    press(&mut app, ChatPart::ContextMenu);
+    sent("/compact");
+    for part in [ChatPart::History, ChatPart::Commands] {
+        press(&mut app, part);
+        app.edit_field(|f| f.insert("no-results-here"));
+        app.chat_key(&Key::Named(NamedKey::Enter), false, false);
+        assert!(app.shown_chat_view().unwrap().picker.is_some());
+        app.chat_key(&Key::Named(NamedKey::Escape), false, false);
+        assert_eq!(app.shown_chat_view().unwrap().field.text(), "保留草稿");
+        paint(&mut app);
+    }
+}
+
+#[test]
+#[ignore = "使用开发机上的 Codex 目录检查模型菜单"]
+fn shoot_local_codex_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    let hub = app.agents_hub();
+    let mut term = hub.borrow().registry().get("t66").unwrap().clone();
+    term.status.as_mut().unwrap().app = Some("codex".into());
+    hub.borrow_mut().replace_for_test(vec![term], 3);
+    let models = winc_agent::transcript::catalog::codex_models(None, None, None);
+    eprintln!("{} visible models", models.len());
+    assert!(!models.is_empty());
+    app.use_test_catalog(models);
+    paint(&mut app);
+    for (part, name) in [
+        (ChatPart::ModelMenu, "picker"),
+        (ChatPart::EffortMenu, "effort"),
+        (ChatPart::History, "history"),
+        (ChatPart::Commands, "commands"),
+    ] {
+        press_chat_part(&mut app, |p| *p == part);
+        shoot_if_asked(&mut app, &format!("local-codex-{name}"));
+    }
+}
+
+#[test]
+fn chat_suggestion_right_click_edits_without_sending() {
+    use winit::event::MouseButton;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(false, dir.path());
+    let hub = app.agents_hub();
+    let mut term = hub.borrow().registry().get("t66").unwrap().clone();
+    term.status.as_mut().unwrap().state = "idle".into();
+    hub.borrow_mut().replace_for_test(vec![term], 3);
+    paint(&mut app);
+    let before = hub.borrow().sent_requests_for_test().len();
+    let prompt = app.chat_suggestions("t66")[0].prompt.clone();
+    let (x, y) = hit_center(&app, |t| {
+        matches!(
+            t,
+            AgentTarget::Chat {
+                part: ChatPart::Suggestion(0),
+                ..
+            }
+        )
+    });
+    app.on_mouse_move(x, y);
+    app.on_mouse_down(MouseButton::Right);
+    app.on_mouse_up(MouseButton::Right);
+    paint(&mut app);
+    assert_eq!(app.shown_chat_view().unwrap().field.text(), prompt);
+    assert_eq!(hub.borrow().sent_requests_for_test().len(), before);
+    assert!(app.overlays.context_menu.is_none());
+}
+
+#[test]
+fn chat_message_context_actions_and_attachment_preview() {
+    use crate::app::input::context_menu::{MenuCommand, MenuEntry, MenuTarget};
+    use winit::event::MouseButton;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    write_claude_session(dir.path(), 4242, &[CHAT[0], CHAT[7]]);
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_owned()]);
+    paint(&mut app);
+    for index in [1, 0] {
+        let row = *app
+            .shown_chat_view()
+            .unwrap()
+            .painted_rows
+            .iter()
+            .find(|p| p.index == index)
+            .unwrap();
+        app.on_mouse_move(row.origin.0 + 6., row.origin.1 + 8.);
+        app.on_mouse_down(MouseButton::Right);
+        app.on_mouse_up(MouseButton::Right);
+        paint(&mut app);
+        let menu = app
+            .overlays
+            .context_menu
+            .as_ref()
+            .expect("message context menu");
+        assert!(matches!(menu.target, MenuTarget::ChatMessage(_,key) if key==row.row_key));
+        assert_eq!(
+            menu.entries
+                .iter()
+                .any(|e| matches!(e, MenuEntry::Item(MenuCommand::ChatEdit, true))),
+            index == 0
+        );
+        shoot_if_asked(
+            &mut app,
+            if index == 0 {
+                "chat-message-user"
+            } else {
+                "chat-message-assistant"
+            },
+        );
+        app.run_menu_command(MenuCommand::ChatReply);
+        paint(&mut app);
+    }
+    assert_eq!(app.shown_chat_view().unwrap().cites.len(), 2);
+    let path = dir.path().canonicalize().unwrap().join("example.txt");
+    std::fs::write(&path, "example").unwrap();
+    app.shown_chat_view_mut()
+        .unwrap()
+        .field
+        .set_text("我的草稿");
+    app.attach_chat_paths("t66", vec![path.clone()]);
+    paint(&mut app);
+    press_chat_part(&mut app, |p| *p == ChatPart::OpenAttachment(0));
+    assert_eq!(app.agents.chat.views["t66"].field.text(), "我的草稿");
+    assert!(
+        app.editor
+            .documents
+            .iter()
+            .any(|d| d.path.as_deref() == Some(path.as_path()))
+    );
+    assert_eq!(app.agents.chat.views["t66"].attachments.len(), 1);
+}
+
+#[test]
+fn chat_loads_earlier_messages_and_preserves_scroll_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    std::fs::write(dir.path().join("projects/-repo/aaaa-1111.jsonl"), "").unwrap();
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_owned()]);
+    write_claude_session(dir.path(), 4242, &vec![CHAT[0]; 605]);
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_owned()]);
+    paint(&mut app);
+    let view = app.shown_chat_view_mut().unwrap();
+    assert!(view.truncated);
+    assert_eq!(view.rows.len(), 600);
+    view.scroll_to(0.);
+    paint(&mut app);
+    let first = app.shown_chat_view().unwrap().painted_rows[0];
+    press_chat_part(&mut app, |p| *p == ChatPart::Earlier);
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_owned()]);
+    paint(&mut app);
+    let view = app.shown_chat_view().unwrap();
+    assert!(!view.truncated);
+    assert_eq!(view.rows.len(), 605);
+    let old = view
+        .painted_rows
+        .iter()
+        .find(|p| p.row_key == first.row_key)
+        .unwrap();
+    assert!((old.origin.1 - first.origin.1).abs() < 2.);
+}
+
+fn permission_fixture(dir: &std::path::Path, blocked: bool) -> App {
+    let mut app = chat_app(true, dir);
+    let hub = app.agents_hub();
+    let mut term = hub.borrow().registry().get("t66").unwrap().clone();
+    let status = term.status.as_mut().unwrap();
+    status.app = Some("codex".into());
+    status.state = if blocked { "blocked" } else { "idle" }.into();
+    status.kind = blocked.then_some(winc_agent::Kind::Permission);
+    hub.borrow_mut().replace_for_test(vec![term], 4);
+    hub.borrow_mut().simulate_replies = true;
+    app.use_test_catalog(vec![winc_agent::transcript::catalog::Model {
+        id: "gpt-6.3-astra".into(),
+        label: "GPT-6.3-Astra".into(),
+        description: String::new(),
+        efforts: vec![],
+        default_effort: None,
+    }]);
+    app.edit_field(|f| f.insert("保留这条草稿"));
+    paint(&mut app);
+    app
+}
+
+const APPROVAL_SCREEN: &str = "Would you like to run the following command?\nEnvironment: local\nReason: Test approval UI with pwd?\n$ pwd\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for commands that start with `pwd` (p)\n  3. No, and tell Codex what to do differently (esc)\nPress enter to confirm or esc to cancel";
+const MODE_SCREEN: &str = "Update Model Permissions\n› 1. Ask for approval (current)  Read and edit workspace files\n  2. Approve for me              Only ask for actions detected as potentially unsafe\n  3. Full Access                 Use with caution\n  4. Read Only                   Read workspace files\nenter select · esc back";
+
+#[test]
+fn codex_permission_popup_checks_cursor_before_submit() {
+    use winc_agent::RpcRequest;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = permission_fixture(dir.path(), false);
+    let hub = app.agents_hub();
+    let last = || {
+        hub.borrow()
+            .sent_requests_for_test()
+            .last()
+            .unwrap()
+            .clone()
+    };
+    let press = |app: &mut App, part| press_chat_part(app, |p| *p == part);
+    press(&mut app, ChatPart::PermissionMenu);
+    assert!(matches!(last(),RpcRequest::Send{text,..} if text=="/permissions"));
+    app.permission_reply_for_test(None);
+    assert!(matches!(last(), RpcRequest::Read { lines: Some(0), .. }));
+    app.permission_reply_for_test(Some(MODE_SCREEN));
+    paint(&mut app);
+    shoot_if_asked(&mut app, "codex-permissions");
+    press(&mut app, ChatPart::PermissionOption(3));
+    press(&mut app, ChatPart::PermissionSubmit);
+    assert!(matches!(last(), RpcRequest::Read { .. }));
+    app.permission_reply_for_test(Some(MODE_SCREEN));
+    assert!(matches!(last(),RpcRequest::Keys{keys,..} if keys==["down","down","down"]));
+    app.permission_reply_for_test(None);
+    assert!(matches!(last(), RpcRequest::Read { .. }));
+    app.permission_reply_for_test(Some(
+        &MODE_SCREEN.replace("› 1.", "  1.").replace("  4.", "› 4."),
+    ));
+    assert!(matches!(last(),RpcRequest::Keys{keys,..} if keys==["enter"]));
+    app.permission_reply_for_test(None);
+    app.permission_reply_for_test(Some(
+        "Permission selection requested: Read Only\n? for shortcuts",
+    ));
+    let view = app.shown_chat_view().unwrap();
+    assert!(view.permissions.dialog.is_none());
+    assert_eq!(view.permissions.current, Some("read-only"));
+    assert_eq!(view.field.text(), "保留这条草稿");
+}
+
+#[test]
+fn codex_permission_prompt_rejects_changed_command_and_supports_cancel() {
+    use winc_agent::RpcRequest;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = permission_fixture(dir.path(), true);
+    let hub = app.agents_hub();
+    let last = || {
+        hub.borrow()
+            .sent_requests_for_test()
+            .last()
+            .unwrap()
+            .clone()
+    };
+    let press = |app: &mut App, part| press_chat_part(app, |p| *p == part);
+    app.permission_tick_for_test();
+    assert!(matches!(last(), RpcRequest::Read { .. }));
+    app.permission_reply_for_test(Some(APPROVAL_SCREEN));
+    paint(&mut app);
+    shoot_if_asked(&mut app, "codex-approval");
+    press(&mut app, ChatPart::PermissionOption(0));
+    press(&mut app, ChatPart::PermissionSubmit);
+    app.permission_reply_for_test(Some(&APPROVAL_SCREEN.replace("pwd", "ls")));
+    assert!(matches!(last(), RpcRequest::Read { .. }));
+    paint(&mut app);
+    press(&mut app, ChatPart::PermissionRetry);
+    app.permission_reply_for_test(Some(APPROVAL_SCREEN));
+    paint(&mut app);
+    press(&mut app, ChatPart::PermissionCancel);
+    app.permission_reply_for_test(Some(APPROVAL_SCREEN));
+    assert!(matches!(last(),RpcRequest::Keys{keys,..} if keys==["esc"]));
+    app.permission_reply_for_test(None);
+    assert!(app.shown_chat_view().unwrap().permissions.dialog.is_none());
+}
+
+#[test]
+fn chat_tasks_follow_transcript_and_keep_visibility_per_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    let mut lines = CHAT.to_vec();
+    lines.push(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","id":"t1","input":{"todos":[{"content":"定位启动卡顿的来源","status":"completed"},{"content":"把配置文件读取移到后台线程","status":"in_progress"},{"content":"验证启动时间和窗口切换","status":"pending"}]}}]}}"#);
+    write_claude_session(dir.path(), 4242, &lines);
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_owned()]);
+    paint(&mut app);
+    let view = app.shown_chat_view().unwrap();
+    assert_eq!(view.tasks.rows.len(), 3);
+    assert_eq!(view.tasks.bounds.x, view.composer_rect.x);
+    assert_eq!(view.tasks.bounds.w, app.layout.editor.w - 32.);
+    let h = view.tasks.bounds.h;
+    shoot_if_asked(&mut app, "agent-tasks");
+    press_chat_part(&mut app, |p| *p == ChatPart::FoldTasks);
+    assert!(app.shown_chat_view().unwrap().tasks.bounds.h < h);
+    press_chat_part(&mut app, |p| *p == ChatPart::HideTasks);
+    assert!(app.shown_chat_view().unwrap().tasks.hidden);
+    lines.push(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","id":"t2","input":{"todos":[{"content":"验证完成","status":"completed"}]}}]}}"#);
+    write_claude_session(dir.path(), 4242, &lines);
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_owned()]);
+    paint(&mut app);
+    assert!(app.shown_chat_view().unwrap().tasks.hidden);
+    press_chat_part(&mut app, |p| *p == ChatPart::ToggleTasks);
+    let tasks = &app.shown_chat_view().unwrap().tasks;
+    assert!(!tasks.hidden && !tasks.folded);
+    assert_eq!(
+        tasks.rows[0].status,
+        winc_agent::transcript::TaskStatus::Done
+    );
+}
+
+#[test]
+fn codex_permission_allow_once_and_deny_require_one_confirmed_submit() {
+    use winc_agent::RpcRequest;
+    for choice in [0, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = permission_fixture(dir.path(), true);
+        let hub = app.agents_hub();
+        app.permission_tick_for_test();
+        app.permission_reply_for_test(Some(APPROVAL_SCREEN));
+        paint(&mut app);
+        press_chat_part(&mut app, |p| *p == ChatPart::PermissionOption(choice));
+        press_chat_part(&mut app, |p| *p == ChatPart::PermissionSubmit);
+        app.press_chat("t66", ChatPart::PermissionSubmit);
+        app.submit_chat();
+        assert_eq!(hub.borrow().sent_requests_for_test().len(), 2);
+        app.permission_reply_for_test(Some(APPROVAL_SCREEN));
+        if choice == 2 {
+            let moved = APPROVAL_SCREEN.replace("› 1.", "  1.").replace("  3.", "› 3.");
+            assert!(matches!(hub.borrow().sent_requests_for_test().last(),
+                Some(RpcRequest::Keys { keys, .. }) if keys == &["down", "down"]));
+            app.permission_reply_for_test(None);
+            app.permission_reply_for_test(Some(&moved));
+        }
+        assert!(matches!(hub.borrow().sent_requests_for_test().last(),
+            Some(RpcRequest::Keys { keys, .. }) if keys == &["enter"]));
+        app.permission_reply_for_test(None);
+        let view = app.shown_chat_view().unwrap();
+        assert!(view.permissions.dialog.is_none());
+        assert_eq!(view.field.text(), "保留这条草稿");
+    }
+}
+
+#[test]
+fn codex_permission_replaced_request_never_receives_old_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = permission_fixture(dir.path(), true);
+    let hub = app.agents_hub();
+    app.permission_tick_for_test();
+    app.permission_reply_for_test(Some(APPROVAL_SCREEN));
+    app.press_chat("t66", ChatPart::PermissionClose);
+    app.permission_tick_for_test();
+    assert!(app.shown_chat_view().unwrap().permissions.dialog.is_none());
+    app.press_chat("t66", ChatPart::ReviewPrompt);
+    app.permission_reply_for_test(Some(APPROVAL_SCREEN));
+    app.press_chat("t66", ChatPart::PermissionOption(0));
+    app.press_chat("t66", ChatPart::PermissionSubmit);
+    let mut term = hub.borrow().registry().get("t66").unwrap().clone();
+    term.status_ms = Some(term.status_ms.unwrap_or_default() + 1);
+    hub.borrow_mut().replace_for_test(vec![term], 5);
+    app.permission_reply_for_test(Some(APPROVAL_SCREEN));
+    assert!(hub.borrow().sent_requests_for_test().iter().all(
+        |r| matches!(r, winc_agent::RpcRequest::Read { .. })
+    ));
+}
+
+#[test]
+fn codex_permission_close_during_load_only_escapes_verified_menu() {
+    use winc_agent::RpcRequest;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = permission_fixture(dir.path(), false);
+    app.press_chat("t66", ChatPart::PermissionMenu);
+    app.press_chat("t66", ChatPart::PermissionClose);
+    app.permission_reply_for_test(None);
+    app.permission_reply_for_test(Some(MODE_SCREEN));
+    app.permission_reply_for_test(Some(MODE_SCREEN));
+    let hub = app.agents_hub();
+    assert!(matches!(hub.borrow().sent_requests_for_test().last(),
+        Some(RpcRequest::Keys { keys, .. }) if keys == &["esc"]));
+    app.permission_reply_for_test(None);
+    assert!(app.shown_chat_view().unwrap().permissions.dialog.is_none());
+}
+
+#[test]
+fn chat_tasks_reveal_current_step_and_scroll_separately_in_narrow_pane() {
+    use winc_agent::transcript::{Task, TaskStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    app.frame.renderer = Some(offscreen(&app, (640., 600.), SCALE));
+    app.relayout();
+    let tasks = &mut app.shown_chat_view_mut().unwrap().tasks;
+    tasks.rows = (0..18)
+        .map(|i| Task {
+            id: i.to_string(),
+            title: format!("第 {} 步，检查文件是否已同步", i + 1),
+            status: if i < 15 {
+                TaskStatus::Done
+            } else if i == 15 {
+                TaskStatus::Active
+            } else {
+                TaskStatus::Pending
+            },
+        })
+        .collect();
+    tasks.reveal = true;
+    paint(&mut app);
+    let view = app.shown_chat_view().unwrap();
+    let bounds = view.tasks.bounds;
+    assert_eq!(bounds.w, app.layout.editor.w - 32.);
+    assert!(view.tasks.scroll > 0.);
+    let previous = view.scroll;
+    shoot_if_asked(&mut app, "agent-tasks-narrow");
+    app.on_mouse_move(bounds.x + 80., bounds.y + 56.);
+    app.scroll_chat(false, -1000.);
+    paint(&mut app);
+    let view = app.shown_chat_view().unwrap();
+    assert_eq!(view.tasks.scroll, 0.);
+    assert_eq!(view.scroll, previous);
+    press_chat_part(&mut app, |p| *p == ChatPart::FoldTasks);
+    press_chat_part(&mut app, |p| *p == ChatPart::FoldTasks);
+    assert!(app.shown_chat_view().unwrap().tasks.scroll > 0.);
 }

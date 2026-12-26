@@ -5,11 +5,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
+use winc_agent::checkpoint::CheckpointStore;
 use winc_agent::{
     Client, ClientConfig, ClientEvent, ConnectionState, Machine, Registry, RequestId, RpcRequest,
-    RpcResponse,
+    RpcResponse, State,
 };
 
 use crate::app::UserEvent;
@@ -46,9 +48,13 @@ pub(crate) struct Hub {
     pub(crate) sticky_owners: HashMap<(String, u64), PathBuf>,
     /// 共享的工作树改动统计缓存与节流刷新器。
     pub(crate) changes: super::changes::ChangesCache,
+    /// Git shadow repo 代码快照存储（测试模式默认关闭以免触发真实 git）。
+    checkpoints: Option<Arc<CheckpointStore>>,
     /// 测试记录的已发起 RPC 请求（用于断言绝不发送 `terminal.kill`）。
     #[cfg(test)]
     sent_requests: Vec<RpcRequest>,
+    #[cfg(test)]
+    pub(crate) simulate_replies: bool,
 }
 
 impl Default for Hub {
@@ -70,8 +76,15 @@ impl Default for Hub {
             common_dir_ch: mpsc::channel(),
             sticky_owners: HashMap::new(),
             changes: super::changes::ChangesCache::default(),
+            checkpoints: if cfg!(test) {
+                None
+            } else {
+                CheckpointStore::default_local().map(Arc::new)
+            },
             #[cfg(test)]
             sent_requests: Vec::new(),
+            #[cfg(test)]
+            simulate_replies: false,
         }
     }
 }
@@ -156,6 +169,28 @@ impl Hub {
         self.state = ConnectionState::Off;
     }
 
+    /// 返回共享的代码快照存储（若可用）。
+    pub(crate) fn checkpoints(&self) -> Option<Arc<CheckpointStore>> {
+        self.checkpoints.clone()
+    }
+
+    /// 供测试注入隔离的临时目录快照存储。
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn set_checkpoints_for_test(&mut self, store: Arc<CheckpointStore>) {
+        self.checkpoints = Some(store);
+    }
+
+    /// 在后台线程异步拍摄指定目录的代码快照（失败静默，不打断界面）。
+    pub(crate) fn snapshot_cwd(&self, cwd: PathBuf, terminal: String) {
+        let Some(store) = self.checkpoints.clone() else {
+            return;
+        };
+        winc_editor::background::spawn_blocking(move || {
+            let _ = store.snapshot_for_session(&cwd, terminal);
+        });
+    }
+
     /// 取出后台客户端攒下的全部事件以及后台 `common_dir` / 改动行数查询结果；返回界面内容是否发生变化。
     pub(crate) fn drain(&mut self) -> bool {
         let mut changed = false;
@@ -214,10 +249,40 @@ impl Hub {
                     {
                         refresh_needed = true;
                     }
+                    let status_addr = match &*event {
+                        winc_agent::Event::Status { address, .. } => Some(address.clone()),
+                        _ => None,
+                    };
+                    let prev_state = status_addr
+                        .as_deref()
+                        .and_then(|addr| self.registry.get(addr))
+                        .map(winc_agent::Terminal::state);
                     let title = matches!(*event, winc_agent::Event::Title { .. });
                     if self.registry.apply(*event, seq) {
                         changed = true;
                         self.diff_stale |= !title;
+                        if let Some(addr) = status_addr
+                            && let Some(term) = self.registry.get(&addr)
+                            && winc_agent::tree::is_local(&addr)
+                            && winc_agent::describe::chat_agent(term).is_some()
+                        {
+                            let from = prev_state.unwrap_or(State::Unreported);
+                            let to = term.state();
+                            let enter_work = !matches!(from, State::Working | State::Blocked(_))
+                                && to == State::Working;
+                            let leave_work = matches!(from, State::Working | State::Blocked(_))
+                                && matches!(to, State::Idle | State::Done);
+                            if enter_work || leave_work {
+                                let cwd = term
+                                    .foreground
+                                    .as_ref()
+                                    .map_or_else(|| term.cwd.clone(), |f| f.cwd.clone());
+                                self.snapshot_cwd(
+                                    cwd,
+                                    format!("terminal/{addr}/{}", term.created_ms),
+                                );
+                            }
+                        }
                     }
                 }
                 ClientEvent::Response { id, result } => {
@@ -260,6 +325,10 @@ impl Hub {
     pub(crate) fn request(&mut self, owner: Owner, req: RpcRequest) -> Option<RequestId> {
         #[cfg(test)]
         self.sent_requests.push(req.clone());
+        #[cfg(test)]
+        if self.simulate_replies {
+            return Some(self.sent_requests.len() as RequestId);
+        }
         let id = self.client.as_ref()?.request(req)?;
         self.pending_rpc.insert(id, owner);
         Some(id)

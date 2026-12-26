@@ -126,10 +126,11 @@ macOS 上的应用由系统启动，不继承 shell 的环境变量；需要保�
 
 ## 从源代码构建
 
-需要 Rust 1.99.1，`rust-toolchain.toml` 会自动选用工具链。
+需要 Rust 1.99.1，`rust-toolchain.toml` 会自动选用工具链。终端和 Agent 会话依赖同目录下的 `winc-pty`，更新源码后请一起构建两个程序。
 
 ```bash
-cargo run --release                 # 构建并运行
+cargo build --release -p winc -p winc-pty
+cargo run --release                 # 启动
 cargo run --release -- <路径>        # 打开文件或目录
 ```
 

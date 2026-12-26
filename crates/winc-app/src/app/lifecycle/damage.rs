@@ -56,7 +56,12 @@ impl Parts {
 
 fn union(a: Rect, b: Rect) -> Rect {
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-    Rect::new(x, y, a.right().max(b.right()) - x, a.bottom().max(b.bottom()) - y)
+    Rect::new(
+        x,
+        y,
+        a.right().max(b.right()) - x,
+        a.bottom().max(b.bottom()) - y,
+    )
 }
 
 /// 一个终端最近一次画在哪里，用于判断新的输出要重画哪些行。
@@ -197,7 +202,10 @@ impl App {
         if t.find.is_some() || t.crashed || t.error.is_some() || !self.ime.preedit.is_empty() {
             return None;
         }
-        let tab = t.shown_tabs().flat_map(|tab| tab.panes()).find(|tab| tab.id == id)?;
+        let tab = t
+            .shown_tabs()
+            .flat_map(|tab| tab.panes())
+            .find(|tab| tab.id == id)?;
         if tab.ended.is_some() {
             return None;
         }
@@ -257,8 +265,8 @@ impl App {
             return;
         }
         let mut rects = self.frame.incremental.spin_rects.borrow_mut();
-        let column = (rects.iter_mut())
-            .find(|r| (r.x - rect.x).abs() < 0.5 && (r.w - rect.w).abs() < 0.5);
+        let column =
+            (rects.iter_mut()).find(|r| (r.x - rect.x).abs() < 0.5 && (r.w - rect.w).abs() < 0.5);
         if let Some(column) = column {
             let (top, bottom) = (column.y.min(rect.y), column.bottom().max(rect.bottom()));
             *column = Rect::new(column.x, top, column.w, bottom - top);

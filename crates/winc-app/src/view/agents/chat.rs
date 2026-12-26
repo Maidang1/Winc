@@ -4,6 +4,10 @@
 //! 用于发送按钮和链接。
 
 mod composer;
+mod permissions;
+mod picker;
+mod rewind;
+mod tasks;
 
 use std::sync::Arc;
 
@@ -18,22 +22,26 @@ use super::shell::WorkbenchChrome;
 use super::sidebar::{draw_soft_spinner, spinner_rect};
 use super::{draw_rounded_border, truncate_text};
 use crate::app::agents::AgentTarget;
+use crate::app::agents::chat::cite::{CiteRole, PaintedRow, split_user_cites};
 use crate::app::agents::chat::{Block, ChatPart, ChatView, Phase, ToolKind, blocks, last_of_turn};
 use crate::app::{App, Hover};
 use crate::icons::{self, Direction};
-use crate::view::markdown_layout::{CODE_HEADER, Look, draw_layout, layout_document, layout_plain};
+use crate::view::markdown_layout::{
+    CODE_HEADER, Look, draw_layout, draw_layout_highlighted, layout_document, layout_plain,
+};
 use crate::view::{
     CachedMdLayout, ScrollArea, center, fade_along, ui_baseline, ui_text, ui_text_small,
 };
 
-/// 正文一栏的最大宽度（逻辑像素）。
-const COLUMN: f32 = 760.0;
-/// 正文离两侧的最小距离（逻辑像素）。
-const SIDE: f32 = 24.0;
+/// 消息、任务和输入框共用面板的全部可用宽度，两边与底部留白一致。
+const SIDE: f32 = 16.0;
 /// 用户消息气泡的内边距（逻辑像素）。
 const BUBBLE: (f32, f32) = (14.0, 9.0);
 /// 用户的消息超过几行时折叠，以及折叠后显示几行。
 const FOLD_LINES: (f32, f32) = (12.0, 8.0);
+/// 用户气泡内每张引用卡片的高度与间距（逻辑像素）。
+const CITE_CARD_H: f32 = 26.0;
+const CITE_CARD_GAP: f32 = 5.0;
 /// 工具调用一行的高度（逻辑像素）。
 const TOOL_H: f32 = 26.0;
 /// 回复下方一排按钮、气泡下方说明的高度（逻辑像素）。
@@ -85,19 +93,38 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) -> bool {
     let mut view = app.agents.chat.views.remove(&address).unwrap_or_default();
     let area = app.layout.editor;
     frame.surface(area, paint.palette.editor_bg);
-    let width = (area.w - SIDE * 2.0).clamp(0.0, COLUMN).floor();
-    let column = Rect::new(
-        (area.x + (area.w - width) / 2.0).round(),
-        area.y,
-        width,
-        area.h,
-    );
+    let width = (area.w - SIDE * 2.0).max(0.0);
+    let column = Rect::new(area.x + SIDE, area.y, width, area.h);
     if width > 60.0 && area.h > 120.0 {
         let top = composer::draw_composer(app, frame, column, &paint, &mut view);
+        let top = tasks::draw(app, frame, &paint, &mut view.tasks, column, top);
         let list = Rect::new(area.x, area.y, area.w, (top - 4.0 - area.y).max(0.0));
         draw_list(app, frame, list, column, &paint, &mut view);
-        composer::draw_popup(app, frame, column, &paint, &view);
+        draw_selection_bar(app, frame, list, column, &paint, &view);
+        if let Some(menu) = &mut view.picker {
+            let anchor = app
+                .hits
+                .agents
+                .iter()
+                .rev()
+                .find_map(|(rect, target)| match target {
+                    AgentTarget::Chat { address: a, part }
+                        if *part == menu.kind.button() && a == &address =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(view.composer_rect);
+            picker::draw(app, frame, &paint, menu, anchor);
+        } else {
+            composer::draw_popup(app, frame, column, &paint, &view);
+        }
     }
+    if let Some(dialog) = &mut view.permissions.dialog {
+        permissions::draw(app, frame, &paint, dialog, view.composer_rect);
+    }
+    rewind::draw_dialog(app, frame, area, &paint);
     app.agents.chat.views.insert(address, view);
     true
 }
@@ -140,6 +167,24 @@ impl Paint<'_> {
             let color = if hovered { p.text } else { p.text_dim };
             icons::copy(frame, center(at), color, clip);
         }
+    }
+
+    /// 24×24 的回复按钮。
+    fn reply_button(
+        &self,
+        app: &mut App,
+        frame: &mut Frame<'_>,
+        at: Rect,
+        index: usize,
+        clip: Rect,
+    ) {
+        let hovered = button(app, at.intersect(clip), self.target(ChatPart::Reply(index)));
+        if hovered {
+            frame.rect_clipped(at, 6.0, self.chrome.wash2, clip);
+        }
+        let p = &*self.palette;
+        let color = if hovered { p.text } else { p.text_dim };
+        icons::reply(frame, center(at), color, clip);
     }
 
     /// 转动的图标，之后只重画这一小块。
@@ -231,7 +276,31 @@ fn draw_notice(
     ui_text_small(frame, app, open.x + 12.0, open, label, p.text, bar);
 
     let x = mark.right() + 10.0;
-    let clip = Rect::new(x, bar.y, (open.x - 12.0 - x).max(0.0), bar.h);
+    let mut end = open.x;
+    if blocked
+        && bar.w > 320.
+        && view.attached()
+        && app
+            .agents_hub()
+            .borrow()
+            .registry()
+            .get(paint.address)
+            .is_some_and(|t| !matches!(t.state(), State::Blocked(Some(winc_agent::Kind::Auth))))
+    {
+        let label = t!("agents-perm-respond");
+        let w = frame.measure(small, label) + 22.;
+        let rect = Rect::new(open.x - w - 6., open.y, w, open.h);
+        let hover = button(app, rect, paint.target(ChatPart::ReviewPrompt));
+        frame.rect_clipped(
+            rect,
+            7.,
+            p.accent.alpha(if hover { 0.22 } else { 0.13 }),
+            bar,
+        );
+        ui_text_small(frame, app, rect.x + 11., rect, label, p.accent, bar);
+        end = rect.x;
+    }
+    let clip = Rect::new(x, bar.y, (end - 12.0 - x).max(0.0), bar.h);
     let font = Font::ui(app.fonts.ui).weight(FontWeight::MEDIUM);
     let title = truncate_text(frame, font, &title, clip.w);
     let baseline = ui_baseline(app, bar, app.fonts.ui);
@@ -269,6 +338,11 @@ fn draw_list(
     }
     let p = &*paint.palette;
     view.list = list;
+    let record = !app.frame.incremental.partial;
+    if record {
+        view.painted_rows.clear();
+        view.row_tops.clear();
+    }
     if view.rows.is_empty() && view.outgoing.is_empty() {
         view.content_h = 0.0;
         draw_empty(app, frame, list, column.w, paint, view.phase);
@@ -283,6 +357,9 @@ fn draw_list(
     for (at, block) in all.iter().enumerate() {
         y += gap(view, before, block);
         let h = block_height(app, frame, column.w, (&all, at), paint, view);
+        if record && let Block::Row(index) = *block {
+            view.row_tops.insert(row_key(view, index), (y, h));
+        }
         places.push((y, h));
         y += h;
         before = Some(block);
@@ -325,6 +402,9 @@ fn draw_list(
     if thinking {
         y = status + TOOL_H;
     }
+    if std::mem::take(&mut view.prepended) && !view.stick {
+        view.scroll += (y + 24.0 - view.content_h).max(0.);
+    }
     view.content_h = y + 24.0;
     let max = (view.content_h - list.h).max(0.0);
     view.scroll = if view.stick {
@@ -339,7 +419,10 @@ fn draw_list(
     frame.within(list, |frame| {
         if view.truncated {
             let row = Rect::new(column.x, origin + 18.0, column.w, 20.0);
-            divider(app, frame, row, t!("agents-chat-truncated"), paint, list);
+            if button(app, row.intersect(list), paint.target(ChatPart::Earlier)) {
+                frame.rect_clipped(row, 6.0, paint.chrome.wash2, list);
+            }
+            divider(app, frame, row, t!("agents-chat-earlier"), paint, list);
         }
         for (at, &(top, h)) in places.iter().enumerate() {
             if origin + top + h < list.y || origin + top > list.bottom() {
@@ -479,7 +562,7 @@ fn gap(view: &ChatView, before: Option<&Block>, block: &Block) -> f32 {
 
 /// 气泡里文字的最大宽度。
 fn bubble_room(column: f32) -> f32 {
-    (column * 0.8 - BUBBLE.0 * 2.0).max(24.0)
+    (column - BUBBLE.0 * 2.0).max(24.0)
 }
 
 /// 消息第 `index` 行的键：内容不变时地址不变。
@@ -546,8 +629,24 @@ fn block_height(
         };
     }
     if matches!(&*row.item, ChatItem::User(_)) {
-        let text = folded_height(view, index, layout).map_or(layout.height, |h| h + ACTION_H);
-        text + BUBBLE.1 * 2.0
+        let mut extra_h = 0.0;
+        let text_h = if let ChatItem::User(raw) = &*row.item {
+            let (quotes, body) = split_user_cites(raw);
+            if !quotes.is_empty() {
+                if !(view.body_layouts.get(&key)).is_some_and(|l| l.fits(room, app.fonts.ui)) {
+                    let body_layout = layout_plain(app, frame, room, &body);
+                    view.body_layouts.insert(key, body_layout);
+                }
+                extra_h = quotes.len() as f32 * (CITE_CARD_H + CITE_CARD_GAP) + 2.0;
+                let body_layout = &view.body_layouts[&key];
+                folded_height(view, index, body_layout).map_or(body_layout.height, |h| h + ACTION_H)
+            } else {
+                folded_height(view, index, layout).map_or(layout.height, |h| h + ACTION_H)
+            }
+        } else {
+            layout.height
+        };
+        text_h + extra_h + BUBBLE.1 * 2.0 + ACTION_H
     } else if last_of_turn(&view.rows, all, at, paint.working) {
         layout.height + 6.0 + ACTION_H
     } else {
@@ -563,7 +662,7 @@ fn draw_block(
     list: Rect,
     (all, block): (&[Block], usize),
     paint: &Paint<'_>,
-    view: &ChatView,
+    view: &mut ChatView,
 ) {
     let index = match &all[block] {
         Block::Tools { range, key } => {
@@ -572,27 +671,197 @@ fn draw_block(
         Block::Row(index) => *index,
     };
     let p = &*paint.palette;
-    let layout = view.layouts.get(&row_key(view, index));
-    match (&*view.rows[index].item, layout) {
-        (ChatItem::User(_), Some(layout)) => {
-            draw_bubble(app, frame, at, layout, paint, list);
-            if folded_height(view, index, layout).is_none() {
+    let key = row_key(view, index);
+    let record = !app.frame.incremental.partial;
+    let now = std::time::Instant::now();
+    let sel_range = view
+        .selection
+        .as_ref()
+        .filter(|s| s.row_key == key && !s.is_empty())
+        .map(|s| s.range());
+    let flash_range = view
+        .cite_flash
+        .as_ref()
+        .filter(|f| f.row_key == key)
+        .map(|f| (f.range.clone(), f.alpha(now)))
+        .filter(|(_, a)| *a > 0.01);
+    let item = Arc::clone(&view.rows[index].item);
+    match &*item {
+        ChatItem::User(raw) => {
+            let (quotes, _) = split_user_cites(raw);
+            let is_body = !quotes.is_empty() && view.body_layouts.contains_key(&key);
+            let Some(layout) = view.layout_for_row(key, is_body) else {
                 return;
-            }
-            let key = row_key(view, index);
-            let label = if view.open.contains(&key) {
-                t!("agents-chat-less")
-            } else {
-                t!("agents-chat-more")
             };
-            let x = at.right() - layout.width - BUBBLE.0;
-            let row = Rect::new(x, at.bottom() - BUBBLE.1 - 22.0, layout.width, 22.0);
-            let hovered = button(app, row.intersect(list), paint.target(ChatPart::Fold(key)));
-            let color = if hovered { p.text } else { p.text_muted };
-            ui_text_small(frame, app, x, row, label, color, list);
+            let bubble_h = (at.h - ACTION_H).max(0.0);
+            let cite_h = if quotes.is_empty() {
+                0.0
+            } else {
+                quotes.len() as f32 * (CITE_CARD_H + CITE_CARD_GAP) + 2.0
+            };
+            let bubble_w = if quotes.is_empty() {
+                layout.width + BUBBLE.0 * 2.0
+            } else {
+                bubble_room(at.w).min(layout.width.max(220.0)) + BUBBLE.0 * 2.0
+            };
+            let bubble = Rect::new(at.right() - bubble_w, at.y, bubble_w, bubble_h);
+            frame.rect_clipped(bubble, 14.0, paint.chrome.wash2, list);
+
+            let mut text_y = bubble.y + BUBBLE.1;
+            if !quotes.is_empty() {
+                let small = Font::ui(app.fonts.ui_small);
+                for (ci, quote) in quotes.iter().enumerate() {
+                    let card = Rect::new(
+                        bubble.x + BUBBLE.0 - 4.0,
+                        text_y - 2.0,
+                        (bubble.w - BUBBLE.0 * 2.0 + 8.0).max(20.0),
+                        CITE_CARD_H,
+                    );
+                    let hovered = button(
+                        app,
+                        card.intersect(list),
+                        paint.target(ChatPart::JumpCite(index, ci)),
+                    );
+                    frame.rect_clipped(
+                        card,
+                        6.0,
+                        if hovered {
+                            paint.chrome.wash2
+                        } else {
+                            p.editor_bg.alpha(if p.dark { 0.45 } else { 0.65 })
+                        },
+                        list,
+                    );
+                    frame.rect_clipped(
+                        Rect::new(card.x + 5.0, card.y + 5.0, 2.0, card.h - 10.0),
+                        1.0,
+                        p.accent.alpha(0.7),
+                        list,
+                    );
+                    let one_line = quote
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty())
+                        .unwrap_or("");
+                    let shown = truncate_text(frame, small, one_line, (card.w - 18.0).max(0.0));
+                    ui_text_small(frame, app, card.x + 12.0, card, &shown, p.text_muted, list);
+                    text_y += CITE_CARD_H + CITE_CARD_GAP;
+                }
+                text_y += 2.0;
+            }
+            let hidden = (text_y - bubble.y) + layout.height + BUBBLE.1 - bubble.h;
+            let text_h = if hidden > 0.0 {
+                (bubble.bottom() - BUBBLE.1 - ACTION_H - text_y).max(0.0)
+            } else {
+                layout.height
+            };
+            let text_rect = Rect::new(bubble.x, text_y, bubble_w, text_h);
+            let origin = (bubble.x + BUBBLE.0, text_y);
+            let clip = text_rect.intersect(list);
+            frame.within(clip, |frame| {
+                draw_layout_highlighted(
+                    app,
+                    frame,
+                    origin,
+                    layout,
+                    clip,
+                    sel_range.clone(),
+                    flash_range.clone(),
+                );
+            });
+            let layout_width = layout.width;
+            let folded = folded_height(view, index, layout).is_some();
+            if record {
+                view.painted_rows.push(PaintedRow {
+                    index,
+                    row_key: key,
+                    is_body_layout: is_body,
+                    role: CiteRole::User,
+                    origin,
+                    clip,
+                });
+            }
+            if folded {
+                let label = if view.open.contains(&key) {
+                    t!("agents-chat-less")
+                } else {
+                    t!("agents-chat-more")
+                };
+                let x = bubble.x + BUBBLE.0;
+                let row = Rect::new(x, bubble.bottom() - BUBBLE.1 - 22.0, layout_width, 22.0);
+                let hovered = button(app, row.intersect(list), paint.target(ChatPart::Fold(key)));
+                let color = if hovered { p.text } else { p.text_muted };
+                ui_text_small(frame, app, x, row, label, color, list);
+            }
+            let _ = cite_h;
+            // 用户气泡下方靠右操作条：复制 + 回复 + 编辑重发 + 回退到这里。
+            let act_y = bubble.bottom() + 2.0;
+            let rewind_rect = Rect::new(bubble.right() - 24.0, act_y, 24.0, 24.0);
+            let edit_rect = Rect::new(rewind_rect.x - 26.0, act_y, 24.0, 24.0);
+            let reply_rect = Rect::new(edit_rect.x - 26.0, act_y, 24.0, 24.0);
+            let copy_rect = Rect::new(reply_rect.x - 26.0, act_y, 24.0, 24.0);
+            let copy_part = ChatPart::Copy(index);
+            paint.copy_button(
+                app,
+                frame,
+                copy_rect,
+                copy_part,
+                view.copied(copy_part),
+                list,
+            );
+            paint.reply_button(app, frame, reply_rect, index, list);
+            let edit_hov = button(
+                app,
+                edit_rect.intersect(list),
+                paint.target(ChatPart::EditResend(index)),
+            );
+            if edit_hov {
+                frame.rect_clipped(edit_rect, 6.0, paint.chrome.wash2, list);
+            }
+            icons::pencil(
+                frame,
+                center(edit_rect),
+                if edit_hov { p.text } else { p.text_dim },
+                list,
+            );
+            let rw_hov = button(
+                app,
+                rewind_rect.intersect(list),
+                paint.target(ChatPart::OpenRewind(Some(index))),
+            );
+            if rw_hov {
+                frame.rect_clipped(rewind_rect, 6.0, paint.chrome.wash2, list);
+            }
+            icons::rollback(
+                frame,
+                center(rewind_rect),
+                if rw_hov { p.text } else { p.text_dim },
+                list,
+            );
         }
-        (ChatItem::Assistant(_), Some(layout)) => {
-            draw_layout(app, frame, (at.x, at.y), layout, list);
+        ChatItem::Assistant(_) => {
+            let Some(layout) = view.layouts.get(&key) else {
+                return;
+            };
+            draw_layout_highlighted(
+                app,
+                frame,
+                (at.x, at.y),
+                layout,
+                list,
+                sel_range,
+                flash_range,
+            );
+            if record {
+                view.painted_rows.push(PaintedRow {
+                    index,
+                    row_key: key,
+                    is_body_layout: false,
+                    role: CiteRole::Assistant,
+                    origin: (at.x, at.y),
+                    clip: list,
+                });
+            }
             for (n, (header, _)) in layout.codes.iter().enumerate() {
                 let header = Rect::new(at.x + header.x, at.y + header.y, header.w, CODE_HEADER);
                 if header.bottom() < list.y || header.y > list.bottom() {
@@ -607,34 +876,116 @@ fn draw_block(
                 let copy = Rect::new(at.x - 6.0, at.y + layout.height + 6.0, 24.0, 24.0);
                 let part = ChatPart::Copy(index);
                 paint.copy_button(app, frame, copy, part, view.copied(part), list);
+                let reply = Rect::new(copy.right() + 2.0, copy.y, 24.0, 24.0);
+                paint.reply_button(app, frame, reply, index, list);
             }
         }
-        (ChatItem::Interrupted, _) => {
+        ChatItem::Interrupted => {
             divider(app, frame, at, t!("agents-chat-interrupted"), paint, list);
         }
-        (ChatItem::Compacted, _) => {
+        ChatItem::Compacted => {
             compacted_pill(app, frame, at, t!("agents-chat-compacted"), paint, list);
         }
-        (ChatItem::Thinking(text), layout) => {
-            draw_thinking(
-                app,
-                frame,
-                at,
-                row_key(view, index),
-                text,
-                layout,
-                paint,
-                view,
-                list,
-            );
+        ChatItem::Thinking(text) => {
+            let layout = view.layouts.get(&key);
+            draw_thinking(app, frame, at, key, text, layout, paint, view, list);
         }
-        (ChatItem::Error(text), _) => {
+        ChatItem::Error(text) => {
             let small = Font::ui(app.fonts.ui_small);
             let text = truncate_text(frame, small, text, at.w);
             ui_text_small(frame, app, at.x, at, &text, paint.palette.error, list);
         }
-        _ => {}
+        ChatItem::Tool { .. } => {}
     }
+}
+
+/// 选中消息文字后显示的浮动引用条。
+fn draw_selection_bar(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    list: Rect,
+    column: Rect,
+    paint: &Paint<'_>,
+    view: &ChatView,
+) {
+    if app.selecting_chat_text() {
+        return;
+    }
+    let Some(sel) = &view.selection else {
+        return;
+    };
+    if sel.is_empty() {
+        return;
+    }
+    let Some(painted) = view.painted_rows.iter().find(|p| p.row_key == sel.row_key) else {
+        return;
+    };
+    let Some(layout) = view.layout_for_row(painted.row_key, painted.is_body_layout) else {
+        return;
+    };
+    let rects = layout.selection_rects(sel.range());
+    if rects.is_empty() {
+        return;
+    }
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for r in rects {
+        min_x = min_x.min(painted.origin.0 + r.x);
+        min_y = min_y.min(painted.origin.1 + r.y);
+        max_x = max_x.max(painted.origin.0 + r.right());
+        max_y = max_y.max(painted.origin.1 + r.bottom());
+    }
+    if max_y < list.y || min_y > list.bottom() {
+        return;
+    }
+    let p = &*paint.palette;
+    let chrome = &paint.chrome;
+    let small = Font::ui(app.fonts.ui_small);
+    let quote_label = t!("agents-chat-quote");
+    let copy_label = t!("agents-chat-copy-selection");
+    let quote_w = 26.0 + frame.measure(small, quote_label).ceil() + 10.0;
+    let copy_w = 26.0 + frame.measure(small, copy_label).ceil() + 10.0;
+    let bar_w = quote_w + 1.0 + copy_w + 8.0;
+    let bar_h = 32.0;
+    let center_x = (min_x + max_x) / 2.0;
+    let x = (center_x - bar_w / 2.0).clamp(column.x, (column.right() - bar_w).max(column.x));
+    let y = if min_y - bar_h - 8.0 >= list.y + 4.0 {
+        min_y - bar_h - 8.0
+    } else {
+        (max_y + 8.0).min((list.bottom() - bar_h - 4.0).max(list.y + 4.0))
+    };
+    let bar = Rect::new(x.round(), y.round(), bar_w.round(), bar_h);
+    raised(frame, paint, bar, 9.0, chrome.line, app.layout.editor);
+
+    let q_rect = Rect::new(bar.x + 4.0, bar.y + 4.0, quote_w, bar_h - 8.0);
+    let q_hov = button(app, q_rect, paint.target(ChatPart::QuoteSelection));
+    if q_hov {
+        frame.rect_clipped(q_rect, 6.0, chrome.wash2, bar);
+    }
+    let q_ink = if q_hov { p.accent } else { p.text };
+    icons::quote(
+        frame,
+        (q_rect.x + 13.0, q_rect.y + q_rect.h / 2.0),
+        q_ink,
+        bar,
+    );
+    ui_text_small(frame, app, q_rect.x + 24.0, q_rect, quote_label, q_ink, bar);
+
+    let sep = Rect::new(q_rect.right(), bar.y + 8.0, 1.0, bar_h - 16.0);
+    frame.rect_clipped(sep, 0.0, chrome.line, bar);
+
+    let c_rect = Rect::new(sep.right(), bar.y + 4.0, copy_w, bar_h - 8.0);
+    let c_hov = button(app, c_rect, paint.target(ChatPart::CopySelection));
+    if c_hov {
+        frame.rect_clipped(c_rect, 6.0, chrome.wash2, bar);
+    }
+    let c_ink = if c_hov { p.text } else { p.text_muted };
+    icons::copy(
+        frame,
+        (c_rect.x + 13.0, c_rect.y + c_rect.h / 2.0),
+        c_ink,
+        bar,
+    );
+    ui_text_small(frame, app, c_rect.x + 24.0, c_rect, copy_label, c_ink, bar);
 }
 
 /// 用户的消息：靠右的气泡，`at` 的高度就是气泡的高度。

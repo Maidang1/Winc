@@ -2,8 +2,6 @@
 //!
 //! 工具名和参数换成 Claude Code 里对应的说法，界面只需要认识一套。
 
-use std::sync::Arc;
-
 use winc_config::Json;
 
 use super::{
@@ -217,6 +215,7 @@ impl Transcript {
         let id = text(item, "call_id");
         match (text(entry, "type"), text(item, "type")) {
             ("turn_context", _) => {
+                self.codex_context_end = self.current_line.byte_end;
                 let mut changed = false;
                 let model = text(item, "model");
                 if !model.is_empty() {
@@ -230,7 +229,8 @@ impl Transcript {
                 let sandbox = item.get("sandbox_policy").map_or("", |s| text(s, "type"));
                 let perm = match (approval, sandbox) {
                     ("never", "danger-full-access") => Some("bypassPermissions"),
-                    (_, "read-only") => Some("plan"),
+                    (_, "read-only") => Some("read-only"),
+                    _ if text(item, "approvals_reviewer") == "guardian_subagent" => Some("auto"),
                     (p, _) if !p.is_empty() => Some(p),
                     _ => None,
                 };
@@ -280,6 +280,10 @@ impl Transcript {
                     .collect();
                 !lines.is_empty() && self.push_thinking(&lines.join("\n"))
             }
+            ("event_msg", "plan_update" | "plan_updated" | "update_plan") => {
+                self.tasks.tool("update_plan", id, item);
+                true
+            }
             ("event_msg", "turn_aborted") => {
                 self.drop_running();
                 self.push(ChatItem::Interrupted)
@@ -301,7 +305,9 @@ impl Transcript {
             }
             // `wait` 只是等待还在运行的命令。
             ("response_item", "function_call") if text(item, "name") != "wait" => {
-                let (name, detail) = tool(text(item, "name"), &arguments(item.get("arguments")));
+                let args = arguments(item.get("arguments"));
+                self.tasks.tool(text(item, "name"), id, &args);
+                let (name, detail) = tool(text(item, "name"), &args);
                 self.start_tool(id, &name, detail)
             }
             ("response_item", "custom_tool_call") => {
@@ -398,6 +404,8 @@ impl Transcript {
                         "text" => self.push_reply(text(block, "text")),
                         "toolCall" => {
                             let args = arguments(block.get("arguments"));
+                            self.tasks
+                                .tool(text(block, "name"), text(block, "id"), &args);
                             let (name, detail) = tool(text(block, "name"), &args);
                             self.start_tool(text(block, "id"), &name, detail)
                         }
@@ -514,6 +522,7 @@ impl Transcript {
             let len = self.steps[at].1;
             self.steps.truncate(at);
             self.items.truncate(len);
+            self.metas.truncate(len);
             self.waiting.clear();
         }
         self.steps.push((step.index, self.items.len()));
@@ -574,10 +583,19 @@ impl Transcript {
     /// 处理从数据库读出的一项。
     pub(super) fn read_stored(&mut self, entry: database::Entry) {
         match entry {
+            database::Entry::Message { id, timestamp_ms } => {
+                self.current_line = super::LineCtx {
+                    id: Some(id),
+                    timestamp_ms,
+                    ..Default::default()
+                };
+            }
             database::Entry::Step(step) => {
                 self.read_step(Some(step));
             }
-            database::Entry::Item(item) => self.items.push(Arc::new(item)),
+            database::Entry::Item(item) => {
+                self.push(item);
+            }
             database::Entry::Meta { model, tokens } => {
                 if let Some(model) = model {
                     set_opt(&mut self.meta.model, &model);

@@ -3,10 +3,12 @@
 //! 本包只依赖 `winc-config`（使用 [`winc_config::Json`]），不依赖界面，也不引入 `serde` 或
 //! `tokio`，可以独立测试。
 
+pub mod checkpoint;
 pub mod client;
 pub mod describe;
 pub mod protocol;
 pub mod registry;
+pub mod rewind;
 pub mod transcript;
 pub mod tree;
 

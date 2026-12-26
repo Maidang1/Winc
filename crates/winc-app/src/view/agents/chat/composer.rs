@@ -18,6 +18,11 @@ use crate::view::{AREA_LINE, center, fields, ui_text_small};
 
 /// 附件缩略图条的高度（逻辑像素）。
 const STRIP_H: f32 = 62.0;
+/// 单张引用卡片的高度与间距（逻辑像素）。
+const CITE_ROW_H: f32 = 48.0;
+const CITE_GAP: f32 = 6.0;
+/// 输入框内同时完整展示的引用卡片数量上限（超出时显示计数提示）。
+const VISIBLE_CITES: usize = 3;
 /// 缩略图正方形边长（逻辑像素）。
 const THUMB: f32 = 52.0;
 /// 工具栏高度（逻辑像素）。
@@ -39,18 +44,28 @@ pub(super) fn draw_composer(
 ) -> f32 {
     let p = &*paint.palette;
     let chrome = &paint.chrome;
-    let focused = app.focus == Focus::AgentChat && !app.panes.drawing_background;
+    let focused = app.focus == Focus::AgentChat
+        && !app.panes.drawing_background
+        && view.picker.is_none()
+        && view.permissions.dialog.is_none();
     let (pad_x, pad_top) = (14.0, 11.0);
+    let shown_cites = view.cites.len().min(VISIBLE_CITES);
+    let cites_h = if shown_cites == 0 {
+        0.0
+    } else {
+        shown_cites as f32 * (CITE_ROW_H + CITE_GAP) + 2.0
+    };
     let strip_h = if view.attachments.is_empty() {
         0.0
     } else {
         STRIP_H
     };
     let text_w = (column.w - pad_x * 2.0 - 28.0).max(1.0);
-    let wrap = fields::wrap_ui_area(app, frame, text_w, &mut view.field, focused);
+    let main_focused = focused && view.active_cite_note.is_none();
+    let wrap = fields::wrap_ui_area(app, frame, text_w, &mut view.field, main_focused);
     let (min_lines, max_lines) = if view.expanded { (4, 16) } else { (1, 8) };
     let lines = wrap.lines().clamp(min_lines, max_lines) as f32;
-    let h = pad_top + strip_h + lines * AREA_LINE + BAR_H;
+    let h = pad_top + cites_h + strip_h + lines * AREA_LINE + BAR_H;
     let card = Rect::new(column.x, column.bottom() - h - 16.0, column.w, h);
     view.composer_rect = card;
 
@@ -74,11 +89,22 @@ pub(super) fn draw_composer(
         icons::expand(frame, center(expand_rect), expand_color, card);
     }
 
+    // 待发送引用卡片条。
+    if !view.cites.is_empty() {
+        let cite_area = Rect::new(
+            card.x + pad_x,
+            card.y + pad_top - 1.0,
+            (card.w - pad_x * 2.0 - 28.0).max(0.0),
+            cites_h,
+        );
+        draw_cites(app, frame, cite_area, view, paint, focused, card);
+    }
+
     // 附件缩略图条。
     if !view.attachments.is_empty() {
         let strip = Rect::new(
             card.x + pad_x,
-            card.y + pad_top - 1.0,
+            card.y + pad_top + cites_h - 1.0,
             (card.w - pad_x * 2.0 - 28.0).max(0.0),
             STRIP_H - 6.0,
         );
@@ -87,7 +113,7 @@ pub(super) fn draw_composer(
 
     let inner = Rect::new(
         card.x + pad_x,
-        card.y + pad_top + strip_h,
+        card.y + pad_top + cites_h + strip_h,
         text_w,
         lines * AREA_LINE,
     );
@@ -99,10 +125,10 @@ pub(super) fn draw_composer(
             &mut view.field,
             wrap,
             &t!("agents-chat-placeholder", name = paint.name),
-            focused,
+            main_focused,
         )
     });
-    // 整张卡片都能点进输入框（工具栏按钮在 `hits.agents` 中优先级更高）。
+    // 整张卡片都能点进输入框（工具栏和引用卡片按钮在 `hits.agents` 中优先级更高）。
     view.field.view.area = card;
     if caret.is_some() {
         app.ime.cursor = caret;
@@ -112,15 +138,162 @@ pub(super) fn draw_composer(
     let blocked = app.chat_blocked(paint.address);
     draw_toolbar(app, frame, bar, blocked, paint, view, card);
 
-    let top = draw_notice(app, frame, card, blocked, paint, view);
-    if top < card.y || view.popup.is_open() {
+    let top = draw_edit_banner(app, frame, card, paint, view);
+    let top = if top < card.y || view.permissions.dialog.is_some() {
+        top
+    } else {
+        draw_notice(app, frame, card, blocked, paint, view)
+    };
+    if top < card.y || view.popup.is_open() || view.permissions.dialog.is_some() {
         return top;
     }
-    let empty = view.field.text().trim().is_empty() && view.attachments.is_empty();
+    let empty = !view.has_sendable_draft();
     if !paint.working && empty && view.suggestions_open {
         return draw_suggestions(app, frame, column, card.y - 10.0, paint, view);
     }
     card.y
+}
+
+/// 编辑历史消息重发时显示在输入框上方的横幅（带取消按钮）。
+fn draw_edit_banner(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    card: Rect,
+    paint: &Paint<'_>,
+    view: &ChatView,
+) -> f32 {
+    if view.editing_rewind.is_none() {
+        return card.y;
+    }
+    let p = &*paint.palette;
+    let chrome = &paint.chrome;
+    let bar = Rect::new(card.x, card.y - 42.0, card.w, 34.0);
+    let clip = app.layout.editor;
+    frame.rect_clipped(bar, 10.0, p.accent.alpha(0.10), clip);
+    draw_rounded_border(frame, bar, 10.0, p.accent.alpha(0.35), clip);
+    icons::pencil(frame, (bar.x + 14.0, bar.y + bar.h / 2.0), p.accent, bar);
+
+    let small = Font::ui(app.fonts.ui_small);
+    let cancel_label = t!("agents-chat-edit-cancel");
+    let cancel_w = frame.measure(small, cancel_label).ceil() + 18.0;
+    let cancel_rect = Rect::new(
+        bar.right() - cancel_w - 6.0,
+        bar.y + 5.0,
+        cancel_w,
+        bar.h - 10.0,
+    );
+    let hov = button(app, cancel_rect, paint.target(ChatPart::CancelEdit));
+    if hov {
+        frame.rect_clipped(cancel_rect, 6.0, chrome.wash2, bar);
+    }
+    ui_text_small(
+        frame,
+        app,
+        cancel_rect.x + 9.0,
+        cancel_rect,
+        cancel_label,
+        if hov { p.text } else { p.text_muted },
+        bar,
+    );
+
+    let text = truncate_text(
+        frame,
+        small,
+        t!("agents-chat-edit-banner"),
+        (cancel_rect.x - bar.x - 32.0).max(0.0),
+    );
+    ui_text_small(frame, app, bar.x + 26.0, bar, &text, p.text, bar);
+    bar.y
+}
+
+/// 绘制输入框上方的待发送引用卡片（最多同时展示 [`VISIBLE_CITES`] 张，每张带独立批注框和移除按钮）。
+fn draw_cites(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    area: Rect,
+    view: &mut ChatView,
+    paint: &Paint<'_>,
+    composer_focused: bool,
+    clip: Rect,
+) {
+    let p = &*paint.palette;
+    let chrome = &paint.chrome;
+    let small = Font::ui(app.fonts.ui_small);
+    let total = view.cites.len();
+    let skip = total.saturating_sub(VISIBLE_CITES);
+    let mut y = area.y;
+    let active_note = view.active_cite_note;
+    let note_placeholder = t!("agents-chat-cite-note-placeholder");
+
+    for cite in view.cites.iter_mut().skip(skip) {
+        let card = Rect::new(area.x, y, area.w, CITE_ROW_H);
+        let note_focused = composer_focused && active_note == Some(cite.id);
+        let border = if note_focused {
+            p.accent.alpha(0.45)
+        } else {
+            chrome.line
+        };
+        frame.rect_clipped(card, 8.0, chrome.wash, clip);
+        draw_rounded_border(frame, card, 8.0, border, clip);
+        frame.rect_clipped(
+            Rect::new(card.x + 6.0, card.y + 6.0, 2.0, card.h - 12.0),
+            1.0,
+            p.accent.alpha(0.75),
+            clip,
+        );
+
+        // 第一行：引用原文单行摘录 + 右上角 × 移除按钮。
+        let rm = Rect::new(card.right() - 22.0, card.y + 4.0, 18.0, 18.0);
+        let rm_hovered = button(
+            app,
+            rm.intersect(clip),
+            paint.target(ChatPart::RemoveCite(cite.id)),
+        );
+        if rm_hovered {
+            frame.rect_clipped(rm, 5.0, chrome.wash2, clip);
+        }
+        icons::close(
+            frame,
+            center(rm),
+            8.0,
+            if rm_hovered { p.text } else { p.text_dim },
+            clip,
+        );
+        let head = Rect::new(
+            card.x + 14.0,
+            card.y + 3.0,
+            (rm.x - card.x - 18.0).max(0.0),
+            19.0,
+        );
+        let excerpt = cite
+            .text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("");
+        let shown = truncate_text(frame, small, excerpt, head.w);
+        ui_text_small(frame, app, head.x, head, &shown, p.text_muted, clip);
+
+        // 第二行：独立单行批注输入框（「回复这一段…」）。
+        let note_rect = Rect::new(card.x + 14.0, card.y + 23.0, (card.w - 22.0).max(0.0), 21.0);
+        let _ = button(
+            app,
+            note_rect.intersect(clip),
+            paint.target(ChatPart::FocusCiteNote(cite.id)),
+        );
+        let caret = fields::draw_form_field(
+            app,
+            frame,
+            note_rect,
+            &mut cite.note,
+            note_placeholder,
+            note_focused,
+        );
+        if caret.is_some() {
+            app.ime.cursor = caret;
+        }
+        y += CITE_ROW_H + CITE_GAP;
+    }
 }
 
 /// 绘制输入框顶部的附件缩略图条。
@@ -207,6 +380,13 @@ fn draw_attachments(
             );
             ui_text_small(frame, app, icon_end + 6.0, tile, &name, p.text, clip);
         }
+        if button(
+            app,
+            tile.intersect(clip),
+            paint.target(ChatPart::OpenAttachment(index)),
+        ) {
+            draw_rounded_border(frame, tile, 9.0, p.accent, clip);
+        }
         // 右上角 × 移除按钮。
         let rm = Rect::new(tile.right() - 9.0, tile.y - 4.0, 16.0, 16.0);
         let hovered = button(
@@ -261,7 +441,7 @@ fn draw_toolbar(
     let cy = bar.y + (bar.h - CTRL_H) / 2.0 - 1.0;
 
     // ---- 右侧一组 ----
-    let empty = view.field.text().trim().is_empty() && view.attachments.is_empty();
+    let empty = !view.has_sendable_draft();
     let stop = paint.working && empty;
     let ready = !empty && !blocked && view.saving_images == 0 && view.attached();
     let send = Rect::new(
@@ -313,6 +493,25 @@ fn draw_toolbar(
     icons::sparkle(frame, center(spark), spark_color, card);
     right = spark.x - 4.0;
 
+    if !view.tasks.rows.is_empty() && right > bar.x + 72. {
+        let r = Rect::new(right - CTRL_H, cy, CTRL_H, CTRL_H);
+        let hover = button(app, r, paint.target(ChatPart::ToggleTasks));
+        if hover || !view.tasks.hidden {
+            frame.rect_clipped(r, 7., chrome.wash2, card);
+        }
+        icons::list_view(
+            frame,
+            center(r),
+            if view.tasks.hidden {
+                p.text_muted
+            } else {
+                p.accent
+            },
+            card,
+        );
+        right = r.x - 4.;
+    }
+
     // 📚 上下文用量（有 token 时显示数字如 `320k`）。
     let token_label = view.meta.context_tokens.map(format_tokens);
     let pct = view
@@ -362,6 +561,7 @@ fn draw_toolbar(
         (ChatPart::Attach, 0u8),
         (ChatPart::Commands, 1u8),
         (ChatPart::History, 2u8),
+        (ChatPart::OpenRewind(None), 3u8),
     ];
     for (part, kind) in icon_buttons {
         if x + CTRL_H > right {
@@ -371,9 +571,14 @@ fn draw_toolbar(
         let active = match part {
             ChatPart::Commands => view.popup.kind == PopupKind::Slash,
             ChatPart::History => view.popup.kind == PopupKind::History,
+            ChatPart::OpenRewind(_) => app.agents.chat.rewind_dialog.is_some(),
             _ => false,
         };
-        let hovered = button(app, rect, paint.target(part));
+        let hovered = button(app, rect, paint.target(part))
+            || view
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.kind.button() == part);
         if hovered || active {
             frame.rect_clipped(rect, 7.0, chrome.wash2, card);
         }
@@ -386,7 +591,8 @@ fn draw_toolbar(
         match kind {
             0 => icons::paperclip(frame, mid, color, card),
             1 => commands_icon(frame, mid, color, card),
-            _ => icons::clock(frame, mid, color, card),
+            2 => icons::clock(frame, mid, color, card),
+            _ => icons::rollback(frame, mid, color, card),
         }
         x = rect.right() + 2.0;
     }
@@ -394,17 +600,26 @@ fn draw_toolbar(
     let agent = app.chat_agent(paint.address).unwrap_or(ChatAgent::Claude);
 
     // 模型选择（绘制期间 `view` 已从 `app.agents.chat.views` 取出，直接读传入的 `view`）。
-    let raw_model = view.meta.model.as_deref();
-    let model_text = raw_model
-        .map(format_model_name)
+    let raw_model = view.selected_model();
+    let model_text = view
+        .current_model()
+        .map(|m| m.label.clone())
+        .or_else(|| raw_model.map(format_model_name))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| t!("agents-chat-model").to_owned());
-    let model_text = truncate_text(frame, small, &model_text, 128.0);
+    let mut model_text = truncate_text(frame, small, &model_text, 128.0);
+    if view.catalog.model_pending() && !model_text.ends_with('…') {
+        model_text.push('…');
+    }
     let model_w = frame.measure(small, &model_text).ceil() + 26.0;
     if x + 4.0 + model_w <= right {
         x += 4.0;
         let rect = Rect::new(x, cy, model_w, CTRL_H);
-        let hovered = button(app, rect, paint.target(ChatPart::ModelMenu));
+        let hovered = button(app, rect, paint.target(ChatPart::ModelMenu))
+            || view
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.kind.button() == ChatPart::ModelMenu);
         if hovered {
             frame.rect_clipped(rect, 7.0, chrome.wash2, card);
         }
@@ -423,13 +638,24 @@ fn draw_toolbar(
 
     // 思考强度（仅对支持的 agent 显示）。
     if !effort_choices(agent).is_empty() {
-        let effort_raw = view.meta.effort.as_deref();
+        let effort_raw = view.selected_effort();
         let bars = effort_raw.map_or(2, effort_bars);
         let label = effort_raw.map_or_else(|| t!("agents-chat-effort"), effort_label);
+        let pending;
+        let label = if view.catalog.effort_pending() {
+            pending = format!("{label}…");
+            pending.as_str()
+        } else {
+            label
+        };
         let eff_w = 18.0 + frame.measure(small, label).ceil() + 22.0;
         if x + eff_w <= right {
             let rect = Rect::new(x, cy, eff_w, CTRL_H);
-            let hovered = button(app, rect, paint.target(ChatPart::EffortMenu));
+            let hovered = button(app, rect, paint.target(ChatPart::EffortMenu))
+                || view
+                    .picker
+                    .as_ref()
+                    .is_some_and(|p| p.kind.button() == ChatPart::EffortMenu);
             if hovered {
                 frame.rect_clipped(rect, 7.0, chrome.wash2, card);
             }
@@ -457,8 +683,19 @@ fn draw_toolbar(
 
     // 授权模式（Claude / Codex 显示）。
     if matches!(agent, ChatAgent::Claude | ChatAgent::Codex) {
-        let perm = view.meta.permission.as_deref().unwrap_or("default");
+        let perm = view
+            .permissions
+            .current
+            .or(view.meta.permission.as_deref())
+            .unwrap_or("default");
         let label = permission_label(perm);
+        let pending;
+        let label = if view.permissions.pending {
+            pending = format!("{label}…");
+            pending.as_str()
+        } else {
+            label
+        };
         let tone = permission_tone(perm);
         let perm_w = 24.0 + frame.measure(small, label).ceil() + 10.0;
         if x + perm_w <= right {
@@ -642,8 +879,13 @@ pub(super) fn draw_popup(
         }
         let mut x = row.x + 10.0;
         if item.is_file {
-            x = crate::view::draw_file_icon(frame, app, (x, row.y + row.h / 2.0), &item.label, card)
-                + 6.0;
+            x = crate::view::draw_file_icon(
+                frame,
+                app,
+                (x, row.y + row.h / 2.0),
+                &item.label,
+                card,
+            ) + 6.0;
         }
         let label_room = if item.detail.is_empty() {
             (row.right() - 10.0 - x).max(0.0)

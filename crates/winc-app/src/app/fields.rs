@@ -29,7 +29,28 @@ impl App {
             return false;
         }
         match action {
-            Copy | TerminalCopy => self.copy_field(false),
+            Copy | TerminalCopy => {
+                if self.focus == Focus::AgentChat
+                    && let Some(selected) = self.shown_chat_view().and_then(|v| {
+                        if v.picker.is_some() {
+                            return None;
+                        }
+                        let empty_field = if let Some(id) = v.active_cite_note {
+                            v.cites
+                                .iter()
+                                .find(|c| c.id == id)
+                                .is_none_or(|c| c.note.selected_text().is_empty())
+                        } else {
+                            v.field.selected_text().is_empty()
+                        };
+                        empty_field.then(|| v.selected_message_text()).flatten()
+                    })
+                {
+                    self.try_copy_text(selected);
+                    return true;
+                }
+                self.copy_field(false);
+            }
             Cut => self.copy_field(true),
             Paste | TerminalPaste => self.paste(),
             SelectAll => self.edit_field(|field| {
@@ -64,7 +85,9 @@ impl App {
             Focus::LogFilter => Some(&mut self.git.log.filter),
             Focus::TreeFilter => self.panels.tree.filter.as_mut(),
             Focus::AgentQuery => Some(&mut self.agents.query),
-            Focus::AgentChat => self.shown_chat_view_mut().map(|view| &mut view.field),
+            Focus::AgentChat => self
+                .shown_chat_view_mut()
+                .map(crate::app::agents::chat::ChatView::active_field_mut),
             Focus::LogBranchSearch => Some(&mut self.git.log.branch_filter),
             Focus::Dialog => self.overlays.form_dialog.as_mut().map(|d| match d.focus {
                 winc_layout::DialogPart::Second => &mut d.second,

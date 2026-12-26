@@ -158,12 +158,7 @@ pub(crate) fn small_ascent(app: &crate::app::App) -> f32 {
 }
 
 /// 按像素宽度截短文本，末尾补省略号。
-pub(crate) fn truncate_text(
-    frame: &mut Frame<'_>,
-    font: Font,
-    text: &str,
-    max_w: f32,
-) -> String {
+pub(crate) fn truncate_text(frame: &mut Frame<'_>, font: Font, text: &str, max_w: f32) -> String {
     if max_w <= 0.0 || text.is_empty() {
         return String::new();
     }
@@ -268,7 +263,13 @@ pub(crate) fn draw_split_icon(
     let y0 = center.1 - size / 2.0;
     let sw = (1.3 * s).max(1.0);
     let box_rect = Rect::new(x0 + 2.0 * s, y0 + 3.0 * s, 12.0 * s, 10.0 * s);
-    frame.stroke_rounded(box_rect, (1.5 * s).max(0.8), cpui_render::StrokeStyle::new(sw), color, clip);
+    frame.stroke_rounded(
+        box_rect,
+        (1.5 * s).max(0.8),
+        cpui_render::StrokeStyle::new(sw),
+        color,
+        clip,
+    );
     frame.stroke(
         &[cpui_render::Stroke::Line(
             x0 + 6.0 * s,

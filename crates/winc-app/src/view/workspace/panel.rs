@@ -1235,10 +1235,7 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             use crate::app::agents::AgentTarget as T;
             let (rect, target) = (app.hits.agents.iter().rev()).find(|(_, t)| t.key() == key)?;
             let label = match target {
-                T::WaitingList => t!(
-                    "agents-status-waiting",
-                    count = app.agents_waiting_count()
-                ),
+                T::WaitingList => t!("agents-status-waiting", count = app.agents_waiting_count()),
                 T::ToggleSplit => t!("agents-split-tip").to_owned(),
                 T::Settings => winc_keymap::Action::Settings.title().to_owned(),
                 T::OpenFolder => t!("agents-add-space").to_owned(),
@@ -1252,6 +1249,12 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 }
                 T::Chat { address, part } => {
                     use crate::app::agents::chat::ChatPart as P;
+                    let view = app.agents.chat.views.get(address)?;
+                    if view.picker.is_some() || view.popup.is_open() {
+                        return None;
+                    }
+                    let codex =
+                        app.chat_agent(address) == Some(winc_agent::transcript::ChatAgent::Codex);
                     match part {
                         P::Expand => {
                             let expanded = app
@@ -1267,15 +1270,72 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                             }
                         }
                         P::Attach => t!("agents-chat-attach").to_owned(),
+                        P::OpenAttachment(i) => {
+                            view.attachments.get(*i)?.path.display().to_string()
+                        }
+                        P::ToggleTasks if view.tasks.hidden => t!("agents-tasks-show").to_owned(),
+                        P::ToggleTasks | P::HideTasks => t!("agents-tasks-hide").to_owned(),
+                        P::FoldTasks if view.tasks.folded => t!("agents-tasks-open").to_owned(),
+                        P::FoldTasks => t!("agents-tasks-fold").to_owned(),
+                        P::Earlier => t!("agents-chat-earlier").to_owned(),
+                        P::QuoteSelection => t!("agents-chat-quote").to_owned(),
+                        P::CopySelection => t!("agents-chat-copy-selection").to_owned(),
                         P::RemoveAttachment(_) => t!("agents-chat-remove-attachment").to_owned(),
                         P::Commands => t!("agents-chat-commands").to_owned(),
                         P::History => t!("agents-chat-history").to_owned(),
+                        P::ModelMenu if view.catalog.model_pending() => {
+                            t!("agents-chat-selection-pending").to_owned()
+                        }
+                        P::EffortMenu if view.catalog.effort_pending() => {
+                            t!("agents-chat-selection-pending").to_owned()
+                        }
                         P::ModelMenu => t!("agents-chat-model").to_owned(),
                         P::EffortMenu => t!("agents-chat-effort").to_owned(),
+                        P::PermissionClose
+                            if view.permissions.dialog.as_ref().is_some_and(|d| {
+                                let (x, y) = app.mouse_position();
+                                d.prompt() && d.bounds.contains(x, y)
+                            }) =>
+                        {
+                            t!("agents-perm-hide").to_owned()
+                        }
+                        P::PermissionMenu if view.permissions.pending => {
+                            t!("agents-perm-pending").to_owned()
+                        }
+                        P::PermissionMenu if codex => t!("agents-perm-title").to_owned(),
+                        P::ContextMenu if codex => {
+                            let hint = t!("agents-chat-compact-action");
+                            if let Some(tokens) = view.meta.context_tokens {
+                                let count = winc_agent::transcript::format_tokens(tokens);
+                                let usage = if let Some(window) = view.meta.context_window
+                                    && window > 0
+                                {
+                                    t!(
+                                        "agents-chat-context-tokens-window",
+                                        count = count,
+                                        window = winc_agent::transcript::format_tokens(window),
+                                        percent =
+                                            (100.0 * tokens as f64 / window as f64).round() as u64
+                                    )
+                                } else {
+                                    t!("agents-chat-context-tokens", count = count)
+                                };
+                                format!("{usage} · {hint}")
+                            } else {
+                                hint.to_owned()
+                            }
+                        }
+                        P::Send => t!("agents-chat-send-button").to_owned(),
+                        P::Suggestion(_) => t!("agents-chat-suggestion-tip").to_owned(),
+                        P::EditResend(_) => t!("agents-chat-edit").to_owned(),
+                        P::CancelEdit => t!("agents-chat-edit-cancel").to_owned(),
+                        P::Reply(_) => t!("agents-chat-reply").to_owned(),
+                        P::OpenRewind(None) => t!("agents-chat-rewind").to_owned(),
+                        P::OpenRewind(Some(_)) => t!("agents-chat-rewind-to-here").to_owned(),
                         P::PermissionMenu => t!("agents-chat-perm-cycle").to_owned(),
                         P::ContextMenu => t!("agents-chat-context").to_owned(),
                         P::QuickActions => t!("agents-chat-quick-actions").to_owned(),
-                        P::Copy(_) => t!("agents-chat-copy").to_owned(),
+                        P::Copy(_) => t!("agents-chat-copy-message").to_owned(),
                         P::CopyCode(..) => t!("agents-chat-copy-code").to_owned(),
                         P::Stop => t!("agents-chat-stop").to_owned(),
                         P::Latest => t!("agents-chat-latest").to_owned(),
@@ -1287,7 +1347,11 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                     let space = spaces.iter().find(|s| s.target() == *target)?;
                     match space.waiting {
                         0 => space.name.clone(),
-                        n => format!("{} · {}", space.name, t!("agents-status-waiting", count = n)),
+                        n => format!(
+                            "{} · {}",
+                            space.name,
+                            t!("agents-status-waiting", count = n)
+                        ),
                     }
                 }
                 _ => return None,

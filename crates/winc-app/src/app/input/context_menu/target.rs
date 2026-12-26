@@ -37,6 +37,8 @@ pub enum MenuTarget {
     AgentNode(String),
     /// 「启动 agent」弹出菜单。
     AgentLaunch,
+    /// 会话地址和消息的稳定键。菜单打开时可能有新消息插入。
+    ChatMessage(String, usize),
     /// 聊天工具栏的模型选择菜单。
     ChatModel(String),
     /// 聊天工具栏的思考强度菜单。

@@ -3364,6 +3364,7 @@ name = "winc-agent"
 version = "0.0.0"
 dependencies = [
  "rusqlite",
+ "toml_edit",
  "winc-config",
 ]
 

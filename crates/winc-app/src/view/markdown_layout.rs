@@ -6,11 +6,13 @@
 use std::ops::Range;
 
 use cpui_render::{Color, Font, FontWeight, Frame, Rect};
+use unicode_segmentation::UnicodeSegmentation;
 use winc_preview::markdown::{Block, IMAGE_MARK, Inline, Markdown, Style};
 use winc_syntax::TokenKind;
 
 use super::ui_baseline;
 use crate::app::App;
+use crate::field::class_of;
 use winc_theme::*;
 
 /// 行内代码底色左右多出的宽度。
@@ -39,6 +41,252 @@ impl Look {
     }
 }
 
+/// 一段可命中、可选择文字的几何与字节映射。
+#[derive(Debug, Clone)]
+struct MdHitRun {
+    /// 相对布局左上角的矩形。
+    rect: Rect,
+    /// 在 [`MdTextMap::plain`] 中的 UTF-8 字节范围。
+    bytes: Range<usize>,
+    /// 在 [`MdTextMap::x_stops`] 中的下标范围。
+    stops: Range<usize>,
+    /// 同一视觉行内的 run 共享同一个编号，用于合并选区矩形与三击选行。
+    line_id: usize,
+}
+
+/// 排版后的纯文本与字符级命中测试表，排版时一次构建，交互期零重测。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MdTextMap {
+    /// 按阅读顺序拼接的纯文本。
+    pub(crate) plain: String,
+    runs: Vec<MdHitRun>,
+    /// 每个字符边界的 `(plain 中的 UTF-8 字节偏移, 相对布局左沿的 x)`。
+    x_stops: Vec<(usize, f32)>,
+    next_line_id: usize,
+}
+
+impl MdTextMap {
+    fn begin_line(&mut self) -> usize {
+        let id = self.next_line_id;
+        self.next_line_id += 1;
+        id
+    }
+
+    fn push_run(
+        &mut self,
+        rect: Rect,
+        line_id: usize,
+        text: &str,
+        frame: &mut Frame<'_>,
+        font: Font,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let start = self.plain.len();
+        self.plain.push_str(text);
+        let end = self.plain.len();
+
+        let chars: Vec<char> = text.chars().collect();
+        let advances = frame.advances(font, &chars);
+        let stop_start = self.x_stops.len();
+        let mut x = rect.x;
+        self.x_stops.push((start, x));
+        let fallback_w = if chars.is_empty() {
+            0.0
+        } else {
+            rect.w / chars.len() as f32
+        };
+        let aligned = advances.len() == chars.len();
+        for (k, (i, c)) in text.char_indices().enumerate() {
+            let adv = if aligned {
+                advances[k]
+            } else {
+                advances.get(k).copied().unwrap_or(fallback_w)
+            };
+            x += adv;
+            self.x_stops.push((start + i + c.len_utf8(), x));
+        }
+        let stop_end = self.x_stops.len();
+        self.runs.push(MdHitRun {
+            rect,
+            bytes: start..end,
+            stops: stop_start..stop_end,
+            line_id,
+        });
+    }
+
+    /// 判断局部坐标 `(lx, ly)` 是否落在任意可命中文字矩形内。
+    fn point_over_text(&self, lx: f32, ly: f32) -> bool {
+        self.runs.iter().any(|run| run.rect.contains(lx, ly))
+    }
+
+    /// 返回局部坐标 `(lx, ly)` 最近的 UTF-8 字节偏移。
+    fn hit_test(&self, lx: f32, ly: f32) -> Option<usize> {
+        if self.runs.is_empty() {
+            return None;
+        }
+        // 同一表格行的各单元格独立排版，不能用第一列的 line_id 过滤其他列。
+        let run = self
+            .runs
+            .iter()
+            .find(|r| r.rect.contains(lx, ly))
+            .or_else(|| {
+                let distance = |r: &MdHitRun| {
+                    let dx = horizontal_distance(lx, r.rect);
+                    let dy = vertical_distance(ly, r.rect);
+                    dx * dx + dy * dy
+                };
+                self.runs
+                    .iter()
+                    .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            })?;
+        let stops = &self.x_stops[run.stops.clone()];
+        let j = stops.partition_point(|&(_, sx)| sx < lx);
+        let near = match (j.checked_sub(1).map(|j| stops[j]), stops.get(j)) {
+            (Some(left), Some(&right)) if lx - left.1 <= right.1 - lx => left,
+            (_, Some(&right)) => right,
+            (Some(left), None) => left,
+            (None, None) => (run.bytes.start, run.rect.x),
+        };
+        Some(near.0)
+    }
+
+    fn x_of(&self, run: &MdHitRun, byte: usize) -> f32 {
+        let stops = &self.x_stops[run.stops.clone()];
+        let i = stops.partition_point(|&(at, _)| at < byte);
+        stops
+            .get(i)
+            .or(stops.last())
+            .map_or(run.rect.x, |&(_, x)| x)
+    }
+
+    /// 返回包含 `byte` 的词的字节范围。
+    fn word_range(&self, byte: usize) -> Range<usize> {
+        let text = &self.plain;
+        let byte = clamp_char_boundary(text, byte);
+        let Some(g) = text[byte..]
+            .graphemes(true)
+            .next()
+            .or_else(|| text[..byte].graphemes(true).next_back())
+        else {
+            return byte..byte;
+        };
+        let at = if byte < text.len() {
+            byte
+        } else {
+            byte - g.len()
+        };
+        let class = class_of(g);
+        let start = text[..at]
+            .grapheme_indices(true)
+            .rev()
+            .take_while(|&(_, g)| class_of(g) == class)
+            .last()
+            .map_or(at, |(i, _)| i);
+        let end = text[at..]
+            .grapheme_indices(true)
+            .find(|&(_, g)| class_of(g) != class)
+            .map_or(text.len(), |(i, _)| at + i);
+        start..end
+    }
+
+    /// 返回包含 `byte` 的视觉行所覆盖的全部字节范围。
+    fn line_range(&self, byte: usize) -> Range<usize> {
+        let byte = clamp_char_boundary(&self.plain, byte);
+        let run = self
+            .runs
+            .iter()
+            .find(|r| r.bytes.start <= byte && byte <= r.bytes.end);
+        let Some(run) = run else {
+            return byte..byte;
+        };
+        let line_id = run.line_id;
+        let mut start = usize::MAX;
+        let mut end = 0;
+        for r in self.runs.iter().filter(|r| r.line_id == line_id) {
+            start = start.min(r.bytes.start);
+            end = end.max(r.bytes.end);
+        }
+        if start == usize::MAX {
+            byte..byte
+        } else {
+            start..end
+        }
+    }
+
+    /// 计算 `range` 对应的选区矩形列表（布局局部坐标），同一视觉行内相邻矩形已合并。
+    fn selection_rects(&self, range: Range<usize>) -> Vec<Rect> {
+        if range.start >= range.end {
+            return Vec::new();
+        }
+        let mut out: Vec<(usize, Rect)> = Vec::new();
+        for run in &self.runs {
+            let start = range.start.max(run.bytes.start);
+            let end = range.end.min(run.bytes.end);
+            if start >= end {
+                continue;
+            }
+            let x0 = self.x_of(run, start);
+            let x1 = self.x_of(run, end);
+            let w = (x1 - x0).max(1.0);
+            let rect = Rect::new(x0, run.rect.y, w, run.rect.h);
+            if let Some((last_line, last_rect)) = out.last_mut()
+                && *last_line == run.line_id
+                && (rect.x - last_rect.right()).abs() <= 16.0
+            {
+                let top = last_rect.y.min(rect.y);
+                let bottom = last_rect.bottom().max(rect.bottom());
+                let left = last_rect.x.min(rect.x);
+                let right = last_rect.right().max(rect.right());
+                *last_rect = Rect::new(left, top, right - left, bottom - top);
+            } else {
+                out.push((run.line_id, rect));
+            }
+        }
+        out.into_iter().map(|(_, rect)| rect).collect()
+    }
+
+    /// 返回 `range` 第一个相交 run 的顶部纵坐标。
+    fn range_top(&self, range: Range<usize>) -> Option<f32> {
+        if range.start >= range.end {
+            return None;
+        }
+        self.runs
+            .iter()
+            .find(|r| r.bytes.start < range.end && r.bytes.end > range.start)
+            .map(|r| r.rect.y)
+    }
+}
+
+fn vertical_distance(y: f32, rect: Rect) -> f32 {
+    if y < rect.y {
+        rect.y - y
+    } else if y > rect.bottom() {
+        y - rect.bottom()
+    } else {
+        0.0
+    }
+}
+
+fn horizontal_distance(x: f32, rect: Rect) -> f32 {
+    if x < rect.x {
+        rect.x - x
+    } else if x > rect.right() {
+        x - rect.right()
+    } else {
+        0.0
+    }
+}
+
+fn clamp_char_boundary(text: &str, byte: usize) -> usize {
+    let mut b = byte.min(text.len());
+    while b > 0 && !text.is_char_boundary(b) {
+        b -= 1;
+    }
+    b
+}
+
 /// 一份文档排好的版：文字、底色和线条的位置，相对左上角。
 #[derive(Debug)]
 pub(crate) struct CachedMdLayout {
@@ -53,6 +301,8 @@ pub(crate) struct CachedMdLayout {
     /// 带标题行的代码块：标题行的位置和代码原文。
     pub(crate) codes: Vec<(Rect, String)>,
     items: Vec<MdItem>,
+    /// 字符级命中测试表与按阅读顺序拼接的纯文本。
+    pub(crate) text_map: MdTextMap,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -97,6 +347,41 @@ impl CachedMdLayout {
     pub(crate) fn fits(&self, room: f32, font: f32) -> bool {
         self.room == room_key(room) && self.font_bits == font.to_bits()
     }
+
+    /// 排版后的纯文本（不含代码块语言标题和列表圆点标记）。
+    pub(crate) fn plain_text(&self) -> &str {
+        &self.text_map.plain
+    }
+
+    /// 局部坐标 `(lx, ly)` 最近的 UTF-8 字节偏移。
+    pub(crate) fn hit_test(&self, lx: f32, ly: f32) -> Option<usize> {
+        self.text_map.hit_test(lx, ly)
+    }
+
+    /// 局部坐标 `(lx, ly)` 是否位于任意可选文字上。
+    pub(crate) fn point_over_text(&self, lx: f32, ly: f32) -> bool {
+        self.text_map.point_over_text(lx, ly)
+    }
+
+    /// 包含 `byte` 的词的字节范围。
+    pub(crate) fn word_range(&self, byte: usize) -> Range<usize> {
+        self.text_map.word_range(byte)
+    }
+
+    /// 包含 `byte` 的视觉行的字节范围。
+    pub(crate) fn line_range(&self, byte: usize) -> Range<usize> {
+        self.text_map.line_range(byte)
+    }
+
+    /// 字节范围 `range` 对应的选区矩形列表（布局局部坐标）。
+    pub(crate) fn selection_rects(&self, range: Range<usize>) -> Vec<Rect> {
+        self.text_map.selection_rects(range)
+    }
+
+    /// 字节范围 `range` 首行的顶部纵坐标（布局局部坐标）。
+    pub(crate) fn range_top(&self, range: Range<usize>) -> Option<f32> {
+        self.text_map.range_top(range)
+    }
 }
 
 fn room_key(room: f32) -> u32 {
@@ -117,9 +402,10 @@ pub(crate) fn layout_document(
         look,
         out: Vec::new(),
         codes: Vec::new(),
+        text_map: MdTextMap::default(),
     };
     let mut height = layouter.blocks(0.0, 0.0, room, &doc.blocks, true);
-    let (items, codes) = (layouter.out, layouter.codes);
+    let (items, codes, text_map) = (layouter.out, layouter.codes, layouter.text_map);
     // 聊天视图自己安排各项的间距，去掉最后一段之后的空白。
     if look == Look::Chat {
         height = (items.iter())
@@ -138,6 +424,7 @@ pub(crate) fn layout_document(
         width: room,
         codes,
         items,
+        text_map,
     }
 }
 
@@ -152,11 +439,27 @@ pub(crate) fn layout_plain(
     let font = Font::ui(size);
     let line_h = Look::Chat.line();
     let mut items = Vec::new();
+    let mut text_map = MdTextMap::default();
     let (mut y, mut width) = (0.0, 0.0_f32);
+    let mut first = true;
     for line in text.lines() {
         let line = line.replace('\t', "    ");
-        for part in winc_layout::wrap_text(&line, room, |s| frame.measure(font, s)) {
-            width = width.max(frame.measure(font, part));
+        if !first {
+            text_map.plain.push('\n');
+        }
+        first = false;
+        let parts = winc_layout::wrap_ranges(&line, room, |r| frame.measure(font, &line[r]), |r| r);
+        let mut consumed = 0;
+        for range in parts {
+            // wrap_ranges 略过行首尾空格。视觉折行不改变引用文本及其字节偏移。
+            text_map.plain.push_str(&line[consumed..range.start]);
+            consumed = range.end;
+            let part = &line[range];
+            let part_w = frame.measure(font, part);
+            width = width.max(part_w);
+            let rect = Rect::new(0.0, y, part_w, line_h);
+            let line_id = text_map.begin_line();
+            text_map.push_run(rect, line_id, part, frame, font);
             items.push(MdItem::Text {
                 rect: Rect::new(0.0, y, room, line_h),
                 font,
@@ -166,9 +469,7 @@ pub(crate) fn layout_plain(
             });
             y += line_h;
         }
-        if line.is_empty() {
-            y += line_h;
-        }
+        text_map.plain.push_str(&line[consumed..]);
     }
     CachedMdLayout {
         doc_key: 0,
@@ -178,6 +479,7 @@ pub(crate) fn layout_plain(
         width: width.ceil().min(room),
         codes: Vec::new(),
         items,
+        text_map,
     }
 }
 
@@ -185,9 +487,22 @@ pub(crate) fn layout_plain(
 pub(crate) fn draw_layout(
     app: &App,
     frame: &mut Frame<'_>,
+    origin: (f32, f32),
+    cached: &CachedMdLayout,
+    clip: Rect,
+) {
+    draw_layout_highlighted(app, frame, origin, cached, clip, None, None);
+}
+
+/// 把排好的版画在 `(x, y)` 处，可选绘制选区底色与引用跳转闪烁高亮（位于底色之上、文字之下）。
+pub(crate) fn draw_layout_highlighted(
+    app: &App,
+    frame: &mut Frame<'_>,
     (x, y): (f32, f32),
     cached: &CachedMdLayout,
     clip: Rect,
+    selection: Option<Range<usize>>,
+    flash: Option<(Range<usize>, f32)>,
 ) {
     let p = &*app.palette;
     let at = |r: &Rect| Rect::new(x + r.x, y + r.y, r.w, r.h);
@@ -214,30 +529,53 @@ pub(crate) fn draw_layout(
                     super::agents::draw_rounded_border(frame, rect, *radius, p.separator, clip);
                 }
             }
-            MdItem::Text {
-                rect,
-                font,
-                baseline,
-                tone,
-                text,
-            } => {
-                let rect = at(rect);
-                if hidden(rect) {
-                    continue;
-                }
-                let color: Color = match tone {
-                    MdTone::Primary => p.text,
-                    MdTone::Muted => p.text_muted,
-                    MdTone::Dim => p.text_dim,
-                    MdTone::Link => p.accent,
-                    MdTone::Token(kind) => p.token(*kind),
-                };
-                let baseline = match baseline {
-                    Some(size) => ui_baseline(app, rect, *size),
-                    None => rect.y + (rect.h + font.size * 0.72) / 2.0,
-                };
-                frame.text(*font, (rect.x, baseline), text, color, clip);
+            MdItem::Text { .. } => {}
+        }
+    }
+    if let Some((range, alpha)) = flash
+        && alpha > 0.01
+    {
+        let color = p.accent.alpha(0.28 * alpha.clamp(0.0, 1.0));
+        for rect in cached.selection_rects(range) {
+            let rect = at(&rect);
+            if !hidden(rect) {
+                frame.rect_clipped(rect, 2.0, color, clip);
             }
+        }
+    }
+    if let Some(range) = selection {
+        for rect in cached.selection_rects(range) {
+            let rect = at(&rect);
+            if !hidden(rect) {
+                frame.rect_clipped(rect, 2.0, p.selection, clip);
+            }
+        }
+    }
+    for item in &cached.items {
+        if let MdItem::Text {
+            rect,
+            font,
+            baseline,
+            tone,
+            text,
+        } = item
+        {
+            let rect = at(rect);
+            if hidden(rect) {
+                continue;
+            }
+            let color: Color = match tone {
+                MdTone::Primary => p.text,
+                MdTone::Muted => p.text_muted,
+                MdTone::Dim => p.text_dim,
+                MdTone::Link => p.accent,
+                MdTone::Token(kind) => p.token(*kind),
+            };
+            let baseline = match baseline {
+                Some(size) => ui_baseline(app, rect, *size),
+                None => rect.y + (rect.h + font.size * 0.72) / 2.0,
+            };
+            frame.text(*font, (rect.x, baseline), text, color, clip);
         }
     }
 }
@@ -337,6 +675,7 @@ struct Layouter<'a, 'f> {
     look: Look,
     out: Vec<MdItem>,
     codes: Vec<(Rect, String)>,
+    text_map: MdTextMap,
 }
 
 impl Layouter<'_, '_> {
@@ -370,23 +709,35 @@ impl Layouter<'_, '_> {
                 |r| clean.width(self.frame, look, from + r.start..from + r.end),
                 |r| from + r.start..from + r.end,
             );
+            let mut consumed = from;
             for line in lines {
+                self.text_map
+                    .plain
+                    .push_str(&clean.text[consumed..line.start]);
+                consumed = line.end;
                 self.line(&clean, (x, y), line, look);
                 y += look.line;
             }
+            self.text_map
+                .plain
+                .push_str(&clean.text[consumed..from + part.len()]);
+            self.text_map.plain.push('\n');
             from += part.len() + 1;
         }
         Some(y)
     }
 
     fn line(&mut self, clean: &Clean, (mut x, y): (f32, f32), line: Range<usize>, look: TextLook) {
+        let line_id = self.text_map.begin_line();
         for (run, style) in &clean.runs {
             let part = run.start.max(line.start)..run.end.min(line.end);
             if part.is_empty() {
                 continue;
             }
+            let font = run_font(look, *style);
             let w = clean.width(self.frame, look, part.clone());
             let mut text_x = x;
+            let mut text_w = w;
             if style.has(Style::CODE) {
                 let h = (look.size + 5.0).round();
                 self.out.push(MdItem::Rect {
@@ -396,18 +747,30 @@ impl Layouter<'_, '_> {
                 });
                 if part.start == run.start {
                     text_x += CODE_PAD;
+                    text_w = (text_w - CODE_PAD).max(0.0);
+                }
+                if part.end == run.end {
+                    text_w = (text_w - CODE_PAD).max(0.0);
                 }
             }
+            let piece = &clean.text[part];
+            self.text_map.push_run(
+                Rect::new(text_x, y, text_w, look.line),
+                line_id,
+                piece,
+                self.frame,
+                font,
+            );
             self.out.push(MdItem::Text {
                 rect: Rect::new(text_x, y, w, look.line),
-                font: run_font(look, *style),
+                font,
                 baseline: Some(look.size),
                 tone: if style.link > 0 {
                     MdTone::Link
                 } else {
                     look.tone
                 },
-                text: clean.text[part].to_owned(),
+                text: piece.to_owned(),
             });
             if style.has(Style::STRIKE) {
                 self.out.push(MdItem::Rect {
@@ -581,9 +944,18 @@ impl Layouter<'_, '_> {
         for (row, line) in source.lines().enumerate() {
             let spans = tokens.get(row).map_or(&[][..], Vec::as_slice);
             for (offset, part) in wrap_code(self.frame, font, line, inner_w) {
-                self.code_line(font, (x + pad, line_y), line_h, (offset, part), spans);
+                let line_id = self.text_map.begin_line();
+                self.code_line(
+                    font,
+                    line_id,
+                    (x + pad, line_y),
+                    line_h,
+                    (offset, part),
+                    spans,
+                );
                 line_y += line_h;
             }
+            self.text_map.plain.push('\n');
         }
         let rect = Rect::new(x, top, room, line_y + pad - top);
         self.out.insert(
@@ -613,6 +985,7 @@ impl Layouter<'_, '_> {
     fn code_line(
         &mut self,
         font: Font,
+        line_id: usize,
         (mut x, y): (f32, f32),
         line_h: f32,
         (offset, part): (usize, &str),
@@ -635,8 +1008,11 @@ impl Layouter<'_, '_> {
                 .map_or(rest.len(), |(i, _)| i);
             let (text, tail) = rest.split_at(end);
             let w = self.frame.measure(font, text);
+            let rect = Rect::new(x, y, w, line_h);
+            self.text_map
+                .push_run(rect, line_id, text, self.frame, font);
             self.out.push(MdItem::Text {
-                rect: Rect::new(x, y, w, line_h),
+                rect,
                 font,
                 baseline: None,
                 tone: kind.map_or(MdTone::Primary, MdTone::Token),
@@ -794,4 +1170,99 @@ fn wrap_code<'t>(
     }
     out.push((start_col, &line[start..]));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_map() -> MdTextMap {
+        let mut map = MdTextMap {
+            plain: "hello world\nsecond line".to_owned(),
+            ..MdTextMap::default()
+        };
+        // 第 0 行："hello " (0..6) + "world" (6..11)
+        let l0 = map.begin_line();
+        let mut s0 = 0;
+        for (b, x) in [
+            (0, 0.0),
+            (1, 10.0),
+            (2, 20.0),
+            (3, 30.0),
+            (4, 40.0),
+            (5, 50.0),
+            (6, 60.0),
+        ] {
+            map.x_stops.push((b, x));
+        }
+        map.runs.push(MdHitRun {
+            rect: Rect::new(0.0, 0.0, 60.0, 20.0),
+            bytes: 0..6,
+            stops: s0..map.x_stops.len(),
+            line_id: l0,
+        });
+        s0 = map.x_stops.len();
+        for (b, x) in [
+            (6, 60.0),
+            (7, 70.0),
+            (8, 80.0),
+            (9, 90.0),
+            (10, 100.0),
+            (11, 110.0),
+        ] {
+            map.x_stops.push((b, x));
+        }
+        map.runs.push(MdHitRun {
+            rect: Rect::new(60.0, 0.0, 50.0, 20.0),
+            bytes: 6..11,
+            stops: s0..map.x_stops.len(),
+            line_id: l0,
+        });
+        // 第 1 行："second line" (12..23)
+        let l1 = map.begin_line();
+        let s1 = map.x_stops.len();
+        for (i, b) in (12..=23).enumerate() {
+            map.x_stops.push((b, i as f32 * 10.0));
+        }
+        map.runs.push(MdHitRun {
+            rect: Rect::new(0.0, 24.0, 110.0, 20.0),
+            bytes: 12..23,
+            stops: s1..map.x_stops.len(),
+            line_id: l1,
+        });
+        map
+    }
+
+    #[test]
+    fn table_hit_uses_the_cell_under_the_pointer() {
+        let mut map = sample_map();
+        map.runs[1].line_id = 2;
+        assert_eq!(map.hit_test(86.0, 10.0), Some(9));
+        assert_eq!(map.hit_test(115.0, 10.0), Some(11));
+    }
+
+    #[test]
+    fn text_map_hit_word_line_and_selection_rects() {
+        let map = sample_map();
+        assert_eq!(map.hit_test(24.0, 10.0), Some(2));
+        assert_eq!(map.hit_test(86.0, 10.0), Some(9));
+        assert_eq!(map.hit_test(5.0, 50.0), Some(12));
+        assert!(map.point_over_text(30.0, 10.0));
+        assert!(!map.point_over_text(200.0, 10.0));
+
+        assert_eq!(map.word_range(2), 0..5);
+        assert_eq!(map.word_range(8), 6..11);
+        assert_eq!(map.line_range(2), 0..11);
+        assert_eq!(map.line_range(15), 12..23);
+
+        // 同一视觉行跨 run 选区会合并成一个矩形。
+        let rects = map.selection_rects(2..9);
+        assert_eq!(rects.len(), 1);
+        assert_eq!(rects[0], Rect::new(20.0, 0.0, 70.0, 20.0));
+
+        // 跨两行返回两个矩形，且 range_top 指向第一行顶部。
+        let rects = map.selection_rects(6..18);
+        assert_eq!(rects.len(), 2);
+        assert_eq!(map.range_top(14..18), Some(24.0));
+    }
 }

@@ -878,6 +878,19 @@ impl App {
             UserEvent::ChatThumbReady(address, path, pixels) => {
                 self.chat_thumb_ready(&address, path, pixels);
             }
+            UserEvent::ChatRewindLoaded {
+                address,
+                seq,
+                checkpoints,
+            } => self.chat_rewind_loaded(&address, seq, checkpoints),
+            UserEvent::ChatRewindPreview {
+                address,
+                seq,
+                result,
+            } => self.chat_rewind_preview(&address, seq, result),
+            UserEvent::ChatSnapshotReady { address, seq } => {
+                self.chat_snapshot_ready(&address, seq)
+            }
             UserEvent::TerminalQuit(ok) => match self.closing.confirming.take() {
                 Some(request) if ok => self.request_close(request),
                 Some(CloseRequest::Quit) => super::closing::quit_abandoned(),

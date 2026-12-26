@@ -226,6 +226,7 @@ impl Hover {
                 | Hover::GifToggle
                 | Hover::Problem(_)
                 | Hover::BarButton(_)
+                | Hover::Agent(_)
                 | Hover::ViewTab(_)
                 | Hover::Outline(OutlineTarget::FoldAll)
                 | Hover::Debug(

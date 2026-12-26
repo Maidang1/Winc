@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use super::super::tests::{TempDir, items, user};
 use super::super::{ChatAgent, Session};
+use std::sync::Arc;
+
 use super::*;
 
 const DONE: ToolState = ToolState::Done;
@@ -268,6 +270,9 @@ fn opencode_messages_update_in_place() {
         items(&t),
         [user("看看"), reply("好"), tool_item("Bash", "ls", RUNNING)]
     );
+    assert_eq!(t.item_metas()[0].id.as_deref(), Some("m1"));
+    assert_eq!(t.item_metas()[0].timestamp_ms, Some(1));
+    assert_eq!(t.item_metas()[0].activity_after_ms, Some(2));
     let before = t.items().to_vec();
     assert!(!t.poll().unwrap());
 
@@ -434,4 +439,31 @@ fn extracts_meta_and_thinking_across_agents() {
     assert_eq!(t.meta().model.as_deref(), Some("claude-opus-4-6"));
     assert_eq!(t.meta().context_tokens, Some(51_000));
     assert_eq!(items(&t), [ChatItem::Thinking("推理".into()), reply("答")]);
+}
+
+#[test]
+fn codex_plan_follows_appended_tool_calls_and_clears() {
+    use crate::transcript::TaskStatus;
+    use std::io::Write;
+    let dir = TempDir::new("codex-plan");
+    let path = dir.0.join("a.jsonl");
+    let mut file = std::fs::File::create(&path).unwrap();
+    let mut t = open(ChatAgent::Codex, "c", path);
+    let calls = [
+        r#"{"type":"response_item","payload":{"type":"function_call","name":"update_plan","call_id":"a","arguments":"{\"plan\":[{\"step\":\"compile\",\"status\":\"in_progress\"}]}"}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call","name":"update_plan","call_id":"b","arguments":{"plan":[{"step":"compile","status":"completed"},{"step":"test","status":"in_progress"}]}}}"#,
+        r#"{"type":"event_msg","payload":{"type":"plan_updated","plan":[]}}"#,
+    ];
+    writeln!(file, "{}", calls[0]).unwrap();
+    t.poll().unwrap();
+    assert_eq!(t.tasks().len(), 1);
+    assert_eq!(t.tasks()[0].status, TaskStatus::Active);
+    writeln!(file, "{}", calls[1]).unwrap();
+    t.poll().unwrap();
+    assert_eq!(t.tasks().len(), 2);
+    assert_eq!(t.tasks()[0].status, TaskStatus::Done);
+    assert_eq!(t.tasks()[1].title, "test");
+    writeln!(file, "{}", calls[2]).unwrap();
+    t.poll().unwrap();
+    assert!(t.tasks().is_empty());
 }

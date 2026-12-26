@@ -187,7 +187,10 @@ impl App {
                     .iter()
                     .find_map(|(rect, target)| match target {
                         AgentTarget::OpenAgent { root, address }
-                            if self.agents.sidebar_area.contains(rect.x + 2.0, rect.y + 2.0) =>
+                            if self
+                                .agents
+                                .sidebar_area
+                                .contains(rect.x + 2.0, rect.y + 2.0) =>
                         {
                             Some((root.clone(), address.clone()))
                         }
@@ -207,11 +210,7 @@ impl App {
     }
 
     /// 查找 `(x, y)` 处右键命中的 agent 目标（侧栏里的 agent、底栏圆点或路径行）。
-    pub(in crate::app) fn agent_context_target(
-        &self,
-        x: f32,
-        y: f32,
-    ) -> Option<MenuTarget> {
+    pub(in crate::app) fn agent_context_target(&self, x: f32, y: f32) -> Option<MenuTarget> {
         let sidebar = self.agents.sidebar_area;
         let footer = self.layout.shell.footer;
         self.hits.agents.iter().rev().find_map(|(rect, target)| {
@@ -238,10 +237,7 @@ impl App {
     }
 
     /// 构造 agent 节点右键菜单项。
-    pub(in crate::app) fn agent_node_menu_entries(
-        &self,
-        addr: &str,
-    ) -> Vec<MenuEntry> {
+    pub(in crate::app) fn agent_node_menu_entries(&self, addr: &str) -> Vec<MenuEntry> {
         let live = self
             .agents_hub()
             .borrow()
@@ -249,20 +245,29 @@ impl App {
             .get(addr)
             .is_some_and(|t| t.live);
         let local = winc_agent::tree::is_local(addr);
-        vec![
-            MenuEntry::Item(MenuCommand::AgentOpen, true),
+        let chat = self.shown_chat().is_some_and(|(_, a)| a == addr);
+        let mut entries = if chat {
+            vec![
+                MenuEntry::Item(MenuCommand::ChatOpenTerminal, live),
+                MenuEntry::Item(MenuCommand::ChatCompact, live),
+                MenuEntry::Item(MenuCommand::ChatShowRewind, live),
+                MenuEntry::Separator,
+            ]
+        } else {
+            vec![MenuEntry::Item(MenuCommand::AgentOpen, true)]
+        };
+        entries.extend([
             MenuEntry::Item(MenuCommand::AgentChanges, local),
             MenuEntry::Item(MenuCommand::AgentCopyAddress, true),
             MenuEntry::Separator,
             MenuEntry::Item(MenuCommand::AgentInterrupt, live),
             MenuEntry::Item(MenuCommand::AgentKill, live),
-        ]
+        ]);
+        entries
     }
 
     /// 构造「启动 agent」菜单项。
-    pub(in crate::app) fn agent_launch_menu_entries(
-        &self,
-    ) -> Vec<MenuEntry> {
+    pub(in crate::app) fn agent_launch_menu_entries(&self) -> Vec<MenuEntry> {
         if self.agents.active_remote.is_some() {
             return vec![
                 MenuEntry::Item(MenuCommand::HcWorkspaceNewTerminal, true),
@@ -298,8 +303,8 @@ impl App {
         let Some(term) = waiting.get(index) else {
             return String::new();
         };
-        let name = winc_agent::describe::job(term)
-            .unwrap_or_else(|| winc_agent::describe::name(term));
+        let name =
+            winc_agent::describe::job(term).unwrap_or_else(|| winc_agent::describe::name(term));
         let why = (term.status.as_ref())
             .and_then(|s| s.msg.clone())
             .filter(|m| !m.trim().is_empty())
@@ -311,7 +316,8 @@ impl App {
     /// 打开「等你处理」菜单第 `index` 项的 agent。
     pub(in crate::app) fn open_waiting_agent(&mut self, index: usize) {
         if let Some(term) = self.waiting_agents().get(index).cloned() {
-            self.agents.waiting_cursor = Some((super::list::waiting_since(&term), term.address.clone()));
+            self.agents.waiting_cursor =
+                Some((super::list::waiting_since(&term), term.address.clone()));
             self.go_to_agent(&term);
         }
     }
@@ -335,7 +341,11 @@ impl App {
         let mark = if space.current { "● " } else { "" };
         match space.waiting {
             0 => format!("{mark}{}", space.name),
-            n => format!("{mark}{} · {}", space.name, t!("agents-status-waiting", count = n)),
+            n => format!(
+                "{mark}{} · {}",
+                space.name,
+                t!("agents-status-waiting", count = n)
+            ),
         }
     }
 

@@ -13,6 +13,18 @@ impl App {
         // 按住修饰键点击不算单按修饰键。
         self.input.taps = Default::default();
         self.dismiss_tooltip();
+        self.dismiss_outside_chat_picker();
+        let (x, y) = self.pointer.mouse;
+        if button == MouseButton::Left
+            && self
+                .shown_chat_view()
+                .and_then(|v| v.picker.as_ref())
+                .is_some_and(|p| p.field.view.area.contains(x, y))
+        {
+            self.set_focus(Focus::AgentChat);
+            self.click_field(x, y);
+            return;
+        }
         if self.pointer.drag == Drag::PageCanvas && self.canvas_press(button, 1) {
             return;
         }
@@ -477,6 +489,12 @@ impl App {
 
         // 右键菜单。macOS 上 `⌃` 加单击也弹出这个菜单，这是系统约定。
         if button == MouseButton::Right || control_click {
+            if !under_panel
+                && !self.overlay_covers(x, y)
+                && (self.edit_chat_suggestion(x, y) || self.open_chat_message_menu(x, y))
+            {
+                return;
+            }
             // 全屏查看的图上不提供右键菜单，被遮住的预览也不响应。
             if self.on_diagram_view(x, y) {
                 return;
@@ -674,9 +692,20 @@ impl App {
                 if let Some(view) = self.shown_chat_view_mut() {
                     view.popup.close();
                 }
+                let in_composer = self
+                    .shown_chat_view()
+                    .is_some_and(|v| v.composer_rect.contains(x, y));
                 self.set_focus(Focus::AgentChat);
-                if self.field_at(x, y) == Some(Focus::AgentChat) {
-                    self.click_field(x, y);
+                if in_composer {
+                    if let Some(view) = self.shown_chat_view_mut() {
+                        view.selection = None;
+                        view.active_cite_note = None;
+                    }
+                    if self.field_at(x, y) == Some(Focus::AgentChat) {
+                        self.click_field(x, y);
+                    }
+                } else {
+                    self.press_chat_text(x, y);
                 }
                 self.reset_blink();
                 self.request_redraw();

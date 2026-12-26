@@ -497,9 +497,11 @@ impl App {
             } => {
                 let area = self.agents.sidebar_area;
                 let max = (self.agents.sidebar_content_h - area.h).max(0.0);
-                if let Some(thumb) =
-                    scrollbar_thumb(area, self.agents.sidebar_scroll, self.agents.sidebar_content_h)
-                {
+                if let Some(thumb) = scrollbar_thumb(
+                    area,
+                    self.agents.sidebar_scroll,
+                    self.agents.sidebar_content_h,
+                ) {
                     self.agents.sidebar_scroll =
                         scroll_for_thumb(area.y, area.h, thumb.h, y, grab, max);
                 }
@@ -705,6 +707,7 @@ impl App {
             Drag::LogText => self.drag_log_text(x, y),
             Drag::Hex => self.drag_hex(x, y),
             Drag::MarkdownText => self.drag_markdown(x, y),
+            Drag::AgentChatText => self.drag_chat_text(x, y),
             Drag::MarkdownBlock => self.drag_markdown_block(x, y),
             Drag::ImageResize => self.drag_image_resize(x),
             Drag::PageSlider { doc, rect, high } => self.drag_page_slider(doc, rect, high, false),

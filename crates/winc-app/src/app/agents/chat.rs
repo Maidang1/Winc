@@ -3,20 +3,24 @@
 //! agent 一直在 `hc` 的终端里运行，这里只换一种显示方式，切换不影响它。只支持本机的会话，支持的
 //! agent 见 [`ChatAgent`]。读取和解析在后台线程进行，见 [`winc_agent::transcript`]。
 
+pub(crate) mod cite;
 pub(crate) mod composer;
 pub(crate) mod controls;
+pub(crate) mod permissions;
+pub(crate) mod picker;
+pub(crate) mod rewind;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-#[cfg(test)]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use cpui_render::Rect;
+use winc_agent::rewind::RewindMode;
 use winc_agent::transcript::{
-    ChatAgent, ChatItem, Found, Front, Places, ToolState, Transcript, TranscriptMeta,
+    ChatAgent, ChatItem, Found, Front, ItemMeta, Places, ToolState, Transcript, TranscriptMeta,
 };
 use winc_agent::{RequestId, RpcRequest, State, Terminal};
 use winc_editor::DocumentId;
@@ -25,6 +29,11 @@ use winc_preview::markdown::Markdown;
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, NamedKey};
 
+use self::cite::{
+    ChatCite, ChatSelection, CiteFlash, CiteRole, FLASH_DURATION, MAX_CITES, PaintedRow,
+    SelectMode, format_cites_and_body, locate_cite_in_plain, make_cite_from_message,
+    make_cite_from_range, split_user_cites,
+};
 use self::composer::{ChatAttachment, ChatPopup, format_outgoing_payload};
 use crate::app::input::context_menu::MenuTarget;
 use crate::app::{App, Focus, UserEvent};
@@ -49,6 +58,8 @@ pub(crate) struct Row {
     pub(crate) item: Arc<ChatItem>,
     /// 解析好的回复；其他项为 `None`。
     pub(crate) doc: Option<Arc<Markdown>>,
+    /// 源会话中的定位与时间戳元数据。
+    pub(crate) meta: ItemMeta,
 }
 
 /// 聊天视图中的按钮。
@@ -58,18 +69,52 @@ pub(crate) enum ChatPart {
     Copy(usize),
     /// 复制第几行回复中的第几个代码块。
     CopyCode(usize, usize),
+    /// 回复/引用第几行消息。
+    Reply(usize),
+    /// 点击划词浮动条的「引用回复」。
+    QuoteSelection,
+    /// 点击划词浮动条的「复制」。
+    CopySelection,
+    /// 移除输入框上方指定编号的引用卡片。
+    RemoveCite(u64),
+    /// 聚焦指定引用卡片的批注输入框。
+    FocusCiteNote(u64),
+    /// 点击用户气泡内的第几张引用卡片并跳回原消息。
+    JumpCite(usize, usize),
+    /// 点击用户消息的「编辑」进入编辑重发模式。
+    EditResend(usize),
+    /// 取消编辑重发模式。
+    CancelEdit,
+    /// 打开回退弹窗（`Some(row_index)` 定位到该条用户消息，`None` 从工具栏打开）。
+    OpenRewind(Option<usize>),
+    /// 在回退弹窗里选中某条用户消息节点。
+    RewindSelectPoint(usize),
+    /// 在回退弹窗里切换恢复模式。
+    RewindSelectMode(RewindMode),
+    /// 点击回退弹窗的确认按钮。
+    RewindConfirm,
+    /// 关闭回退弹窗。
+    RewindCancel,
+    /// 回退弹窗卡片本体（拦截点击避免误触发遮罩关闭）。
+    RewindCard,
     /// 展开或收起一组工具调用、一条很长的消息。
     Fold(usize),
     /// 发送。
     Send,
     /// 停止 agent 当前的工作。
     Stop,
+    Earlier,
+    ToggleTasks,
+    HideTasks,
+    FoldTasks,
+    TasksSurface,
     /// 回到最新的内容。
     Latest,
     /// 展开或收起输入框高度。
     Expand,
     /// 打开文件选择器附加图片或文件。
     Attach,
+    OpenAttachment(usize),
     /// 移除第几个待发送附件。
     RemoveAttachment(usize),
     /// 翻到附件条指定位置。
@@ -80,10 +125,23 @@ pub(crate) enum ChatPart {
     History,
     /// 打开模型菜单。
     ModelMenu,
+    PickerRow(usize),
+    PickerSurface,
+    MoreModels,
+    Compact,
     /// 打开思考强度菜单。
     EffortMenu,
     /// 打开授权模式菜单。
     PermissionMenu,
+    ReviewPrompt,
+    PermissionOption(usize),
+    PermissionSubmit,
+    PermissionClose,
+    PermissionTerminal,
+    PermissionCancel,
+    PermissionExpand,
+    PermissionRetry,
+    PermissionSurface,
     /// 打开上下文用量菜单。
     ContextMenu,
     /// 显示或隐藏快捷建议胶囊。
@@ -202,10 +260,12 @@ pub(crate) struct Outgoing {
     pub(crate) text: String,
     /// 随消息发出的附件文件名。
     pub(crate) attachment_names: Vec<String>,
-    /// 实际发给终端的文字（含附件路径）。
+    /// 实际发给终端的文字（含附件路径与引用块）。
     payload: String,
     /// 原附件列表，发送失败时放回输入框。
     attachments: Vec<ChatAttachment>,
+    /// 原引用卡片列表，发送失败时放回输入框。
+    cites: Vec<ChatCite>,
     /// 会话文件里相同文字的消息超过这个数时，说明 agent 已经读到它。
     seen: usize,
     /// 会话文件里全部用户消息超过这个数时，说明带附件的消息已被记录。
@@ -217,7 +277,9 @@ impl Outgoing {
     /// 气泡下方的说明。
     pub(crate) fn caption(&self, name: &str) -> String {
         match self.stage {
-            Stage::Waiting => t!("agents-chat-queued").to_owned(),
+            Stage::Waiting | Stage::Snapshot(_) | Stage::SnapshotReady => {
+                t!("agents-chat-queued").to_owned()
+            }
             Stage::Sending(_) => t!("agents-chat-sending").to_owned(),
             Stage::Sent(_) => t!("agents-chat-sent", name = name),
         }
@@ -228,6 +290,8 @@ impl Outgoing {
 enum Stage {
     /// 前面还有没发完的消息。
     Waiting,
+    Snapshot(u64),
+    SnapshotReady,
     Sending(RequestId),
     Sent(Instant),
 }
@@ -248,15 +312,30 @@ pub(crate) enum Phase {
     Unsure,
 }
 
+#[derive(Default)]
+pub(crate) struct TaskPanel {
+    pub(crate) rows: Vec<winc_agent::transcript::Task>,
+    pub(crate) hidden: bool,
+    pub(crate) folded: bool,
+    pub(crate) bounds: Rect,
+    pub(crate) scroll: f32,
+    pub(crate) max_scroll: f32,
+    pub(crate) reveal: bool,
+}
+
 /// 一个 agent 的聊天视图。
 pub(crate) struct ChatView {
     pub(crate) phase: Phase,
     pub(crate) rows: Vec<Row>,
     /// 更早的内容没有显示。
     pub(crate) truncated: bool,
+    request_earlier: bool,
+    row_limit: usize,
+    pub(crate) prepended: bool,
     /// 仅向上次成功定位的前台进程发送，终端重启后地址可能不变。
     target: Option<ChatProcess>,
     session_id: Option<String>,
+    session_path: Option<PathBuf>,
     /// 会话中读出的模型、思考强度、授权模式和上下文用量。
     pub(crate) meta: TranscriptMeta,
     pub(crate) field: TextField,
@@ -264,12 +343,34 @@ pub(crate) struct ChatView {
     pub(crate) expanded: bool,
     /// 待发送的图片/文件附件。
     pub(crate) attachments: Vec<ChatAttachment>,
+    /// 待发送的引用卡片（支持多条，每条可带独立批注）。
+    pub(crate) cites: Vec<ChatCite>,
+    /// 下一条引用卡片的递增编号。
+    pub(crate) next_cite_id: u64,
+    /// 当前获得键盘焦点的引用卡片批注编号；`None` 时焦点在主输入框。
+    pub(crate) active_cite_note: Option<u64>,
+    /// 消息列表中的当前划词选区。
+    pub(crate) selection: Option<ChatSelection>,
+    /// 点击引用卡片跳转回原消息后的闪烁高亮。
+    pub(crate) cite_flash: Option<CiteFlash>,
+    /// 本帧绘制的可见正文块几何（供命中测试和浮动条定位）。
+    pub(crate) painted_rows: Vec<PaintedRow>,
+    /// 所有行的 `(内容顶部偏移 y, 行高)`，供跳转到屏幕外历史消息。
+    pub(crate) row_tops: HashMap<usize, (f32, f32)>,
+    /// 已发送引用的消歧提示：`quote_text -> (prefix, suffix, occ)`。
+    cite_hints: HashMap<String, (String, String, usize)>,
+    /// 当前是否处于历史用户消息「编辑重发」模式。
+    pub(crate) editing_rewind: Option<rewind::EditRewindState>,
     /// 尚未写完的剪贴板图片。保存完成之前不能提交这一条草稿。
     pub(crate) saving_images: usize,
     /// 附件条当前从第几个文件开始显示。
     pub(crate) attachment_start: usize,
     /// 输入框上方的补全或历史浮窗。
     pub(crate) popup: ChatPopup,
+    pub(crate) picker: Option<picker::Picker>,
+    pub(crate) catalog: picker::Catalog,
+    pub(crate) tasks: TaskPanel,
+    pub(crate) permissions: permissions::Permissions,
     /// 是否在输入框上方显示快捷建议胶囊。
     pub(crate) suggestions_open: bool,
     /// 上一帧输入框卡片的位置（用于菜单定位和拖放高亮）。
@@ -285,6 +386,8 @@ pub(crate) struct ChatView {
     pub(crate) content_h: f32,
     /// 各项排好的版，键为 `Row::item` 的地址。
     pub(crate) layouts: HashMap<usize, crate::view::CachedMdLayout>,
+    /// 拆分前导引用后的用户消息正文排版，键为 `Row::item` 的地址。
+    pub(crate) body_layouts: HashMap<usize, crate::view::CachedMdLayout>,
     /// 展开了的工具调用组和长消息，键见 [`Block`]。
     pub(crate) open: HashSet<usize>,
     /// 刚点过的复制按钮和时刻。
@@ -299,15 +402,32 @@ impl Default for ChatView {
             phase: Phase::Loading,
             rows: Vec::new(),
             truncated: false,
+            request_earlier: false,
+            row_limit: MAX_ROWS,
+            prepended: false,
             target: None,
             session_id: None,
+            session_path: None,
             meta: TranscriptMeta::default(),
             field: TextField::multiline(),
             expanded: false,
             attachments: Vec::new(),
+            cites: Vec::new(),
+            next_cite_id: 1,
+            active_cite_note: None,
+            selection: None,
+            cite_flash: None,
+            painted_rows: Vec::new(),
+            row_tops: HashMap::new(),
+            cite_hints: HashMap::new(),
+            editing_rewind: None,
             saving_images: 0,
             attachment_start: 0,
             popup: ChatPopup::default(),
+            picker: None,
+            catalog: Default::default(),
+            tasks: TaskPanel::default(),
+            permissions: Default::default(),
             suggestions_open: true,
             composer_rect: Rect::default(),
             outgoing: Vec::new(),
@@ -317,6 +437,7 @@ impl Default for ChatView {
             list: Rect::default(),
             content_h: 0.0,
             layouts: HashMap::new(),
+            body_layouts: HashMap::new(),
             open: HashSet::new(),
             copied: None,
             source: None,
@@ -327,6 +448,18 @@ impl Default for ChatView {
 impl ChatView {
     pub(crate) fn attached(&self) -> bool {
         self.target.is_some()
+    }
+
+    /// 返回当前会话文件的本地路径。
+    pub(crate) fn session_path(&self) -> Option<std::path::PathBuf> {
+        self.session_path.clone()
+    }
+
+    fn checkpoint_scope(&self, address: &str) -> Option<String> {
+        self.session_id.clone().or_else(|| {
+            self.target
+                .map(|p| format!("terminal/{address}/{}", p.created_ms))
+        })
     }
 
     /// 第 `index` 行的工具名、参数和进展；不是工具调用时为 `None`。
@@ -388,13 +521,91 @@ impl ChatView {
         };
         let item = &self.rows.get(index)?.item;
         match (part, &**item) {
-            (ChatPart::Copy(_), ChatItem::Assistant(text)) => Some(text.clone()),
+            (ChatPart::Copy(_), ChatItem::Assistant(text) | ChatItem::User(text)) => {
+                Some(text.clone())
+            }
             (ChatPart::CopyCode(_, block), _) => {
                 let layout = self.layouts.get(&(Arc::as_ptr(item) as usize))?;
                 layout.codes.get(block).map(|(_, code)| code.clone())
             }
             _ => None,
         }
+    }
+
+    /// 获取某一行用于选区和引用的排版结果。
+    pub(crate) fn layout_for_row(
+        &self,
+        row_key: usize,
+        is_body_layout: bool,
+    ) -> Option<&crate::view::CachedMdLayout> {
+        if is_body_layout {
+            self.body_layouts
+                .get(&row_key)
+                .or_else(|| self.layouts.get(&row_key))
+        } else {
+            self.layouts.get(&row_key)
+        }
+    }
+
+    /// 当前选区所在的纯文本切片。
+    pub(crate) fn selected_message_text(&self) -> Option<String> {
+        let sel = self.selection.as_ref()?;
+        let range = sel.range();
+        if range.start >= range.end {
+            return None;
+        }
+        let layout = self
+            .body_layouts
+            .get(&sel.row_key)
+            .or_else(|| self.layouts.get(&sel.row_key))?;
+        let text = layout.plain_text().get(range)?;
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
+    /// 当前获得键盘焦点的输入框（批注框优先于主输入框）。
+    pub(crate) fn active_field_mut(&mut self) -> &mut TextField {
+        if let Some(p) = &mut self.picker {
+            return &mut p.field;
+        }
+        if let Some(id) = self.active_cite_note
+            && let Some(pos) = self.cites.iter().position(|c| c.id == id)
+        {
+            return &mut self.cites[pos].note;
+        }
+        &mut self.field
+    }
+
+    /// 是否有可供发送的文字、附件或引用批注。
+    pub(crate) fn has_sendable_draft(&self) -> bool {
+        !self.field.text().trim().is_empty()
+            || !self.attachments.is_empty()
+            || self.cites.iter().any(|c| !c.note.text().trim().is_empty())
+    }
+
+    /// 添加一条引用卡片；超出上限时返回 `false`。
+    pub(crate) fn push_cite(&mut self, cite: ChatCite) -> bool {
+        if self.cites.len() >= MAX_CITES {
+            return false;
+        }
+        let id = cite.id;
+        self.cites.push(cite);
+        self.active_cite_note = Some(id);
+        true
+    }
+
+    /// 移除指定编号的引用卡片。
+    pub(crate) fn remove_cite(&mut self, id: u64) {
+        self.cites.retain(|c| c.id != id);
+        if self.active_cite_note == Some(id) {
+            self.active_cite_note = None;
+        }
+    }
+
+    /// 为新引用分配唯一序号。
+    pub(crate) fn alloc_cite_id(&mut self) -> u64 {
+        let id = self.next_cite_id;
+        self.next_cite_id += 1;
+        id
     }
 
     /// 会话文件里文字为 `text` 的用户消息数。
@@ -447,16 +658,26 @@ impl ChatView {
             .partition(|out| match out.stage {
                 Stage::Sent(_) => true,
                 Stage::Sending(_) => !include_sending,
-                Stage::Waiting => false,
+                Stage::Waiting | Stage::Snapshot(_) | Stage::SnapshotReady => false,
             });
         self.outgoing = kept;
         if unsent.is_empty() {
             return;
         }
         let mut parts = Vec::new();
+        let mut restored_cites = Vec::new();
         for out in unsent {
-            if !out.text.is_empty() {
-                parts.push(out.text);
+            let body = if out.cites.is_empty() {
+                out.text.as_str()
+            } else {
+                let prefix = format_cites_and_body(&out.cites, "");
+                out.text
+                    .strip_prefix(&prefix)
+                    .unwrap_or(&out.text)
+                    .trim_start()
+            };
+            if !body.is_empty() {
+                parts.push(body.to_owned());
             }
             for att in out.attachments {
                 if !self
@@ -467,6 +688,11 @@ impl ChatView {
                     self.attachments.push(att);
                 }
             }
+            restored_cites.extend(out.cites);
+        }
+        if !restored_cites.is_empty() {
+            restored_cites.append(&mut self.cites);
+            self.cites = restored_cites;
         }
         if !self.field.text().trim().is_empty() {
             parts.push(self.field.text().to_owned());
@@ -503,6 +729,7 @@ struct Source {
     title: String,
     located: Instant,
     transcript: Transcript,
+    row_limit: usize,
     rows: Vec<Row>,
 }
 
@@ -526,6 +753,12 @@ pub(crate) struct ChatState {
     pub(crate) views: HashMap<String, ChatView>,
     /// 已发出的斜杠命令或按键请求，用于把 RPC 失败原因写回对应会话的提示栏。
     pending_actions: HashMap<RequestId, String>,
+    /// 当前打开的回退作业弹窗。
+    pub(crate) rewind_dialog: Option<rewind::RewindDialog>,
+    /// 递增的回退弹窗加载序号。
+    pub(crate) next_rewind_seq: u64,
+    /// 一个窗口一次只执行一个回退，后台任务和 RPC 都由该对象持有。
+    pub(super) active_job: Option<rewind::ActiveRewindJob>,
     job: Option<Receiver<Loaded>>,
     next: Option<Instant>,
 }
@@ -537,6 +770,7 @@ fn load(
     process: ChatProcess,
     front: &Front,
     places: &Places,
+    earlier: bool,
 ) -> Loaded {
     // Claude 的会话一查便知；其余的要查进程，隔几秒查一次，期间沿用上次的结果。
     let agent = process.agent;
@@ -577,6 +811,7 @@ fn load(
                 title: front.title.clone(),
                 located,
                 transcript: Transcript::new(session),
+                row_limit: MAX_ROWS,
                 rows: Vec::new(),
             }),
         },
@@ -586,23 +821,39 @@ fn load(
     };
     let fresh = source.rows.is_empty();
     let changed = source.transcript.poll().unwrap_or(false);
-    let rows = (changed || fresh).then(|| {
+    if earlier && !fresh {
+        if source.row_limit >= source.transcript.items().len() && source.transcript.truncated() {
+            let _ = source.transcript.load_earlier();
+        }
+        source.row_limit = source.row_limit.saturating_add(MAX_ROWS);
+    }
+    let rows = (changed || fresh || earlier).then(|| {
         let items = source.transcript.items();
-        let shown = &items[items.len().saturating_sub(MAX_ROWS)..];
+        let metas = source.transcript.item_metas();
+        let start = items.len().saturating_sub(source.row_limit);
+        let shown = &items[start..];
+        let shown_metas = &metas[start.min(metas.len())..];
         let mut old: HashMap<*const ChatItem, Row> = (source.rows.drain(..))
             .map(|row| (Arc::as_ptr(&row.item), row))
             .collect();
-        source.rows = (shown.iter())
-            .map(|item| {
-                old.remove(&Arc::as_ptr(item)).unwrap_or_else(|| Row {
-                    item: Arc::clone(item),
-                    doc: match &**item {
-                        ChatItem::Assistant(text) => {
-                            Some(Arc::new(winc_preview::markdown::parse(text)))
-                        }
-                        _ => None,
-                    },
-                })
+        source.rows = (shown.iter().enumerate())
+            .map(|(i, item)| {
+                let meta = shown_metas.get(i).cloned().unwrap_or_default();
+                if let Some(mut existing) = old.remove(&Arc::as_ptr(item)) {
+                    existing.meta = meta;
+                    existing
+                } else {
+                    Row {
+                        item: Arc::clone(item),
+                        doc: match &**item {
+                            ChatItem::Assistant(text) => {
+                                Some(Arc::new(winc_preview::markdown::parse(text)))
+                            }
+                            _ => None,
+                        },
+                        meta,
+                    }
+                }
             })
             .collect();
         source.rows.clone()
@@ -708,6 +959,10 @@ impl App {
             view.stick = true;
             self.agents.chat.next = None;
         } else {
+            if let Some(view) = self.agents.chat.views.get_mut(address) {
+                view.picker = None;
+                view.permissions.leave();
+            }
             self.agents.chat.on.remove(address);
         }
         if let Some(id) = self.find_agent_document(address) {
@@ -755,19 +1010,40 @@ impl App {
 
     /// 定时读取显示着的对话，返回下一次要醒来的时刻。
     pub(crate) fn agent_chat_tick(&mut self, now: Instant) -> Option<Instant> {
-        let mut copied = None;
-        if let Some(view) = self.shown_chat_view_mut()
-            && let Some((_, at)) = view.copied
-        {
-            if now >= at + COPIED_KEEP {
-                view.copied = None;
-                self.request_redraw();
-            } else {
-                copied = Some(at + COPIED_KEEP);
+        let mut wake = None;
+        let mut redraw = false;
+        if let Some(view) = self.shown_chat_view_mut() {
+            redraw |= view.receive_catalog();
+            if let Some((_, at)) = view.copied {
+                if now >= at + COPIED_KEEP {
+                    view.copied = None;
+                    redraw = true;
+                } else {
+                    wake = Some(at + COPIED_KEEP);
+                }
+            }
+            if let Some(flash) = &view.cite_flash {
+                if now >= flash.started + FLASH_DURATION {
+                    view.cite_flash = None;
+                    redraw = true;
+                } else if !cfg!(test) {
+                    redraw = true;
+                    let next_flash = now + Duration::from_millis(32);
+                    wake = wake.map_or(Some(next_flash), |w| Some(w.min(next_flash)));
+                }
             }
         }
+        if redraw {
+            self.request_redraw();
+        }
+        let rewind_wake = self.drive_active_rewind(now);
         let poll = self.poll_chat(now);
-        copied.into_iter().chain(poll).min()
+        let permissions = self.permission_tick(now);
+        wake.into_iter()
+            .chain(rewind_wake)
+            .chain(poll)
+            .chain(permissions)
+            .min()
     }
 
     fn poll_chat(&mut self, now: Instant) -> Option<Instant> {
@@ -811,6 +1087,7 @@ impl App {
         }
         let view = self.agents.chat.views.entry(address.clone()).or_default();
         let source = view.source.take();
+        let earlier = std::mem::take(&mut view.request_earlier);
         let busy = working || !view.outgoing.is_empty();
         let (tx, rx) = mpsc::channel();
         let proxy = self.link.proxy.clone();
@@ -818,7 +1095,7 @@ impl App {
             .name("winc-agents-chat".into())
             .spawn(move || {
                 if let Some(places) = Places::current() {
-                    let _ = tx.send(load(address, source, process, &front, &places));
+                    let _ = tx.send(load(address, source, process, &front, &places, earlier));
                 }
                 if let Some(proxy) = &proxy {
                     let _ = proxy.send_event(UserEvent::Agents);
@@ -841,11 +1118,15 @@ impl App {
         let Some(view) = chat.views.get_mut(&address) else {
             return;
         };
+        if view.editing_rewind.is_some() {
+            return;
+        }
         view.restore_unsent(false);
         view.outgoing
             .retain(|out| matches!(out.stage, Stage::Sending(_)));
         if view.field.text().is_empty()
             && view.attachments.is_empty()
+            && view.cites.is_empty()
             && view.saving_images == 0
             && view.outgoing.is_empty()
         {
@@ -856,6 +1137,8 @@ impl App {
             *view = ChatView {
                 field: std::mem::replace(&mut view.field, TextField::multiline()),
                 attachments: std::mem::take(&mut view.attachments),
+                cites: std::mem::take(&mut view.cites),
+                next_cite_id: view.next_cite_id,
                 saving_images: view.saving_images,
                 outgoing: std::mem::take(&mut view.outgoing),
                 ..ChatView::default()
@@ -887,41 +1170,103 @@ impl App {
             self.agents.chat.next = None;
             return;
         }
-        let Some(view) = self.agents.chat.views.get_mut(&loaded.address) else {
-            return;
+        let changed = {
+            let Some(view) = self.agents.chat.views.get_mut(&loaded.address) else {
+                return;
+            };
+            let target = loaded.attached.then_some(loaded.process);
+            let session_id = loaded
+                .source
+                .as_ref()
+                .map(|s| s.transcript.session().id.clone());
+            let same_session = view.target == target && view.session_id == session_id;
+            if view.target != target || (view.session_id.is_some() && view.session_id != session_id)
+            {
+                view.restore_unsent(false);
+                view.outgoing
+                    .retain(|out| !matches!(out.stage, Stage::Sent(_)));
+                view.popup.close();
+                view.picker = None;
+                view.catalog = Default::default();
+                view.permissions = Default::default();
+                view.request_earlier = false;
+                view.tasks = TaskPanel::default();
+            }
+            view.session_path = loaded
+                .source
+                .as_ref()
+                .map(|s| s.transcript.session().path.clone());
+            view.session_id = session_id;
+            let context = loaded
+                .source
+                .as_ref()
+                .and_then(|s| s.transcript.codex_context_end());
+            let tasks = loaded
+                .source
+                .as_ref()
+                .map_or(&[][..], |s| s.transcript.tasks());
+            let tasks_changed = tasks != view.tasks.rows;
+            if tasks_changed {
+                view.tasks.rows = tasks.to_vec();
+                view.tasks.reveal = true;
+                if tasks.is_empty() {
+                    view.tasks = TaskPanel::default();
+                }
+            }
+            let context_changed = view.catalog.observe_context(context);
+            if context_changed || view.meta.permission != loaded.meta.permission {
+                view.permissions.context_changed();
+            }
+            let changed = context_changed
+                || tasks_changed
+                || loaded.rows.is_some()
+                || view.phase != loaded.phase
+                || view.target != target
+                || view.meta != loaded.meta;
+            view.prepended = same_session
+                && loaded
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.row_limit > view.row_limit);
+            view.row_limit = loaded.source.as_ref().map_or(MAX_ROWS, |s| s.row_limit);
+            view.truncated = loaded.source.as_ref().is_some_and(|s| {
+                s.transcript.truncated() || s.transcript.items().len() > s.row_limit
+            });
+            view.source = loaded.source;
+            view.phase = loaded.phase;
+            view.target = target;
+            view.meta = loaded.meta;
+            if let Some(rows) = loaded.rows {
+                view.rows = rows;
+                let kept: HashSet<usize> = (view.rows.iter())
+                    .map(|row| Arc::as_ptr(&row.item) as usize)
+                    .collect();
+                view.layouts.retain(|key, _| kept.contains(key));
+                view.body_layouts.retain(|key, _| kept.contains(key));
+                view.row_tops.retain(|key, _| kept.contains(key));
+                if view
+                    .selection
+                    .as_ref()
+                    .is_some_and(|sel| !kept.contains(&sel.row_key))
+                {
+                    view.selection = None;
+                }
+                if view
+                    .cite_flash
+                    .as_ref()
+                    .is_some_and(|f| !kept.contains(&f.row_key))
+                {
+                    view.cite_flash = None;
+                }
+                // 工具调用组的键是消息的地址加 1。
+                view.open
+                    .retain(|key| kept.contains(key) || *key == 1 || kept.contains(&(key - 1)));
+                view.settle_outgoing(Instant::now(), true);
+            }
+            changed
         };
-        let target = loaded.attached.then_some(loaded.process);
-        let session_id = loaded
-            .source
-            .as_ref()
-            .map(|s| s.transcript.session().id.clone());
-        if view.target != target || (view.session_id.is_some() && view.session_id != session_id) {
-            view.restore_unsent(false);
-            view.outgoing
-                .retain(|out| !matches!(out.stage, Stage::Sent(_)));
-            view.popup.close();
-        }
-        view.session_id = session_id;
-        let changed = loaded.rows.is_some()
-            || view.phase != loaded.phase
-            || view.target != target
-            || view.meta != loaded.meta;
-        view.truncated = (loaded.source.as_ref())
-            .is_some_and(|s| s.transcript.truncated() || s.transcript.items().len() > MAX_ROWS);
-        view.source = loaded.source;
-        view.phase = loaded.phase;
-        view.target = target;
-        view.meta = loaded.meta;
-        if let Some(rows) = loaded.rows {
-            view.rows = rows;
-            let kept: HashSet<usize> = (view.rows.iter())
-                .map(|row| Arc::as_ptr(&row.item) as usize)
-                .collect();
-            view.layouts.retain(|key, _| kept.contains(key));
-            // 工具调用组的键是消息的地址加 1。
-            view.open
-                .retain(|key| kept.contains(key) || *key == 1 || kept.contains(&(key - 1)));
-            view.settle_outgoing(Instant::now(), true);
+        if loaded.process.agent == ChatAgent::Codex && loaded.attached {
+            self.load_chat_catalog(&loaded.address, false);
         }
         if changed {
             self.request_redraw();
@@ -941,6 +1286,9 @@ impl App {
         let Some(view) = self.agents.chat.views.get(address) else {
             return false;
         };
+        if view.permissions.dialog.is_some() {
+            return false;
+        }
         let name = self.chat_agent_label(address);
         let note = if !matches!(
             self.agents_hub().borrow().state(),
@@ -967,6 +1315,12 @@ impl App {
 
     /// 发送输入框中的文字与附件。
     pub(crate) fn submit_chat(&mut self) {
+        if self
+            .shown_chat_view()
+            .is_some_and(|v| v.permissions.dialog.is_some())
+        {
+            return;
+        }
         let Some((_, address)) = self.shown_chat() else {
             return;
         };
@@ -988,38 +1342,84 @@ impl App {
             return;
         }
         let text = view.field.text().trim().to_owned();
-        if text.is_empty() && view.attachments.is_empty() {
+        if view.editing_rewind.is_some() {
+            if view.has_sendable_draft() {
+                self.submit_chat_edit(&address);
+            }
+            return;
+        }
+        if !view.has_sendable_draft() {
+            return;
+        }
+        if view.attachments.is_empty()
+            && view.cites.is_empty()
+            && composer::codex_terminal_command(&text)
+            && self.chat_agent(&address) == Some(ChatAgent::Codex)
+        {
+            if self.open_codex_command(&address, &text)
+                && let Some(view) = self.agents.chat.views.get_mut(&address)
+            {
+                view.field.remember();
+                view.field.set_text("");
+                view.popup.close();
+            }
             return;
         }
         self.enqueue_chat(&address, text, true);
     }
 
-    /// 快捷建议不取走正在编辑的草稿和附件。
+    /// 快捷建议不取走正在编辑的草稿、引用和附件。
     fn enqueue_chat(&mut self, address: &str, text: String, from_field: bool) {
-        if !self.chat_can_send(address) {
+        if self
+            .agents
+            .chat
+            .active_job
+            .as_ref()
+            .is_some_and(|job| job.owns(address))
+            || !self.chat_can_send(address)
+        {
             return;
         }
         let cwd = self.chat_cwd(address);
         let Some(view) = self.agents.chat.views.get_mut(address) else {
             return;
         };
-        let attachments = if from_field {
+        let (attachments, cites) = if from_field {
             view.field.remember();
             view.field.set_text("");
             view.attachment_start = 0;
-            std::mem::take(&mut view.attachments)
+            view.active_cite_note = None;
+            (
+                std::mem::take(&mut view.attachments),
+                std::mem::take(&mut view.cites),
+            )
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
-        let payload = format_outgoing_payload(&text, &attachments, cwd.as_deref());
-        let ahead = view.outgoing.iter().filter(|out| out.text == text).count();
+        for c in &cites {
+            if view.cite_hints.len() >= 32 {
+                view.cite_hints.clear();
+            }
+            view.cite_hints.insert(
+                c.text.trim().to_owned(),
+                (c.prefix.clone(), c.suffix.clone(), c.occ),
+            );
+        }
+        let display_text = format_cites_and_body(&cites, &text);
+        let payload = format_outgoing_payload(&text, &cites, &attachments, cwd.as_deref());
+        let ahead = view
+            .outgoing
+            .iter()
+            .filter(|out| out.text == display_text)
+            .count();
         view.outgoing.push(Outgoing {
-            seen: view.count(&text) + ahead,
+            seen: view.count(&display_text) + ahead,
             seen_users: view.user_count() + view.outgoing.len(),
-            text,
+            text: display_text,
             attachment_names: attachments.iter().map(|a| a.name.clone()).collect(),
             payload,
             attachments,
+            cites,
             stage: Stage::Waiting,
         });
         view.note = None;
@@ -1033,27 +1433,36 @@ impl App {
     /// 只有请求已入队时才允许清空输入框中的斜杠命令。
     fn send_chat_command(&mut self, address: &str, command: &str) -> bool {
         let command = command.trim();
-        !command.is_empty()
-            && self.send_chat_action(
-                address,
-                RpcRequest::Send {
-                    terminal: address.to_owned(),
-                    text: command.to_owned(),
-                },
-            )
+        if command.is_empty() {
+            return false;
+        }
+        let Some(id) = self.send_chat_action(
+            address,
+            RpcRequest::Send {
+                terminal: address.to_owned(),
+                text: command.to_owned(),
+            },
+        ) else {
+            return false;
+        };
+        if command.starts_with("/model ")
+            && self.chat_agent(address) == Some(ChatAgent::Codex)
+            && let Some(view) = self.agents.chat.views.get_mut(address)
+        {
+            view.catalog.requested(id, command);
+        }
+        true
     }
 
-    fn send_chat_action(&mut self, address: &str, request: RpcRequest) -> bool {
+    fn send_chat_action(&mut self, address: &str, request: RpcRequest) -> Option<RequestId> {
         if !self.chat_can_send(address) {
-            return false;
+            return None;
         }
         let id = self
             .agents_hub()
             .borrow_mut()
             .request(self.link.key, request);
-        let Some(view) = self.agents.chat.views.get_mut(address) else {
-            return false;
-        };
+        let view = self.agents.chat.views.get_mut(address)?;
         if let Some(id) = id {
             self.agents
                 .chat
@@ -1066,7 +1475,7 @@ impl App {
             view.note = Some(t!("agents-chat-disconnected").to_owned());
         }
         self.request_redraw();
-        id.is_some()
+        id
     }
 
     fn chat_cwd(&self, address: &str) -> Option<std::path::PathBuf> {
@@ -1099,12 +1508,34 @@ impl App {
         let Some(view) = self.agents.chat.views.get(address) else {
             return;
         };
-        if (view.outgoing.iter()).any(|out| matches!(out.stage, Stage::Sending(_))) {
+        if (view.outgoing.iter())
+            .any(|out| matches!(out.stage, Stage::Sending(_) | Stage::Snapshot(_)))
+        {
             return;
         }
-        let Some(at) = (view.outgoing.iter()).position(|out| out.stage == Stage::Waiting) else {
+        let Some(at) = (view.outgoing.iter())
+            .position(|out| matches!(out.stage, Stage::Waiting | Stage::SnapshotReady))
+        else {
             return;
         };
+        // 异步等待发送前快照，避免 agent 已经改写文件才开始拍摄。快照失败不阻止普通发送。
+        if view.outgoing[at].stage == Stage::Waiting
+            && let Some(store) = self.agents_hub().borrow().checkpoints()
+            && let Some(cwd) = self.chat_cwd(address)
+            && let Some(proxy) = self.link.proxy.clone()
+            && let Some(scope) = view.checkpoint_scope(address)
+        {
+            let address = address.to_owned();
+            let seq = self.agents.chat.next_rewind_seq;
+            self.agents.chat.next_rewind_seq += 1;
+            self.agents.chat.views.get_mut(&address).unwrap().outgoing[at].stage =
+                Stage::Snapshot(seq);
+            winc_editor::background::spawn_blocking(move || {
+                let _ = store.snapshot_for_session(&cwd, scope);
+                let _ = proxy.send_event(UserEvent::ChatSnapshotReady { address, seq });
+            });
+            return;
+        }
         let request = RpcRequest::Send {
             terminal: address.to_owned(),
             text: view.outgoing[at].payload.clone(),
@@ -1131,12 +1562,27 @@ impl App {
         }
     }
 
+    pub(crate) fn chat_snapshot_ready(&mut self, address: &str, seq: u64) {
+        if let Some(view) = self.agents.chat.views.get_mut(address)
+            && let Some(out) = view
+                .outgoing
+                .iter_mut()
+                .find(|o| o.stage == Stage::Snapshot(seq))
+        {
+            out.stage = Stage::SnapshotReady;
+            self.pump_chat(address);
+        }
+    }
+
     /// 处理发送消息的应答；`id` 不是发送消息的请求时返回 `false`。
     pub(super) fn receive_chat_response(
         &mut self,
         id: RequestId,
         result: &Result<winc_agent::RpcResponse, String>,
     ) -> bool {
+        if self.permission_response(id, result) || self.receive_rewind_action_response(id, result) {
+            return true;
+        }
         let waiting = (self.agents.chat.views.iter())
             .find(|(_, v)| v.outgoing.iter().any(|out| out.stage == Stage::Sending(id)));
         let name = waiting.map_or("agent", |(address, _)| self.chat_agent_label(address));
@@ -1155,6 +1601,7 @@ impl App {
                 if let Err(error) = result
                     && let Some(view) = self.agents.chat.views.get_mut(&address)
                 {
+                    view.catalog.failed(id);
                     view.note = Some(send_error(error, name));
                 }
                 self.agents.chat.next = None;
@@ -1185,6 +1632,12 @@ impl App {
     }
 
     pub(in crate::app) fn chat_key(&mut self, key: &Key, cmd: bool, shift: bool) -> bool {
+        if self.permission_key(key) || rewind::handle_dialog_key(self, key) {
+            return true;
+        }
+        if self.shown_chat_view().is_some_and(|v| v.picker.is_some()) {
+            return self.chat_picker_key(key);
+        }
         let popup_target = self.shown_chat().and_then(|(_, address)| {
             let view = self.agents.chat.views.get(&address)?;
             view.popup
@@ -1219,6 +1672,46 @@ impl App {
                 _ => {}
             }
         }
+        if matches!(key, Key::Named(NamedKey::Escape)) {
+            let edit_addr = self.shown_chat().and_then(|(_, address)| {
+                let view = self.agents.chat.views.get(&address)?;
+                view.editing_rewind.is_some().then_some(address)
+            });
+            let handled = self.shown_chat().is_some_and(|(_, address)| {
+                let Some(view) = self.agents.chat.views.get_mut(&address) else {
+                    return false;
+                };
+                view.selection.take().is_some() || view.active_cite_note.take().is_some()
+            });
+            if handled {
+                self.request_redraw();
+                return true;
+            }
+            if let Some(address) = edit_addr {
+                self.cancel_chat_edit(&address);
+                return true;
+            }
+        }
+        let note_focused = self
+            .shown_chat_view()
+            .is_some_and(|v| v.active_cite_note.is_some());
+        if note_focused {
+            match key {
+                Key::Named(NamedKey::Enter) => {
+                    self.submit_chat();
+                    return true;
+                }
+                Key::Named(NamedKey::Tab) => {
+                    if let Some(view) = self.shown_chat_view_mut() {
+                        view.active_cite_note = None;
+                    }
+                    self.reset_blink();
+                    self.request_redraw();
+                    return true;
+                }
+                _ => return false,
+            }
+        }
         match key {
             Key::Named(NamedKey::Enter) if shift => self.edit_field(|f| f.insert("\n")),
             Key::Named(NamedKey::Enter) => self.submit_chat(),
@@ -1251,7 +1744,29 @@ impl App {
 
     /// 滚动聊天视图。
     pub(in crate::app) fn scroll_chat(&mut self, field: bool, dy: f32) {
+        let (x, y) = self.pointer.mouse;
+        if self.agents.chat.rewind_dialog.is_some() {
+            return;
+        }
         if let Some(view) = self.shown_chat_view_mut() {
+            if let Some(d) = &mut view.permissions.dialog {
+                d.scroll = (d.scroll + dy).clamp(0., d.max_scroll);
+                self.request_redraw();
+                return;
+            }
+            if let Some(p) = &mut view.picker
+                && p.bounds.contains(x, y)
+            {
+                p.scroll = (p.scroll + dy).clamp(0., p.max_scroll);
+                p.reveal = false;
+                self.request_redraw();
+                return;
+            }
+            if view.tasks.bounds.contains(x, y) && !view.tasks.folded && !view.tasks.hidden {
+                view.tasks.scroll = (view.tasks.scroll + dy).clamp(0., view.tasks.max_scroll);
+                self.request_redraw();
+                return;
+            }
             // 输入框的滚动量在绘制时限制在文字范围内。
             if field && view.field.text().contains('\n') {
                 view.field.view.scroll += dy;
@@ -1264,10 +1779,99 @@ impl App {
 
     /// 点击聊天视图中的按钮。
     pub(crate) fn press_chat(&mut self, address: &str, part: ChatPart) {
+        if !matches!(
+            part,
+            ChatPart::PopupItem(_) | ChatPart::Commands | ChatPart::History
+        ) && let Some(view) = self.agents.chat.views.get_mut(address)
+        {
+            view.popup.close();
+        }
+        if part == ChatPart::ReviewPrompt
+            || self
+                .agents
+                .chat
+                .views
+                .get(address)
+                .is_some_and(|v| v.permissions.dialog.is_some())
+        {
+            self.permission_click(address, part);
+            return;
+        }
         let mouse_x = self.pointer.mouse.0;
+        if self.chat_agent(address) == Some(ChatAgent::Codex) {
+            use picker::Kind;
+            let kind = match part {
+                ChatPart::ModelMenu => Some(Kind::Model),
+                ChatPart::EffortMenu => Some(Kind::Effort),
+                ChatPart::Commands => Some(Kind::Commands),
+                ChatPart::History => Some(Kind::History),
+                ChatPart::PermissionMenu => {
+                    self.open_codex_command(address, "/permissions");
+                    return;
+                }
+                ChatPart::ContextMenu => {
+                    self.send_chat_command(address, "/compact");
+                    return;
+                }
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                self.toggle_chat_picker(address, kind);
+                return;
+            }
+        }
         match part {
+            ChatPart::PickerRow(index) => self.choose_chat_entry(address, index),
+            ChatPart::PickerSurface => {}
+            ChatPart::MoreModels | ChatPart::Compact => {
+                let Some(v) = self.agents.chat.views.get_mut(address) else {
+                    return;
+                };
+                if v.picker.take().is_none() {
+                    return;
+                }
+                if part == ChatPart::MoreModels {
+                    self.open_codex_command(address, "/model");
+                } else {
+                    self.send_chat_command(address, "/compact");
+                }
+            }
             ChatPart::Send => self.submit_chat(),
             ChatPart::Stop => self.interrupt_agent(address),
+            ChatPart::PermissionSurface
+            | ChatPart::PermissionOption(_)
+            | ChatPart::PermissionClose
+            | ChatPart::PermissionCancel
+            | ChatPart::PermissionSubmit
+            | ChatPart::PermissionRetry
+            | ChatPart::PermissionExpand
+            | ChatPart::PermissionTerminal
+            | ChatPart::ReviewPrompt => {}
+            ChatPart::TasksSurface => {}
+            ChatPart::ToggleTasks | ChatPart::HideTasks | ChatPart::FoldTasks => {
+                if let Some(view) = self.agents.chat.views.get_mut(address) {
+                    let tasks = &mut view.tasks;
+                    if part == ChatPart::FoldTasks {
+                        tasks.folded = !tasks.folded;
+                    } else {
+                        tasks.hidden = part == ChatPart::HideTasks || !tasks.hidden;
+                        if !tasks.hidden {
+                            tasks.folded = false;
+                        }
+                    }
+                    tasks.reveal = true;
+                }
+            }
+            ChatPart::Earlier => {
+                if let Some(view) = self.agents.chat.views.get_mut(address)
+                    && view.truncated
+                    && !view.request_earlier
+                {
+                    view.stick = false;
+                    view.request_earlier = true;
+                    self.agents.chat.next = None;
+                }
+            }
             ChatPart::Latest => {
                 if let Some(view) = self.agents.chat.views.get_mut(address) {
                     view.stick = true;
@@ -1292,6 +1896,47 @@ impl App {
                     self.set_clipboard(text, false);
                 }
             }
+            ChatPart::Reply(index) => self.reply_chat_message(address, index),
+            ChatPart::QuoteSelection => self.quote_chat_selection(address),
+            ChatPart::CopySelection => {
+                let text = self.agents.chat.views.get_mut(address).and_then(|view| {
+                    let text = view.selected_message_text()?;
+                    view.selection = None;
+                    Some(text)
+                });
+                if let Some(text) = text {
+                    self.set_clipboard(text, false);
+                }
+            }
+            ChatPart::RemoveCite(id) => {
+                if let Some(view) = self.agents.chat.views.get_mut(address) {
+                    view.remove_cite(id);
+                }
+            }
+            ChatPart::FocusCiteNote(id) => {
+                let mouse = self.pointer.mouse;
+                if let Some(view) = self.agents.chat.views.get_mut(address) {
+                    view.selection = None;
+                    view.active_cite_note = Some(id);
+                    if let Some(cite) = view.cites.iter_mut().find(|c| c.id == id) {
+                        let pos = cite.note.view.position_at_point(mouse.0, mouse.1);
+                        cite.note.set_caret(pos, false);
+                    }
+                }
+                self.set_focus(Focus::AgentChat);
+                self.reset_blink();
+            }
+            ChatPart::JumpCite(row_index, cite_index) => {
+                self.jump_chat_cite(address, row_index, cite_index);
+            }
+            ChatPart::EditResend(index) => self.start_chat_edit(address, index),
+            ChatPart::CancelEdit => self.cancel_chat_edit(address),
+            ChatPart::OpenRewind(focus) => self.open_chat_rewind(address, focus),
+            ChatPart::RewindSelectPoint(index) => self.select_rewind_point(index),
+            ChatPart::RewindSelectMode(mode) => self.select_rewind_mode(mode),
+            ChatPart::RewindConfirm => self.confirm_chat_rewind(),
+            ChatPart::RewindCancel => self.close_rewind_dialog(),
+            ChatPart::RewindCard => {}
             ChatPart::Expand => {
                 if let Some(view) = self.agents.chat.views.get_mut(address) {
                     view.expanded = !view.expanded;
@@ -1303,6 +1948,19 @@ impl App {
             ChatPart::ShowAttachment(start) => {
                 if let Some(view) = self.agents.chat.views.get_mut(address) {
                     view.attachment_start = start;
+                }
+            }
+            ChatPart::OpenAttachment(index) => {
+                if let Some(path) = self
+                    .agents
+                    .chat
+                    .views
+                    .get(address)
+                    .and_then(|v| v.attachments.get(index))
+                    .map(|a| a.path.clone())
+                    && !winc_backend::fs::is_dir(&path)
+                {
+                    self.open_path(&path);
                 }
             }
             ChatPart::RemoveAttachment(index) => {
@@ -1361,11 +2019,290 @@ impl App {
         self.request_redraw();
     }
 
+    /// 点击消息底部的「回复」按钮，将该消息摘录作为引用加入输入框。
+    fn reply_chat_message(&mut self, address: &str, index: usize) {
+        let limit = {
+            let Some(view) = self.agents.chat.views.get_mut(address) else {
+                return;
+            };
+            let Some(row) = view.rows.get(index) else {
+                return;
+            };
+            let (role, text) = match &*row.item {
+                ChatItem::User(text) => (CiteRole::User, text.clone()),
+                ChatItem::Assistant(text) => (CiteRole::Assistant, text.clone()),
+                _ => return,
+            };
+            let id = view.alloc_cite_id();
+            let Some(cite) = make_cite_from_message(id, role, &text) else {
+                return;
+            };
+            let ok = view.push_cite(cite);
+            view.selection = None;
+            !ok
+        };
+        if limit {
+            self.notify(
+                crate::app::NoticeKind::Warning,
+                t!("agents-chat-cites-limit", count = MAX_CITES),
+            );
+        }
+        self.set_focus(Focus::AgentChat);
+        self.reset_blink();
+    }
+
+    /// 是否正在聊天消息里拖动划词选择文字。
+    pub(crate) fn selecting_chat_text(&self) -> bool {
+        matches!(self.pointer.drag, crate::app::Drag::AgentChatText)
+    }
+
+    /// 点击划词浮动条的「引用回复」，把选区文字加入输入框引用卡片。
+    fn quote_chat_selection(&mut self, address: &str) {
+        let limit = {
+            let Some(view) = self.agents.chat.views.get_mut(address) else {
+                return;
+            };
+            let Some(sel) = view.selection.take() else {
+                return;
+            };
+            let range = sel.range();
+            let id = view.alloc_cite_id();
+            let Some(layout) = view
+                .body_layouts
+                .get(&sel.row_key)
+                .or_else(|| view.layouts.get(&sel.row_key))
+            else {
+                return;
+            };
+            let Some(cite) = make_cite_from_range(id, layout.plain_text(), range) else {
+                return;
+            };
+            !view.push_cite(cite)
+        };
+        if limit {
+            self.notify(
+                crate::app::NoticeKind::Warning,
+                t!("agents-chat-cites-limit", count = MAX_CITES),
+            );
+        }
+        self.set_focus(Focus::AgentChat);
+        self.reset_blink();
+    }
+
+    /// 点击用户气泡内的引用卡片，滚动回源消息并高亮闪烁对应片段。
+    fn jump_chat_cite(&mut self, address: &str, row_index: usize, cite_index: usize) {
+        let missing = {
+            let Some(view) = self.agents.chat.views.get_mut(address) else {
+                return;
+            };
+            let Some(row) = view.rows.get(row_index) else {
+                return;
+            };
+            let ChatItem::User(raw) = &*row.item else {
+                return;
+            };
+            let (quotes, _) = split_user_cites(raw);
+            let Some(quote) = quotes.get(cite_index) else {
+                return;
+            };
+            let mut found = None;
+            let (hint_prefix, hint_suffix, hint_occ) = view
+                .cite_hints
+                .get(quote.trim())
+                .map(|(p, s, o)| (p.as_str(), s.as_str(), *o))
+                .or_else(|| {
+                    view.cites
+                        .iter()
+                        .find(|c| c.text.trim() == quote.trim())
+                        .map(|c| (c.prefix.as_str(), c.suffix.as_str(), c.occ))
+                })
+                .unwrap_or(("", "", 0));
+            // 从当前消息向前寻找最近一条包含该引用的历史消息。
+            for i in (0..row_index).rev() {
+                let target_item = &view.rows[i].item;
+                if !matches!(&**target_item, ChatItem::User(_) | ChatItem::Assistant(_)) {
+                    continue;
+                }
+                let target_key = Arc::as_ptr(target_item) as usize;
+                let Some(layout) = view
+                    .body_layouts
+                    .get(&target_key)
+                    .or_else(|| view.layouts.get(&target_key))
+                else {
+                    continue;
+                };
+                if let Some(range) = locate_cite_in_plain(
+                    layout.plain_text(),
+                    quote,
+                    hint_prefix,
+                    hint_suffix,
+                    hint_occ,
+                ) {
+                    let local_y = layout.range_top(range.clone()).unwrap_or(0.0);
+                    found = Some((target_key, range, local_y));
+                    break;
+                }
+            }
+            if let Some((target_key, range, local_y)) = found {
+                if let Some(&(block_top, _)) = view.row_tops.get(&target_key) {
+                    let target_y = block_top + local_y - (view.list.h * 0.35).max(0.0);
+                    view.scroll_to(target_y);
+                }
+                view.cite_flash = Some(CiteFlash {
+                    row_key: target_key,
+                    range,
+                    started: Instant::now(),
+                });
+                false
+            } else {
+                true
+            }
+        };
+        if missing {
+            self.notify(crate::app::NoticeKind::Info, t!("agents-chat-cite-missing"));
+        }
+    }
+
+    /// 鼠标在聊天视图消息区按下：命中文字时开始划词选择，支持双击选词、三击选行。
+    pub(in crate::app) fn press_chat_text(&mut self, x: f32, y: f32) {
+        let count = self.click_count(x, y);
+        let Some((_, address)) = self.shown_chat() else {
+            return;
+        };
+        let Some(view) = self.agents.chat.views.get_mut(&address) else {
+            return;
+        };
+        if !view.list.contains(x, y) {
+            view.selection = None;
+            return;
+        }
+        let hit = view.painted_rows.iter().rev().find_map(|painted| {
+            if !painted.clip.contains(x, y) {
+                return None;
+            }
+            let layout = view.layout_for_row(painted.row_key, painted.is_body_layout)?;
+            let lx = x - painted.origin.0;
+            let ly = y - painted.origin.1;
+            if !layout.point_over_text(lx, ly) {
+                return None;
+            }
+            let byte = layout.hit_test(lx, ly)?;
+            Some((*painted, byte, layout))
+        });
+        if let Some((painted, byte, layout)) = hit {
+            let (anchor, head, mode) = match count {
+                2 => {
+                    let range = layout.word_range(byte);
+                    (range.start, range.end, SelectMode::Word(range))
+                }
+                3 => {
+                    let range = layout.line_range(byte);
+                    (range.start, range.end, SelectMode::Line(range))
+                }
+                _ => (byte, byte, SelectMode::Char),
+            };
+            view.selection = Some(ChatSelection {
+                row_key: painted.row_key,
+                row_index: painted.index,
+                role: painted.role,
+                anchor,
+                head,
+                mode,
+            });
+            view.active_cite_note = None;
+            self.pointer.drag = crate::app::Drag::AgentChatText;
+        } else {
+            view.selection = None;
+        }
+    }
+
+    /// 拖动划词选择聊天消息文字。
+    pub(in crate::app) fn drag_chat_text(&mut self, x: f32, y: f32) {
+        let Some((_, address)) = self.shown_chat() else {
+            return;
+        };
+        let Some(view) = self.agents.chat.views.get_mut(&address) else {
+            return;
+        };
+        let Some(mut sel) = view.selection.clone() else {
+            return;
+        };
+        if view.list.h > 48.0 {
+            if y < view.list.y + 24.0 {
+                view.scroll_to(view.scroll - 18.0);
+            } else if y > view.list.bottom() - 24.0 {
+                view.scroll_to(view.scroll + 18.0);
+            }
+        }
+        let Some(painted) = view
+            .painted_rows
+            .iter()
+            .find(|p| p.row_key == sel.row_key)
+            .copied()
+        else {
+            return;
+        };
+        let Some(layout) = view.layout_for_row(painted.row_key, painted.is_body_layout) else {
+            return;
+        };
+        let lx = x - painted.origin.0;
+        let ly = y - painted.origin.1;
+        let raw_byte = if ly < 0.0 {
+            0
+        } else if ly > layout.height {
+            layout.plain_text().len()
+        } else {
+            layout.hit_test(lx, ly).unwrap_or(sel.head)
+        };
+        sel.head = match &sel.mode {
+            SelectMode::Char => raw_byte,
+            SelectMode::Word(_) => {
+                let word = layout.word_range(raw_byte);
+                if raw_byte >= sel.anchor {
+                    word.end
+                } else {
+                    word.start
+                }
+            }
+            SelectMode::Line(_) => {
+                let line = layout.line_range(raw_byte);
+                if raw_byte >= sel.anchor {
+                    line.end
+                } else {
+                    line.start
+                }
+            }
+        };
+        view.selection = Some(sel);
+        self.request_redraw();
+    }
+
+    /// 指针是否悬停在聊天视图的可选择文字上（用于切换文本指针）。
+    pub(in crate::app) fn over_chat_text(&self, x: f32, y: f32) -> bool {
+        let Some(view) = self.shown_chat_view() else {
+            return false;
+        };
+        if !view.list.contains(x, y) {
+            return false;
+        }
+        view.painted_rows.iter().any(|painted| {
+            if !painted.clip.contains(x, y) {
+                return false;
+            }
+            view.layout_for_row(painted.row_key, painted.is_body_layout)
+                .is_some_and(|layout| {
+                    layout.point_over_text(x - painted.origin.0, y - painted.origin.1)
+                })
+        })
+    }
+
     /// 断开连接后旧请求不会再有应答，重连也可能从同一个请求号重新计数。
     pub(super) fn disconnect_chat(&mut self) {
+        self.disconnect_rewind();
         let chat = &mut self.agents.chat;
         chat.job = None;
         chat.pending_actions.clear();
+        chat.rewind_dialog = None;
         for view in chat.views.values_mut() {
             if view
                 .outgoing
@@ -1375,6 +2312,9 @@ impl App {
                 view.note = Some(t!("agents-chat-send-unsure").to_owned());
             }
             view.restore_unsent(true);
+            view.catalog = Default::default();
+            view.picker = None;
+            view.permissions = Default::default();
             view.target = None;
         }
     }
@@ -1389,6 +2329,7 @@ impl App {
             .entry(address.to_owned())
             .or_default();
         let source = view.source.take();
+        let earlier = std::mem::take(&mut view.request_earlier);
         let front = Front {
             pid: Some(pid),
             cwd: PathBuf::from("/repo"),
@@ -1404,6 +2345,7 @@ impl App {
             self.chat_process(address).unwrap(),
             &front,
             &places,
+            earlier,
         );
         self.apply_chat(loaded);
     }
@@ -1428,6 +2370,7 @@ mod tests {
         Row {
             item: Arc::new(ChatItem::User(text.into())),
             doc: None,
+            meta: ItemMeta::default(),
         }
     }
 
@@ -1437,6 +2380,7 @@ mod tests {
             attachment_names: Vec::new(),
             payload: text.into(),
             attachments: Vec::new(),
+            cites: Vec::new(),
             seen,
             seen_users: seen,
             stage,
@@ -1520,14 +2464,17 @@ mod tests {
             Row {
                 item: Arc::new(ChatItem::Assistant("前半".into())),
                 doc: None,
+                meta: ItemMeta::default(),
             },
             Row {
                 item: Arc::new(ChatItem::Thinking("再想想".into())),
                 doc: None,
+                meta: ItemMeta::default(),
             },
             Row {
                 item: Arc::new(ChatItem::Assistant("后半".into())),
                 doc: None,
+                meta: ItemMeta::default(),
             },
         ];
         let all = blocks(&rows);
@@ -1547,6 +2494,7 @@ mod tests {
                     attachment_names: vec!["shot.png".into()],
                     payload: "/tmp/shot.png".into(),
                     attachments: Vec::new(),
+                    cites: Vec::new(),
                     seen: 0,
                     seen_users: 1,
                     stage: Stage::Sent(now),
@@ -1556,6 +2504,7 @@ mod tests {
                     attachment_names: vec!["notes.rs".into()],
                     payload: "@notes.rs\n看这张图".into(),
                     attachments: Vec::new(),
+                    cites: Vec::new(),
                     seen: 0,
                     seen_users: 2,
                     stage: Stage::Sent(now),
@@ -1575,5 +2524,36 @@ mod tests {
         view.rows.push(said("@notes.rs\n看这张图"));
         view.settle_outgoing(now, false);
         assert!(view.outgoing.is_empty());
+    }
+
+    #[test]
+    fn failed_send_restores_cites_and_notes() {
+        let mut note = TextField::default();
+        note.set_text("这里改下");
+        let cite = ChatCite {
+            id: 1,
+            text: "原始段落".into(),
+            prefix: String::new(),
+            suffix: String::new(),
+            occ: 0,
+            note,
+        };
+        let mut view = ChatView {
+            outgoing: vec![Outgoing {
+                text: "> 原始段落\n\n这里改下".into(),
+                attachment_names: Vec::new(),
+                payload: "> 原始段落\n\n这里改下".into(),
+                attachments: Vec::new(),
+                cites: vec![cite],
+                seen: 0,
+                seen_users: 1,
+                stage: Stage::Sending(9),
+            }],
+            ..ChatView::default()
+        };
+        view.restore_unsent(true);
+        assert_eq!(view.cites.len(), 1);
+        assert_eq!(view.cites[0].text, "原始段落");
+        assert_eq!(view.cites[0].note.text(), "这里改下");
     }
 }

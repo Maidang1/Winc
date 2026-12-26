@@ -1007,3 +1007,45 @@ pub fn shield_check(frame: &mut Frame<'_>, center: (f32, f32), color: Color, cli
 pub fn image(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
     draw(frame, Icon::Image, center, 14.0, STROKE, color, clip);
 }
+
+/// 绘制「回复」回弯箭头图标，约 12×11。
+pub fn reply(frame: &mut Frame<'_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    let strokes = [
+        Stroke::Line(cx - 5.0, cy - 1.5, cx - 1.5, cy - 5.0),
+        Stroke::Line(cx - 5.0, cy - 1.5, cx - 1.5, cy + 2.0),
+        Stroke::Line(cx - 5.0, cy - 1.5, cx + 1.5, cy - 1.5),
+        Stroke::Arc(cx + 1.5, cy + 2.0, 3.5, -FRAC_PI_2, 0.0),
+        Stroke::Line(cx + 5.0, cy + 2.0, cx + 5.0, cy + 4.5),
+    ];
+    frame.stroke(&strokes, STROKE, color, clip);
+}
+
+/// 绘制「引用」双引号图标，约 11×9。
+pub fn quote(frame: &mut Frame<'_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    let strokes = [
+        Stroke::Line(cx - 4.0, cy - 2.5, cx - 1.5, cy - 2.5),
+        Stroke::Line(cx - 4.0, cy - 2.5, cx - 4.0, cy + 0.5),
+        Stroke::Line(cx - 4.0, cy + 0.5, cx - 1.5, cy + 0.5),
+        Stroke::Line(cx - 1.5, cy - 2.5, cx - 1.5, cy + 1.5),
+        Stroke::Line(cx - 1.5, cy + 1.5, cx - 3.5, cy + 3.5),
+        Stroke::Line(cx + 1.5, cy - 2.5, cx + 4.0, cy - 2.5),
+        Stroke::Line(cx + 1.5, cy - 2.5, cx + 1.5, cy + 0.5),
+        Stroke::Line(cx + 1.5, cy + 0.5, cx + 4.0, cy + 0.5),
+        Stroke::Line(cx + 4.0, cy - 2.5, cx + 4.0, cy + 1.5),
+        Stroke::Line(cx + 4.0, cy + 1.5, cx + 2.0, cy + 3.5),
+    ];
+    frame.stroke(&strokes, STROKE, color, clip);
+}
+
+/// 绘制「编辑」铅笔图标，约 12×12。
+pub fn pencil(frame: &mut Frame<'_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    let strokes = [
+        Stroke::Line(cx - 4.5, cy + 4.5, cx - 1.8, cy + 4.0),
+        Stroke::Line(cx - 4.5, cy + 4.5, cx - 4.0, cy + 1.8),
+        Stroke::Line(cx - 4.0, cy + 1.8, cx + 2.2, cy - 4.4),
+        Stroke::Line(cx - 1.8, cy + 4.0, cx + 4.4, cy - 2.2),
+        Stroke::Line(cx + 2.2, cy - 4.4, cx + 4.4, cy - 2.2),
+        Stroke::Line(cx + 0.6, cy - 2.8, cx + 2.8, cy - 0.6),
+    ];
+    frame.stroke(&strokes, STROKE, color, clip);
+}

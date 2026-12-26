@@ -18,9 +18,17 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         | MenuCommand::ChatSelectEffort(_)
         | MenuCommand::ChatContextInfo
         | MenuCommand::ChatClearSession => "",
+        MenuCommand::ChatCopyMessage => t!("agents-chat-copy-message"),
+        MenuCommand::ChatCopySelection => t!("agents-chat-copy-selection"),
+        MenuCommand::ChatQuote => t!("agents-chat-quote"),
+        MenuCommand::ChatReply => t!("agents-chat-reply"),
+        MenuCommand::ChatEdit => t!("agents-chat-edit"),
+        MenuCommand::ChatShowRewind => t!("agents-chat-rewind"),
+        MenuCommand::ChatRewind => t!("agents-chat-rewind-to-here"),
         MenuCommand::ChatCustomModel => t!("agents-chat-model-custom"),
         MenuCommand::ChatCyclePermission => t!("agents-chat-perm-cycle"),
         MenuCommand::ChatPlanMode => t!("agents-chat-perm-plan-cmd"),
+        MenuCommand::ChatClaudeRules => t!("agents-perm-rules"),
         MenuCommand::ChatApprovals => t!("agents-chat-perm-approvals"),
         MenuCommand::ChatCompact => t!("agents-chat-compact-action"),
         MenuCommand::ChatOpenTerminal => t!("agents-chat-open-terminal"),
