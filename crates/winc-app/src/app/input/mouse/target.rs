@@ -1384,6 +1384,7 @@ impl App {
             self.set_hover(hover);
             self.update_cursor_icon();
         }
+        self.track_chat_row();
         if self.link_modifier() {
             self.update_text_link();
         }

@@ -9,6 +9,7 @@ pub(crate) mod controls;
 pub(crate) mod permissions;
 pub(crate) mod picker;
 pub(crate) mod rewind;
+pub(crate) mod turns;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -35,6 +36,7 @@ use self::cite::{
     make_cite_from_range, split_user_cites,
 };
 use self::composer::{ChatAttachment, ChatPopup, format_outgoing_payload};
+pub(crate) use self::turns::{Block, blocks, last_of_turn};
 use crate::app::input::context_menu::MenuTarget;
 use crate::app::{App, Focus, UserEvent};
 use crate::field::TextField;
@@ -99,6 +101,8 @@ pub(crate) enum ChatPart {
     RewindCard,
     /// 展开或收起一组工具调用、一条很长的消息。
     Fold(usize),
+    /// 打开第几行工具调用改动的第几个文件。
+    OpenChange(usize, usize),
     /// 发送。
     Send,
     /// 停止 agent 当前的工作。
@@ -150,54 +154,6 @@ pub(crate) enum ChatPart {
     Suggestion(usize),
     /// 点击浮窗里的第几项。
     PopupItem(usize),
-}
-
-/// 列表中的一块。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Block {
-    /// 一条消息或说明。
-    Row(usize),
-    /// 连续的工具调用。
-    Tools {
-        range: Range<usize>,
-        /// 展开状态的键：前一条消息的地址，工具调用增加或完成时不变。
-        key: usize,
-    },
-}
-
-/// 把各行分块，连续的工具调用合成一块。
-pub(crate) fn blocks(rows: &[Row]) -> Vec<Block> {
-    let mut out = Vec::new();
-    let mut key = 0;
-    for (index, row) in rows.iter().enumerate() {
-        if matches!(&*row.item, ChatItem::Tool { .. }) {
-            if let Some(Block::Tools { range, .. }) = out.last_mut() {
-                range.end = index + 1;
-            } else {
-                out.push(Block::Tools {
-                    range: index..index + 1,
-                    // 与消息本身的展开状态区分开；地址总是偶数。
-                    key: key + 1,
-                });
-            }
-        } else {
-            key = Arc::as_ptr(&row.item) as usize;
-            out.push(Block::Row(index));
-        }
-    }
-    out
-}
-
-/// 第 `at` 块是不是一轮中最后的回复；`working` 为真时最后一轮还没有结束。
-pub(crate) fn last_of_turn(rows: &[Row], blocks: &[Block], at: usize, working: bool) -> bool {
-    match blocks.get(at + 1) {
-        None => !working,
-        Some(Block::Row(next)) => !matches!(
-            &*rows[*next].item,
-            ChatItem::Assistant(_) | ChatItem::Thinking(_)
-        ),
-        Some(Block::Tools { .. }) => false,
-    }
 }
 
 /// 工具的种类，决定显示的说法和图标。
@@ -390,6 +346,14 @@ pub(crate) struct ChatView {
     pub(crate) body_layouts: HashMap<usize, crate::view::CachedMdLayout>,
     /// 展开了的工具调用组和长消息，键见 [`Block`]。
     pub(crate) open: HashSet<usize>,
+    /// 上一帧里 agent 是否在运行。
+    was_working: bool,
+    /// 本帧各条消息在窗口中的位置，键为 `Row::item` 的地址。
+    pub(crate) hover_rows: Vec<(usize, Rect)>,
+    /// 鼠标所在的消息。
+    pub(crate) hover_row: Option<usize>,
+    /// 引用的原文收在一轮的过程里：展开并画完一帧后滚动到它，值为消息的地址和其中的位置。
+    pub(crate) pending_jump: Option<(usize, f32)>,
     /// 刚点过的复制按钮和时刻。
     copied: Option<(ChatPart, Instant)>,
     /// 正在读取的会话文件；后台读取期间为 `None`。
@@ -439,6 +403,10 @@ impl Default for ChatView {
             layouts: HashMap::new(),
             body_layouts: HashMap::new(),
             open: HashSet::new(),
+            was_working: false,
+            hover_rows: Vec::new(),
+            hover_row: None,
+            pending_jump: None,
             copied: None,
             source: None,
         }
@@ -507,7 +475,7 @@ impl ChatView {
             .filter(|&(_, count)| count > 0)
             .map(|(kind, count)| kind.count(count))
             .collect();
-        parts.join(" · ")
+        parts.join(t!("common-list-separator"))
     }
 
     /// 是否刚点过复制按钮 `part`。
@@ -523,6 +491,13 @@ impl ChatView {
         match (part, &**item) {
             (ChatPart::Copy(_), ChatItem::Assistant(text) | ChatItem::User(text)) => {
                 Some(text.clone())
+            }
+            (ChatPart::Copy(_), ChatItem::Tool { .. }) => {
+                let detail = self.tool_detail(index)?;
+                Some(match detail.output.is_empty() {
+                    true => detail.command.clone(),
+                    false => format!("$ {}\n{}", detail.command, detail.output),
+                })
             }
             (ChatPart::CopyCode(_, block), _) => {
                 let layout = self.layouts.get(&(Arc::as_ptr(item) as usize))?;
@@ -1237,7 +1212,7 @@ impl App {
             view.target = target;
             view.meta = loaded.meta;
             if let Some(rows) = loaded.rows {
-                view.rows = rows;
+                view.replace_rows(rows);
                 let kept: HashSet<usize> = (view.rows.iter())
                     .map(|row| Arc::as_ptr(&row.item) as usize)
                     .collect();
@@ -1258,9 +1233,10 @@ impl App {
                 {
                     view.cite_flash = None;
                 }
-                // 工具调用组的键是消息的地址加 1。
-                view.open
-                    .retain(|key| kept.contains(key) || *key == 1 || kept.contains(&(key - 1)));
+                view.open.retain(|&key| {
+                    let owner = turns::key_owner(key);
+                    owner == 0 || kept.contains(&owner)
+                });
                 view.settle_outgoing(Instant::now(), true);
             }
             changed
@@ -1886,6 +1862,7 @@ impl App {
                     view.stick = false;
                 }
             }
+            ChatPart::OpenChange(row, file) => self.open_chat_change(address, row, file),
             ChatPart::Copy(_) | ChatPart::CopyCode(..) => {
                 let text = self.agents.chat.views.get_mut(address).and_then(|view| {
                     let text = view.copy_text(part)?;
@@ -2139,12 +2116,15 @@ impl App {
                     hint_occ,
                 ) {
                     let local_y = layout.range_top(range.clone()).unwrap_or(0.0);
-                    found = Some((target_key, range, local_y));
+                    found = Some((i, target_key, range, local_y));
                     break;
                 }
             }
-            if let Some((target_key, range, local_y)) = found {
-                if let Some(&(block_top, _)) = view.row_tops.get(&target_key) {
+            if let Some((index, target_key, range, local_y)) = found {
+                if !view.row_tops.contains_key(&target_key) && view.reveal_row(index) {
+                    view.stick = false;
+                    view.pending_jump = Some((target_key, local_y));
+                } else if let Some(&(block_top, _)) = view.row_tops.get(&target_key) {
                     let target_y = block_top + local_y - (view.list.h * 0.35).max(0.0);
                     view.scroll_to(target_y);
                 }
@@ -2477,7 +2457,7 @@ mod tests {
                 meta: ItemMeta::default(),
             },
         ];
-        let all = blocks(&rows);
+        let all = blocks(&rows, true, |_| false);
         assert!(!last_of_turn(&rows, &all, 0, false));
         assert!(last_of_turn(&rows, &all, 2, false));
         assert!(!last_of_turn(&rows, &all, 2, true));

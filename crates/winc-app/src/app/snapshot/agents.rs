@@ -1260,18 +1260,35 @@ fn press_chat_part(app: &mut App, pred: impl Fn(&ChatPart) -> bool) {
 
 #[test]
 fn chat_buttons_fold_tools_copy_and_return_to_the_latest() {
+    use crate::app::agents::chat::{Block, blocks};
     let dir = tempfile::tempdir().unwrap();
     let mut app = chat_app(false, dir.path());
     app.scroll_chat(false, -100_000.0);
     paint(&mut app);
 
+    // 第一轮已经结束，过程收成一行，展开后才看到各步。
+    let folded = app.shown_chat_view().unwrap().content_h;
+    press_chat_part(&mut app, |p| matches!(p, ChatPart::Fold(_)));
+    assert!(app.shown_chat_view().unwrap().content_h > folded + 40.0);
+
     // 第一组有三次工具调用，展开后多出三行，与下文的间距也大一些。
     let before = app.shown_chat_view().unwrap().content_h;
-    press_chat_part(&mut app, |p| matches!(p, ChatPart::Fold(_)));
+    let tools = |app: &App| {
+        let view = app.shown_chat_view().unwrap();
+        blocks(&view.rows, true, |_| true)
+            .iter()
+            .find_map(|b| match b {
+                Block::Tools { key, .. } => Some(*key),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let group = tools(&app);
+    press_chat_part(&mut app, |p| *p == ChatPart::Fold(group));
     shoot_if_asked(&mut app, "agents-chat-open");
     let after = app.shown_chat_view().unwrap().content_h;
     assert!((after - before - 82.0).abs() < 0.5, "{before} {after}");
-    press_chat_part(&mut app, |p| matches!(p, ChatPart::Fold(_)));
+    press_chat_part(&mut app, |p| *p == ChatPart::Fold(group));
     assert!((app.shown_chat_view().unwrap().content_h - before).abs() < 0.5);
 
     press_chat_part(&mut app, |p| matches!(p, ChatPart::CopyCode(..)));
@@ -1314,6 +1331,99 @@ fn chat_buttons_fold_tools_copy_and_return_to_the_latest() {
     app.edit_field(|f| f.insert("好"));
     paint(&mut app);
     assert!(!has(&app, ChatPart::Stop) && has(&app, ChatPart::Send));
+}
+
+#[test]
+fn chat_finished_turn_shows_steps_changes_and_hover_actions() {
+    use crate::app::agents::chat::{Block, blocks};
+    let lines = [
+        r#"{"type":"user","timestamp":"2026-01-02T03:00:00Z","message":{"content":"启动太慢了，把读配置放到后台线程"}}"#,
+        r#"{"type":"assistant","timestamp":"2026-01-02T03:00:05Z","message":{"content":[{"type":"thinking","thinking":"**先确认耗时**\n再决定怎么改"},{"type":"text","text":"先量一下耗时，再改读取的地方。"},{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"/repo/src/main.rs"}},{"type":"tool_use","id":"b","name":"Grep","input":{"pattern":"load_config"}}]}}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"x"},{"type":"tool_result","tool_use_id":"b","content":"src/main.rs:12: load_config()"}]}}"#,
+        r##"{"type":"assistant","timestamp":"2026-01-02T03:01:00Z","message":{"content":[{"type":"text","text":"改成后台读取。"},{"type":"tool_use","id":"c","name":"Edit","input":{"file_path":"/repo/src/config.rs","old_string":"let config = load_config(&path);\nrun(config);","new_string":"let config = std::thread::spawn(move || load_config(&path));\nlet config = config.join().unwrap_or_default();\nrun(config);"}},{"type":"tool_use","id":"d","name":"Write","input":{"file_path":"/repo/tests/startup.rs","content":"#[test]\nfn starts() {}\n"}},{"type":"tool_use","id":"e","name":"Bash","input":{"command":"cargo test --workspace","description":"运行全部测试"}}]}}"##,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"ok"}]},"toolUseResult":{"structuredPatch":[{"lines":["-let config = load_config(&path);","+let config = std::thread::spawn(move || load_config(&path));","+let config = config.join().unwrap_or_default();"," run(config);"]}]}}"#,
+        r##"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"d","content":"ok"}]},"toolUseResult":{"type":"create","content":"#[test]\nfn starts() {}\n","structuredPatch":[]}}"##,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e","content":"running 2 tests\ntest starts ... ok\ntest loads ... ok\n\ntest result: ok. 2 passed; 0 failed"}]}}"#,
+        r#"{"type":"assistant","timestamp":"2026-01-02T03:02:34Z","message":{"content":[{"type":"text","text":"首帧不再等磁盘，配置在后台线程里读取，全部测试通过。"}]}}"#,
+    ];
+    for dark in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = chat_app(dark, dir.path());
+        let idle = mk_term("t66", None, "/repo", "idle", 100, true);
+        app.agents_hub()
+            .borrow_mut()
+            .replace_for_test(vec![idle], 2);
+        write_claude_session(dir.path(), 4242, &lines);
+        app.load_chat_for_test("t66", 4242, &[dir.path().to_path_buf()]);
+        paint(&mut app);
+        let mode = if dark { "dark" } else { "light" };
+        shoot_if_asked(&mut app, &format!("agents-chat-turn-{mode}"));
+
+        let find = |app: &App, pick: fn(&Block) -> Option<usize>| {
+            let rows = &app.shown_chat_view().unwrap().rows;
+            blocks(rows, false, |_| true).iter().find_map(pick).unwrap()
+        };
+        let worked = |b: &Block| match b {
+            Block::Worked { key, ms, .. } => {
+                assert_eq!(*ms, Some(154_000));
+                Some(*key)
+            }
+            _ => None,
+        };
+        let changes = |b: &Block| match b {
+            Block::Changes { range, .. } => Some(range.end),
+            _ => None,
+        };
+        let end = find(&app, changes);
+        let files = app.shown_chat_view().unwrap().turn_changes(0..end);
+        let files: Vec<_> = (files.iter())
+            .map(|c| (c.file.path.as_str(), c.file.added, c.file.removed))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("/repo/src/config.rs", 2, 1),
+                ("/repo/tests/startup.rs", 2, 0)
+            ]
+        );
+
+        // 展开过程，再展开各组和其中的编辑、命令，高度逐次增加。
+        let mut h = app.shown_chat_view().unwrap().content_h;
+        let key = find(&app, worked);
+        app.press_chat("t66", ChatPart::Fold(key));
+        let view = app.shown_chat_view().unwrap();
+        let groups: Vec<usize> = blocks(&view.rows, false, |_| true)
+            .iter()
+            .filter_map(|b| match b {
+                Block::Tools { key, .. } => Some(*key),
+                _ => None,
+            })
+            .collect();
+        let cards: Vec<usize> = (0..view.rows.len())
+            .filter(|&i| view.tool_card(i).is_some())
+            .map(|i| view.tool_key(i))
+            .collect();
+        assert_eq!((groups.len(), cards.len()), (2, 4));
+        for key in groups.into_iter().chain(cards) {
+            app.press_chat("t66", ChatPart::Fold(key));
+            paint(&mut app);
+            let now = app.shown_chat_view().unwrap().content_h;
+            assert!(now > h, "{h} -> {now}");
+            h = now;
+        }
+        app.scroll_chat(false, 100_000.0);
+        shoot_if_asked(&mut app, &format!("agents-chat-steps-{mode}"));
+
+        // 鼠标移到用户消息上才显示它的操作按钮。
+        app.scroll_chat(false, -100_000.0);
+        paint(&mut app);
+        let (user, rect) = app.shown_chat_view().unwrap().hover_rows[0];
+        assert_eq!(app.shown_chat_view().unwrap().hover_row, None);
+        app.pointer.cursor_inside = true;
+        app.on_mouse_move(rect.x + 40.0, rect.y + 8.0);
+        assert_eq!(app.shown_chat_view().unwrap().hover_row, Some(user));
+        shoot_if_asked(&mut app, &format!("agents-chat-hover-{mode}"));
+    }
 }
 
 #[test]
@@ -2034,7 +2144,8 @@ fn chat_plain_text_survives_soft_wraps_and_resize() {
         assert_eq!(view.composer_rect.x, app.layout.editor.x + 16.);
         assert_eq!(view.composer_rect.w, width);
         let layout = |i: usize| &view.layouts[&(std::sync::Arc::as_ptr(&view.rows[i].item) as usize)];
-        assert!(layout(0).fits(width - 28., app.fonts.ui));
+        // 气泡最多占一栏的 77%，两侧各留 16。
+        assert!(layout(0).fits(width * 0.77 - 32., app.fonts.ui));
         assert_eq!(layout(1).codes[0].0.w, width);
         let texts: Vec<String> = view
             .rows

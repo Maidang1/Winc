@@ -5,7 +5,8 @@
 use winc_config::Json;
 
 use super::{
-    ChatItem, ToolState, Transcript, database, one_line, set_opt, set_u64, tag, without_reminders,
+    ChatItem, ToolDetail, ToolState, Transcript, database, one_line, set_opt, set_u64, tag,
+    without_reminders,
 };
 
 fn text<'a>(json: &'a Json, key: &str) -> &'a str {
@@ -13,7 +14,7 @@ fn text<'a>(json: &'a Json, key: &str) -> &'a str {
 }
 
 /// 消息内容里的文字：整段字符串，或其中类型以 `text` 结尾的各块。
-fn content_text(content: Option<&Json>) -> String {
+pub(super) fn content_text(content: Option<&Json>) -> String {
     match content {
         Some(Json::String(text)) => text.clone(),
         Some(Json::Array(blocks)) => {
@@ -168,11 +169,8 @@ fn codex_failed(output: Option<&Json>) -> bool {
 /// 「代码模式」的调用是一段脚本：显示其中第一条命令、第一个改动的文件或第一个工具。
 fn codex_script(script: &str) -> (String, String) {
     if script.contains("tools.exec_command") {
-        let command = script.split_once("cmd").and_then(|(_, rest)| {
-            let rest = rest.trim_start_matches(['"', '\'']).trim_start();
-            quoted(rest.strip_prefix(':')?.trim_start())
-        });
-        return ("Bash".into(), one_line(&command.unwrap_or_default()));
+        let command = script_command(script).unwrap_or_default();
+        return ("Bash".into(), one_line(&command));
     }
     if script.contains("tools.apply_patch") {
         return ("Edit".into(), patched_in(&script.replace("\\n", "\n")));
@@ -185,6 +183,26 @@ fn codex_script(script: &str) -> (String, String) {
         Some(name) => tool(name, &Json::Null),
         None => ("exec".into(), one_line(script)),
     }
+}
+
+/// 「代码模式」脚本的明细，与 [`codex_script`] 取的是同一条命令。
+fn script_detail(name: &str, script: &str) -> ToolDetail {
+    let mut detail = ToolDetail::default();
+    if script.contains("tools.exec_command") {
+        detail.set_command(&script_command(script).unwrap_or_default());
+    } else if name == "Edit" {
+        detail.read_patch(&script.replace("\\n", "\n"));
+    } else {
+        detail.set_command(script);
+    }
+    detail
+}
+
+/// 脚本里第一条命令。
+fn script_command(script: &str) -> Option<String> {
+    let (_, rest) = script.split_once("cmd")?;
+    let rest = rest.trim_start_matches(['"', '\'']).trim_start();
+    quoted(rest.strip_prefix(':')?.trim_start())
 }
 
 /// 开头的一个字符串字面量的内容。
@@ -308,19 +326,29 @@ impl Transcript {
                 let args = arguments(item.get("arguments"));
                 self.tasks.tool(text(item, "name"), id, &args);
                 let (name, detail) = tool(text(item, "name"), &args);
-                self.start_tool(id, &name, detail)
+                let changed = self.start_tool(id, &name, detail);
+                self.describe_call(ToolDetail::of_call(&name, &args));
+                changed
             }
             ("response_item", "custom_tool_call") => {
                 let (name, detail) = match text(item, "name") {
                     "exec" => codex_script(text(item, "input")),
                     name => tool(name, item),
                 };
-                self.start_tool(id, &name, detail)
+                let changed = self.start_tool(id, &name, detail);
+                self.describe_call(match text(item, "name") {
+                    "exec" => script_detail(&name, text(item, "input")),
+                    _ => ToolDetail::of_call(&name, item),
+                });
+                changed
             }
             ("response_item", "local_shell_call") => {
                 let command = item.get("action").and_then(|a| a.get("command"));
                 let argv = command.and_then(Json::as_array).unwrap_or_default();
                 let changed = self.start_tool(id, "Bash", shell_line(argv));
+                if let Some(action) = item.get("action") {
+                    self.describe_call(ToolDetail::of_call("Bash", action));
+                }
                 if text(item, "status") == "completed" {
                     self.end_tool(id, false);
                 }
@@ -335,6 +363,8 @@ impl Transcript {
                 })
             }
             ("response_item", "function_call_output" | "custom_tool_call_output") => {
+                let output = content_text(item.get("output"));
+                self.record_result(id, |detail| detail.set_output(&output));
                 self.end_tool(id, codex_failed(item.get("output")))
             }
             _ => false,
@@ -407,7 +437,9 @@ impl Transcript {
                             self.tasks
                                 .tool(text(block, "name"), text(block, "id"), &args);
                             let (name, detail) = tool(text(block, "name"), &args);
-                            self.start_tool(text(block, "id"), &name, detail)
+                            let started = self.start_tool(text(block, "id"), &name, detail);
+                            self.describe_call(ToolDetail::of_call(&name, &args));
+                            started
                         }
                         _ => false,
                     };
@@ -427,14 +459,21 @@ impl Transcript {
             }
             "toolResult" => {
                 let failed = message.get("isError").and_then(Json::as_bool) == Some(true);
-                self.end_tool(text(message, "toolCallId"), failed)
+                let id = text(message, "toolCallId");
+                let output = content_text(content);
+                self.record_result(id, |detail| detail.set_output(&output));
+                self.end_tool(id, failed)
             }
             // 用户用 `!` 运行的命令。
             "bashExecution" => {
                 let code = message.get("exitCode").and_then(Json::as_number);
                 let cancelled = message.get("cancelled").and_then(Json::as_bool) == Some(true);
                 let failed = cancelled || code.is_some_and(|code| code != 0.0);
-                self.push(ChatItem::Tool {
+                let mut described = ToolDetail::default();
+                described.set_command(text(message, "command"));
+                described.set_output(text(message, "output"));
+                described.exit_code = code.map(|code| code as i64);
+                let changed = self.push(ChatItem::Tool {
                     name: "Bash".into(),
                     detail: one_line(text(message, "command")),
                     state: if failed {
@@ -442,7 +481,9 @@ impl Transcript {
                     } else {
                         ToolState::Done
                     },
-                })
+                });
+                self.describe_call(described);
+                changed
             }
             "compactionSummary" => {
                 let _ = self.meta.context_tokens.take();
@@ -493,14 +534,19 @@ impl Transcript {
                     let name = [text(call, "name"), text(inner, "name")];
                     let name = name.into_iter().find(|n| !n.is_empty()).unwrap_or("?");
                     let raw = call.get("arguments").or_else(|| inner.get("arguments"));
-                    let (name, detail) = tool(name, &arguments(raw));
+                    let args = arguments(raw);
+                    let (name, detail) = tool(name, &args);
                     changed |= self.start_tool(text(call, "id"), &name, detail);
+                    self.describe_call(ToolDetail::of_call(&name, &args));
                 }
                 changed
             }
             "tool_result" | "tool" => {
                 let failed = entry.get("is_error").and_then(Json::as_bool) == Some(true);
-                self.end_tool(text(entry, "tool_call_id"), failed)
+                let id = text(entry, "tool_call_id");
+                let output = content_text(entry.get("content"));
+                self.record_result(id, |detail| detail.set_output(&output));
+                self.end_tool(id, failed)
             }
             _ => false,
         }
@@ -596,6 +642,7 @@ impl Transcript {
             database::Entry::Item(item) => {
                 self.push(item);
             }
+            database::Entry::Detail(detail) => self.describe_call(detail),
             database::Entry::Meta { model, tokens } => {
                 if let Some(model) = model {
                     set_opt(&mut self.meta.model, &model);

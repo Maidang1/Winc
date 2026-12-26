@@ -978,11 +978,6 @@ pub fn stroke(frame: &mut Frame<'_>, icon: Icon, center: (f32, f32), color: Colo
     draw(frame, icon, center, 12.0, STROKE, color, clip);
 }
 
-/// 绘制「附件」回形针图标，约 13 逻辑像素。
-pub fn paperclip(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
-    draw(frame, Icon::Paperclip, center, 13.0, STROKE, color, clip);
-}
-
 /// 绘制「时钟」图标，约 13 逻辑像素。
 pub fn clock(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
     draw(frame, Icon::Clock, center, 13.0, STROKE, color, clip);

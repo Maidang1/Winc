@@ -1376,3 +1376,4 @@ settings-plugin-code-flood = 「{ $name }」发来过多无效消息，已被停
 official-plugin-installing = 正在安装此语言的官方插件…
 official-plugin-failed = 无法安装官方插件 { $name }：{ $reason }
 official-plugin-no-version = 插件列表中没有适用于当前 Winc 的版本。
+official-plugin-missing-tools = 插件版本 { $version } 缺少所需的语言服务器或调试器声明。

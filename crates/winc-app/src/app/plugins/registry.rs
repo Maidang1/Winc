@@ -1,4 +1,6 @@
-//! 市场索引和固定提交的源码归档。索引是唯一的版本来源，更新不跟随上游默认分支。
+//! 市场索引和固定提交的源码归档。旧版官方语言插件的兼容处理见 `language_tools`。
+
+mod language_tools;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -348,7 +350,8 @@ pub(super) fn parse_index(body: &[u8]) -> Result<Index, CommunityError> {
             Some("declarative") => {}
             _ => return Err(invalid_index()),
         }
-        let entry = Entry::parse(item, false).ok_or_else(invalid_index)?;
+        let mut entry = Entry::parse(item, false).ok_or_else(invalid_index)?;
+        language_tools::select(&mut entry);
         if positions.insert(entry.id.clone(), entries.len()).is_some() {
             return Err(invalid_index());
         }

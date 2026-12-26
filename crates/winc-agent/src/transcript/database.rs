@@ -11,7 +11,7 @@ use winc_config::Json;
 
 use super::formats::{self, Step, StepKind};
 use super::locate::{Candidate, same_dir};
-use super::{ChatAgent, ChatItem, Session, ToolState, one_line};
+use super::{ChatAgent, ChatItem, Session, ToolDetail, ToolState, one_line};
 
 /// 最多读取最近的多少条消息。
 const MAX_MESSAGES: usize = 400;
@@ -24,6 +24,8 @@ pub(super) enum Entry {
         timestamp_ms: Option<i64>,
     },
     Item(ChatItem),
+    /// 前一项工具调用的明细。
+    Detail(ToolDetail),
     Step(Step),
     Meta {
         model: Option<String>,
@@ -341,7 +343,11 @@ fn push_assistant(entries: &mut Vec<Entry>, parts: &[(String, Json)], message: &
                 let input = state.get("input").unwrap_or(&Json::Null);
                 let (name, detail) = formats::tool(name, input);
                 let exit = (state.get("metadata")).and_then(|m| m.get("exit"));
-                let exit = exit.and_then(Json::as_number).unwrap_or(0.0);
+                let exit = exit.and_then(Json::as_number);
+                let mut described = ToolDetail::of_call(&name, input);
+                described.set_output(text(state, "output"));
+                described.exit_code = exit.map(|code| code as i64);
+                let exit = exit.unwrap_or(0.0);
                 let state = match text(state, "status") {
                     "completed" if exit == 0.0 => ToolState::Done,
                     "completed" | "error" => ToolState::Failed,
@@ -352,6 +358,7 @@ fn push_assistant(entries: &mut Vec<Entry>, parts: &[(String, Json)], message: &
                     detail,
                     state,
                 }));
+                entries.push(Entry::Detail(described));
             }
             "compaction" => entries.push(Entry::Item(ChatItem::Compacted)),
             _ => {}

@@ -1,12 +1,14 @@
 //! 会话的聊天视图：消息列表、等待处理的提示和输入框。
 //!
+//! 细节参照 Codex：处理过程平铺成弱化的文字，一轮结束后收成一行；操作按钮在鼠标移上去时显示。
 //! 正文、代码块、工具调用和输入框的左右边缘对齐在同一栏里。颜色取自工作台外壳的中性色，强调色只
-//! 用于发送按钮和链接。
+//! 用于链接和引用。
 
 mod composer;
 mod permissions;
 mod picker;
 mod rewind;
+mod steps;
 mod tasks;
 
 use std::sync::Arc;
@@ -19,10 +21,10 @@ use winc_layout::scrollbar_thumb;
 use winc_theme::*;
 
 use super::shell::WorkbenchChrome;
-use super::sidebar::{draw_soft_spinner, spinner_rect};
 use super::{draw_rounded_border, truncate_text};
 use crate::app::agents::AgentTarget;
 use crate::app::agents::chat::cite::{CiteRole, PaintedRow, split_user_cites};
+use crate::app::agents::chat::turns::duration;
 use crate::app::agents::chat::{Block, ChatPart, ChatView, Phase, ToolKind, blocks, last_of_turn};
 use crate::app::{App, Hover};
 use crate::icons::{self, Direction};
@@ -36,7 +38,11 @@ use crate::view::{
 /// 消息、任务和输入框共用面板的全部可用宽度，两边与底部留白一致。
 const SIDE: f32 = 16.0;
 /// 用户消息气泡的内边距（逻辑像素）。
-const BUBBLE: (f32, f32) = (14.0, 9.0);
+const BUBBLE: (f32, f32) = (16.0, 9.0);
+/// 用户消息气泡的圆角。
+const BUBBLE_RADIUS: f32 = 18.0;
+/// 用户消息气泡最多占一栏宽度的多少。
+const BUBBLE_SHARE: f32 = 0.77;
 /// 用户的消息超过几行时折叠，以及折叠后显示几行。
 const FOLD_LINES: (f32, f32) = (12.0, 8.0);
 /// 用户气泡内每张引用卡片的高度与间距（逻辑像素）。
@@ -186,17 +192,6 @@ impl Paint<'_> {
         let color = if hovered { p.text } else { p.text_dim };
         icons::reply(frame, center(at), color, clip);
     }
-
-    /// 转动的图标，之后只重画这一小块。
-    fn spinner(&self, app: &App, frame: &mut Frame<'_>, at: (f32, f32), clip: Rect) {
-        app.note_agent_spinner(spinner_rect(at), clip);
-        let turn = if cfg!(test) || !app.animations_on() {
-            0.0
-        } else {
-            icons::spin_turn()
-        };
-        draw_soft_spinner(frame, self.chrome.dot, at, turn, clip);
-    }
 }
 
 /// 浮在内容之上的卡片：投影、底色和细边。
@@ -342,6 +337,8 @@ fn draw_list(
     if record {
         view.painted_rows.clear();
         view.row_tops.clear();
+        view.hover_rows.clear();
+        view.settle_turn(paint.working);
     }
     if view.rows.is_empty() && view.outgoing.is_empty() {
         view.content_h = 0.0;
@@ -350,7 +347,7 @@ fn draw_list(
     }
 
     // 先得出每块的高度，再按滚动位置只画看得见的。
-    let all = blocks(&view.rows);
+    let all = blocks(&view.rows, paint.working, |key| view.open.contains(&key));
     let mut places = Vec::with_capacity(all.len());
     let mut y = 20.0 + if view.truncated { 32.0 } else { 0.0 };
     let mut before = None;
@@ -402,6 +399,12 @@ fn draw_list(
     if thinking {
         y = status + TOOL_H;
     }
+    if record
+        && let Some((key, local)) = view.pending_jump.take()
+        && let Some(&(top, _)) = view.row_tops.get(&key)
+    {
+        view.scroll = top + local - list.h * 0.35;
+    }
     if std::mem::take(&mut view.prepended) && !view.stick {
         view.scroll += (y + 24.0 - view.content_h).max(0.);
     }
@@ -429,6 +432,14 @@ fn draw_list(
                 continue;
             }
             let rect = Rect::new(column.x, origin + top, column.w, h);
+            let owner = match all[at] {
+                Block::Row(index) | Block::Changes { reply: index, .. } => Some(index),
+                _ => None,
+            };
+            if record && let Some(index) = owner {
+                let key = row_key(view, index);
+                view.hover_rows.push((key, rect.intersect(list)));
+            }
             draw_block(app, frame, rect, list, (&all, at), paint, view);
         }
         let mut top = origin + sending;
@@ -454,9 +465,13 @@ fn draw_list(
         }
         if thinking {
             let row = Rect::new(column.x, origin + status, column.w, TOOL_H);
-            paint.spinner(app, frame, (row.x + 8.0, row.y + row.h / 2.0), list);
-            let text = t!("agents-chat-working");
-            ui_text_small(frame, app, row.x + 24.0, row, text, p.text_muted, list);
+            let x = paint.shimmer(app, frame, row.x, row, t!("agents-chat-working"), list);
+            if let Some(ms) = view.elapsed().filter(|_| !cfg!(test)) {
+                let time = duration(ms);
+                let end = ui_text_small(frame, app, x + 8.0, row, &time, p.text_dim, list);
+                // 位数增加时也留在重画的范围里。
+                app.note_agent_spinner(Rect::new(x, row.y, end + 16.0 - x, row.h), list);
+            }
         }
     });
 
@@ -550,19 +565,28 @@ fn draw_empty(
 fn gap(view: &ChatView, before: Option<&Block>, block: &Block) -> f32 {
     let user =
         |b: &Block| matches!(b, Block::Row(i) if matches!(&*view.rows[*i].item, ChatItem::User(_)));
+    let step = |b: &Block| match b {
+        Block::Tools { .. } => true,
+        Block::Row(i) => matches!(&*view.rows[*i].item, ChatItem::Thinking(_)),
+        _ => false,
+    };
     match before {
         None => 0.0,
         Some(_) if user(block) => 24.0,
-        Some(before) if user(before) => 18.0,
+        // 气泡下面已经给操作按钮留了一行。
+        Some(before) if user(before) => 6.0,
         // 展开的明细与下面的正文隔开。
         Some(Block::Tools { key, .. }) if view.open.contains(key) => 16.0,
+        Some(Block::Worked { .. }) => 14.0,
+        // 连续的步骤排得紧一些。
+        Some(before) if step(before) && step(block) => 4.0,
         Some(_) => 12.0,
     }
 }
 
 /// 气泡里文字的最大宽度。
 fn bubble_room(column: f32) -> f32 {
-    (column - BUBBLE.0 * 2.0).max(24.0)
+    (column * BUBBLE_SHARE - BUBBLE.0 * 2.0).max(24.0)
 }
 
 /// 消息第 `index` 行的键：内容不变时地址不变。
@@ -582,6 +606,31 @@ fn folded_height(view: &ChatView, index: usize, layout: &CachedMdLayout) -> Opti
     })
 }
 
+/// 排好第 `index` 行的正文；这一行没有需要排版的正文时返回 `false`。
+fn ensure_layout(
+    app: &App,
+    frame: &mut Frame<'_>,
+    width: f32,
+    index: usize,
+    view: &mut ChatView,
+) -> bool {
+    let row = view.rows[index].clone();
+    let (room, text) = match &*row.item {
+        ChatItem::User(text) => (bubble_room(width), text),
+        ChatItem::Assistant(text) | ChatItem::Thinking(text) => (width, text),
+        _ => return false,
+    };
+    let key = row_key(view, index);
+    if !(view.layouts.get(&key)).is_some_and(|l| l.fits(room, app.fonts.ui)) {
+        let layout = match &row.doc {
+            Some(doc) => layout_document(app, frame, room, doc, Look::Chat),
+            None => layout_plain(app, frame, room, text),
+        };
+        view.layouts.insert(key, layout);
+    }
+    true
+}
+
 /// 返回一块的高度，需要排版的内容按宽度缓存。
 fn block_height(
     app: &App,
@@ -592,33 +641,26 @@ fn block_height(
     view: &mut ChatView,
 ) -> f32 {
     let index = match &all[at] {
-        Block::Tools { range, key } => {
-            let rows = if range.len() > 1 && view.open.contains(key) {
-                range.len() + 1
-            } else {
-                1
-            };
-            return rows as f32 * TOOL_H;
+        Block::Tools { range, key } => return steps::tools_height(view, range.clone(), *key),
+        Block::Changes { range, key, .. } => {
+            return steps::changes_height(view, range.clone(), *key);
+        }
+        Block::Worked { range, .. } => {
+            // 收起的回复也排好版：引用可能指向其中的文字，见 `jump_chat_cite`。
+            for index in range.clone() {
+                if matches!(&*view.rows[index].item, ChatItem::Assistant(_)) {
+                    ensure_layout(app, frame, width, index, view);
+                }
+            }
+            return steps::WORKED_H;
         }
         Block::Row(index) => *index,
     };
     let row = view.rows[index].clone();
-    let room = match &*row.item {
-        ChatItem::User(_) => bubble_room(width),
-        ChatItem::Assistant(_) => width,
-        ChatItem::Thinking(_) => (width - 20.0).max(24.0),
-        _ => return TOOL_H,
-    };
+    let room = bubble_room(width);
     let key = row_key(view, index);
-    if !(view.layouts.get(&key)).is_some_and(|l| l.fits(room, app.fonts.ui)) {
-        let layout = match (&*row.item, &row.doc) {
-            (_, Some(doc)) => layout_document(app, frame, room, doc, Look::Chat),
-            (ChatItem::User(text) | ChatItem::Assistant(text) | ChatItem::Thinking(text), None) => {
-                layout_plain(app, frame, room, text)
-            }
-            _ => return TOOL_H,
-        };
-        view.layouts.insert(key, layout);
+    if !ensure_layout(app, frame, width, index, view) {
+        return TOOL_H;
     }
     let layout = &view.layouts[&key];
     if matches!(&*row.item, ChatItem::Thinking(_)) {
@@ -647,10 +689,68 @@ fn block_height(
             layout.height
         };
         text_h + extra_h + BUBBLE.1 * 2.0 + ACTION_H
-    } else if last_of_turn(&view.rows, all, at, paint.working) {
+    } else if has_actions(view, all, at, paint) {
         layout.height + 6.0 + ACTION_H
     } else {
         layout.height
+    }
+}
+
+/// 第 `at` 块的下面是否有一排按钮；后面接着改动汇总时，按钮在汇总下面。
+fn has_actions(view: &ChatView, all: &[Block], at: usize, paint: &Paint<'_>) -> bool {
+    last_of_turn(&view.rows, all, at, paint.working)
+        && !matches!(all.get(at + 1), Some(Block::Changes { .. }))
+}
+
+/// 消息的时间：当天只写时分，更早的带上日期。
+fn clock(ms: i64) -> String {
+    let (_, month, day, hour, minute, _) = crate::system::local_time_at(ms / 1000);
+    let (_, this_month, today, ..) = crate::system::local_time();
+    if (month, day) == (this_month, today) {
+        format!("{hour:02}:{minute:02}")
+    } else {
+        format!("{month}/{day} {hour:02}:{minute:02}")
+    }
+}
+
+/// 回复下面的一排按钮。最近的回复一直显示，较早的在鼠标移上去时显示；点击范围始终有效。
+fn draw_reply_actions(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    (x, y): (f32, f32),
+    index: usize,
+    paint: &Paint<'_>,
+    view: &ChatView,
+    list: Rect,
+) {
+    // 图标的左边与正文对齐。
+    let copy = Rect::new(x - 6.0, y, 24.0, 24.0);
+    let reply = Rect::new(copy.right() + 2.0, y, 24.0, 24.0);
+    let part = ChatPart::Copy(index);
+    let hovered = view.hover_row == Some(row_key(view, index));
+    let latest = !(view.rows[index..].iter()).any(|r| matches!(&*r.item, ChatItem::User(_)));
+    if !hovered && !latest && !view.copied(part) {
+        button(app, copy.intersect(list), paint.target(part));
+        button(
+            app,
+            reply.intersect(list),
+            paint.target(ChatPart::Reply(index)),
+        );
+        return;
+    }
+    paint.copy_button(app, frame, copy, part, view.copied(part), list);
+    paint.reply_button(app, frame, reply, index, list);
+    if let Some(ms) = view.rows[index].meta.timestamp_ms.filter(|_| hovered) {
+        let ink = paint.palette.text_dim;
+        ui_text_small(
+            frame,
+            app,
+            reply.right() + 6.0,
+            reply,
+            &clock(ms),
+            ink,
+            list,
+        );
     }
 }
 
@@ -666,7 +766,15 @@ fn draw_block(
 ) {
     let index = match &all[block] {
         Block::Tools { range, key } => {
-            return draw_tools(app, frame, at, list, (range.clone(), *key), paint, view);
+            return steps::draw_tools(app, frame, at, list, (range.clone(), *key), paint, view);
+        }
+        Block::Worked { key, ms, .. } => {
+            return steps::draw_worked(app, frame, at, (*key, *ms), paint, view, list);
+        }
+        Block::Changes { range, key, reply } => {
+            steps::draw_changes(app, frame, at, (range.clone(), *key), paint, view, list);
+            let below = (at.x, at.bottom() - ACTION_H);
+            return draw_reply_actions(app, frame, below, *reply, paint, view, list);
         }
         Block::Row(index) => *index,
     };
@@ -705,7 +813,7 @@ fn draw_block(
                 bubble_room(at.w).min(layout.width.max(220.0)) + BUBBLE.0 * 2.0
             };
             let bubble = Rect::new(at.right() - bubble_w, at.y, bubble_w, bubble_h);
-            frame.rect_clipped(bubble, 14.0, paint.chrome.wash2, list);
+            frame.rect_clipped(bubble, BUBBLE_RADIUS, paint.chrome.wash2, list);
 
             let mut text_y = bubble.y + BUBBLE.1;
             if !quotes.is_empty() {
@@ -801,6 +909,26 @@ fn draw_block(
             let reply_rect = Rect::new(edit_rect.x - 26.0, act_y, 24.0, 24.0);
             let copy_rect = Rect::new(reply_rect.x - 26.0, act_y, 24.0, 24.0);
             let copy_part = ChatPart::Copy(index);
+            if view.hover_row != Some(key) && !view.copied(copy_part) {
+                // 平时不显示，点击范围照常登记。
+                for (rect, part) in [
+                    (copy_rect, copy_part),
+                    (reply_rect, ChatPart::Reply(index)),
+                    (edit_rect, ChatPart::EditResend(index)),
+                    (rewind_rect, ChatPart::OpenRewind(Some(index))),
+                ] {
+                    button(app, rect.intersect(list), paint.target(part));
+                }
+                return;
+            }
+            if let Some(ms) = view.rows[index].meta.timestamp_ms {
+                let time = clock(ms);
+                let w = frame.measure(Font::ui(app.fonts.ui_small), &time);
+                let x = copy_rect.x - w - 6.0;
+                if x >= at.x {
+                    ui_text_small(frame, app, x, copy_rect, &time, p.text_dim, list);
+                }
+            }
             paint.copy_button(
                 app,
                 frame,
@@ -832,7 +960,7 @@ fn draw_block(
             if rw_hov {
                 frame.rect_clipped(rewind_rect, 6.0, paint.chrome.wash2, list);
             }
-            icons::rollback(
+            icons::history(
                 frame,
                 center(rewind_rect),
                 if rw_hov { p.text } else { p.text_dim },
@@ -871,24 +999,20 @@ fn draw_block(
                 let copy = Rect::new(header.right() - 29.0, header.y + 3.0, 24.0, 24.0);
                 paint.copy_button(app, frame, copy, part, view.copied(part), list);
             }
-            if last_of_turn(&view.rows, all, block, paint.working) {
-                // 图标的左边与正文对齐。
-                let copy = Rect::new(at.x - 6.0, at.y + layout.height + 6.0, 24.0, 24.0);
-                let part = ChatPart::Copy(index);
-                paint.copy_button(app, frame, copy, part, view.copied(part), list);
-                let reply = Rect::new(copy.right() + 2.0, copy.y, 24.0, 24.0);
-                paint.reply_button(app, frame, reply, index, list);
+            if has_actions(view, all, block, paint) {
+                let below = (at.x, at.y + layout.height + 6.0);
+                draw_reply_actions(app, frame, below, index, paint, view, list);
             }
         }
         ChatItem::Interrupted => {
             divider(app, frame, at, t!("agents-chat-interrupted"), paint, list);
         }
         ChatItem::Compacted => {
-            compacted_pill(app, frame, at, t!("agents-chat-compacted"), paint, list);
+            divider(app, frame, at, t!("agents-chat-compacted"), paint, list);
         }
         ChatItem::Thinking(text) => {
             let layout = view.layouts.get(&key);
-            draw_thinking(app, frame, at, key, text, layout, paint, view, list);
+            steps::draw_thinking(app, frame, at, key, text, layout, paint, view, list);
         }
         ChatItem::Error(text) => {
             let small = Font::ui(app.fonts.ui_small);
@@ -999,7 +1123,7 @@ fn draw_bubble(
 ) {
     let w = layout.width + BUBBLE.0 * 2.0;
     let bubble = Rect::new(at.right() - w, at.y, w, at.h);
-    frame.rect_clipped(bubble, 14.0, paint.chrome.wash2, clip);
+    frame.rect_clipped(bubble, BUBBLE_RADIUS, paint.chrome.wash2, clip);
     // 折叠时只露出前几行，给下面的「展开」留出位置。
     let hidden = layout.height + BUBBLE.1 * 2.0 - at.h;
     let text_h = if hidden > 0.0 {
@@ -1014,215 +1138,6 @@ fn draw_bubble(
     });
 }
 
-/// 工具名的说法和图标。
-fn verb(kind: ToolKind, name: &str) -> &str {
-    match kind {
-        ToolKind::Read => t!("agents-tool-read"),
-        ToolKind::Edit => t!("agents-tool-edit"),
-        ToolKind::Run => t!("agents-tool-run"),
-        ToolKind::Search => t!("agents-tool-search"),
-        ToolKind::Web => t!("agents-tool-web"),
-        ToolKind::Agent => t!("agents-tool-agent"),
-        ToolKind::Plan => t!("agents-tool-plan"),
-        ToolKind::Other => name,
-    }
-}
-
-fn tool_icon(frame: &mut Frame<'_>, kind: ToolKind, at: (f32, f32), color: Color, clip: Rect) {
-    match kind {
-        ToolKind::Read => icons::open_file(frame, at, color, clip),
-        ToolKind::Edit => icons::compare(frame, at, color, clip),
-        ToolKind::Run => prompt_icon(frame, at, color, clip),
-        ToolKind::Search => icons::search(frame, at, 0.85, color, clip),
-        ToolKind::Web => icons::external(frame, at, color, clip),
-        ToolKind::Agent => icons::sparkle(frame, at, color, clip),
-        ToolKind::Plan => icons::list_view(frame, at, color, clip),
-        ToolKind::Other => {
-            let dot = Rect::new(at.0 - 2.5, at.1 - 2.5, 5.0, 5.0);
-            frame.rect_clipped(dot, 2.5, color, clip);
-        }
-    }
-}
-
-/// 命令提示符 `>_`，与其他工具图标一样大。
-fn prompt_icon(frame: &mut Frame<'_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
-    let strokes = [
-        Stroke::Line(cx - 5.0, cy - 3.5, cx - 1.5, cy),
-        Stroke::Line(cx - 1.5, cy, cx - 5.0, cy + 3.5),
-        Stroke::Line(cx + 0.5, cy + 4.0, cx + 5.0, cy + 4.0),
-    ];
-    frame.stroke(&strokes, 1.25, color, clip);
-}
-
-/// 连续的工具调用：一行摘要，点开后逐项列出；只有一项时直接显示这一项。
-fn draw_tools(
-    app: &mut App,
-    frame: &mut Frame<'_>,
-    at: Rect,
-    clip: Rect,
-    (range, key): (std::ops::Range<usize>, usize),
-    paint: &Paint<'_>,
-    view: &ChatView,
-) {
-    let p = &*paint.palette;
-    let head = Rect::new(at.x, at.y, at.w, TOOL_H);
-    let running = view.running_tool(&Block::Tools {
-        range: range.clone(),
-        key,
-    });
-    let running = running.filter(|_| paint.working);
-    if range.len() == 1 {
-        return draw_tool(
-            app,
-            frame,
-            head,
-            range.start,
-            running.is_some(),
-            paint,
-            view,
-            clip,
-        );
-    }
-
-    let open = view.open.contains(&key);
-    let hovered = button(app, head.intersect(clip), paint.target(ChatPart::Fold(key)));
-    let mid = head.y + head.h / 2.0;
-    let mark = (head.x + 8.0, mid);
-    let ink = if hovered { p.text } else { p.text_muted };
-    let direction = if open {
-        Direction::Down
-    } else {
-        Direction::Right
-    };
-    let mut x = head.x + 24.0;
-    if let Some(index) = running.filter(|_| !open) {
-        // 正在运行时显示当前这一步。
-        paint.spinner(app, frame, mark, clip);
-        let steps = t!("agents-chat-steps", count = range.len());
-        let small = Font::ui(app.fonts.ui_small);
-        let steps_w = frame.measure(small, &steps) + 26.0;
-        let room = Rect::new(x, head.y, (head.right() - steps_w - x).max(0.0), head.h);
-        x = tool_text(app, frame, room, index, paint, view, clip);
-        x = ui_text_small(frame, app, x + 10.0, head, &steps, p.text_dim, clip);
-    } else {
-        icons::chevron(frame, mark, 7.0, direction, ink, clip);
-        let failed = (range.clone())
-            .filter(|&i| view.tool(i).is_some_and(|t| t.2 == ToolState::Failed))
-            .count();
-        x = ui_text_small(
-            frame,
-            app,
-            x,
-            head,
-            &view.tools_summary(range.clone()),
-            ink,
-            clip,
-        );
-        if failed > 0 {
-            let text = t!("agents-chat-failed", count = failed);
-            x = ui_text_small(frame, app, x + 10.0, head, &text, p.error, clip);
-        }
-    }
-    if hovered && running.is_some() && !open {
-        icons::chevron(frame, (x + 12.0, mid), 7.0, direction, ink, clip);
-    }
-    if !open {
-        return;
-    }
-    let rail = Rect::new(head.x + 7.5, head.bottom() + 1.0, 1.0, at.h - TOOL_H - 2.0);
-    frame.rect_clipped(rail, 0.0, paint.chrome.line, clip);
-    for (n, index) in range.enumerate() {
-        let y = head.bottom() + n as f32 * TOOL_H;
-        if y + TOOL_H < clip.y || y > clip.bottom() {
-            continue;
-        }
-        let row = Rect::new(at.x + 20.0, y, at.w - 20.0, TOOL_H);
-        draw_tool(
-            app,
-            frame,
-            row,
-            index,
-            running == Some(index),
-            paint,
-            view,
-            clip,
-        );
-    }
-}
-
-/// 一次工具调用。
-#[allow(clippy::too_many_arguments)]
-fn draw_tool(
-    app: &App,
-    frame: &mut Frame<'_>,
-    row: Rect,
-    index: usize,
-    running: bool,
-    paint: &Paint<'_>,
-    view: &ChatView,
-    clip: Rect,
-) {
-    let p = &*paint.palette;
-    let Some((name, _, state)) = view.tool(index) else {
-        return;
-    };
-    let mark = (row.x + 8.0, row.y + row.h / 2.0);
-    let failed = state == ToolState::Failed;
-    if running {
-        paint.spinner(app, frame, mark, clip);
-    } else {
-        tool_icon(frame, ToolKind::of(name), mark, p.text_dim, clip);
-    }
-    let small = Font::ui(app.fonts.ui_small);
-    let label = t!("agents-chat-tool-failed");
-    let end = if failed {
-        frame.measure(small, label) + 10.0
-    } else {
-        0.0
-    };
-    let text = Rect::new(row.x + 24.0, row.y, (row.w - 24.0 - end).max(0.0), row.h);
-    let x = tool_text(app, frame, text, index, paint, view, clip);
-    if failed {
-        ui_text_small(frame, app, x + 10.0, row, label, p.error, clip);
-    }
-}
-
-/// 工具调用的说法和参数，返回文字的末尾。
-fn tool_text(
-    app: &App,
-    frame: &mut Frame<'_>,
-    row: Rect,
-    index: usize,
-    paint: &Paint<'_>,
-    view: &ChatView,
-    clip: Rect,
-) -> f32 {
-    let p = &*paint.palette;
-    let Some((name, detail, _)) = view.tool(index) else {
-        return row.x;
-    };
-    let small = Font::ui(app.fonts.ui_small);
-    let word = verb(ToolKind::of(name), name);
-    let x = ui_text_small(
-        frame,
-        app,
-        row.x,
-        row,
-        word,
-        p.text_muted,
-        row.intersect(clip),
-    );
-    let detail = (detail.strip_prefix(paint.cwd.as_str()))
-        .and_then(|rest| rest.strip_prefix('/'))
-        .filter(|rest| !rest.is_empty())
-        .unwrap_or(detail);
-    let detail = truncate_text(frame, small, detail, row.right() - x - 8.0);
-    if detail.is_empty() {
-        return x;
-    }
-    ui_text_small(frame, app, x + 8.0, row, &detail, p.text_dim, clip)
-}
-
 /// 居中的说明，两边各一条细线。
 fn divider(app: &App, frame: &mut Frame<'_>, row: Rect, text: &str, paint: &Paint<'_>, clip: Rect) {
     let w = frame.measure(Font::ui(app.fonts.ui_small), text);
@@ -1235,104 +1150,4 @@ fn divider(app: &App, frame: &mut Frame<'_>, row: Rect, text: &str, paint: &Pain
         }
     }
     ui_text_small(frame, app, x, row, text, paint.palette.text_dim, clip);
-}
-
-/// 压缩上下文提示：Alma 风格的圆角细边胶囊。
-fn compacted_pill(
-    app: &App,
-    frame: &mut Frame<'_>,
-    at: Rect,
-    text: &str,
-    paint: &Paint<'_>,
-    clip: Rect,
-) {
-    let small = Font::ui(app.fonts.ui_small);
-    let w = frame.measure(small, text).ceil() + 36.0;
-    let pill = Rect::new(at.x, at.y + (at.h - 26.0) / 2.0, w.min(at.w), 26.0);
-    frame.rect_clipped(pill, 8.0, paint.chrome.wash, clip);
-    draw_rounded_border(frame, pill, 8.0, paint.chrome.line, clip);
-    icons::layers(
-        frame,
-        (pill.x + 14.0, pill.y + pill.h / 2.0),
-        paint.palette.text_dim,
-        clip,
-    );
-    let shown = truncate_text(frame, small, text, (pill.w - 34.0).max(0.0));
-    ui_text_small(
-        frame,
-        app,
-        pill.x + 26.0,
-        pill,
-        &shown,
-        paint.palette.text_muted,
-        clip,
-    );
-}
-
-/// 可折叠的思考过程块。
-#[allow(clippy::too_many_arguments)]
-fn draw_thinking(
-    app: &mut App,
-    frame: &mut Frame<'_>,
-    at: Rect,
-    key: usize,
-    text: &str,
-    layout: Option<&CachedMdLayout>,
-    paint: &Paint<'_>,
-    view: &ChatView,
-    clip: Rect,
-) {
-    let p = &*paint.palette;
-    let head = Rect::new(at.x, at.y, at.w, TOOL_H);
-    let open = view.open.contains(&key);
-    let hovered = button(app, head.intersect(clip), paint.target(ChatPart::Fold(key)));
-    let dir = if open {
-        Direction::Down
-    } else {
-        Direction::Right
-    };
-    let ink = if hovered { p.text } else { p.text_muted };
-    icons::chevron(
-        frame,
-        (head.x + 8.0, head.y + head.h / 2.0),
-        7.0,
-        dir,
-        ink,
-        clip,
-    );
-    let x = ui_text_small(
-        frame,
-        app,
-        head.x + 24.0,
-        head,
-        t!("agents-chat-thought"),
-        ink,
-        clip,
-    );
-    if !open {
-        let preview = text
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("");
-        if !preview.is_empty() {
-            let small = Font::ui(app.fonts.ui_small);
-            let shown = truncate_text(frame, small, preview, (head.right() - x - 10.0).max(0.0));
-            ui_text_small(frame, app, x + 10.0, head, &shown, p.text_dim, clip);
-        }
-        return;
-    }
-    let Some(layout) = layout else {
-        return;
-    };
-    let rail = Rect::new(
-        head.x + 7.5,
-        head.bottom() + 1.0,
-        1.0,
-        (at.h - TOOL_H - 4.0).max(0.0),
-    );
-    frame.rect_clipped(rail, 0.0, paint.chrome.line, clip);
-    frame.with_opacity(0.75, |frame| {
-        draw_layout(app, frame, (at.x + 20.0, head.bottom() + 2.0), layout, clip);
-    });
 }

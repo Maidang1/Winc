@@ -1335,6 +1335,12 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                         P::PermissionMenu => t!("agents-chat-perm-cycle").to_owned(),
                         P::ContextMenu => t!("agents-chat-context").to_owned(),
                         P::QuickActions => t!("agents-chat-quick-actions").to_owned(),
+                        P::Copy(i) if view.tool(*i).is_some() => {
+                            t!("agents-chat-copy-output").to_owned()
+                        }
+                        P::OpenChange(row, file) => {
+                            view.tool_detail(*row)?.files.get(*file)?.path.clone()
+                        }
                         P::Copy(_) => t!("agents-chat-copy-message").to_owned(),
                         P::CopyCode(..) => t!("agents-chat-copy-code").to_owned(),
                         P::Stop => t!("agents-chat-stop").to_owned(),

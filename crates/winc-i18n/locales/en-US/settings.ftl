@@ -1406,3 +1406,4 @@ settings-plugin-code-flood = { $name } sent too many invalid messages and was st
 official-plugin-installing = Installing the official plugin for this language…
 official-plugin-failed = Couldn’t install the official plugin { $name }: { $reason }
 official-plugin-no-version = The plugin list has no version of it that works with this Winc.
+official-plugin-missing-tools = Plugin version { $version } lacks the required language server or debugger definitions.

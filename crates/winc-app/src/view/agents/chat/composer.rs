@@ -1,4 +1,4 @@
-//! Alma 风格的聊天输入框、附件缩略图条、底部工具栏、快捷建议胶囊与补全/历史浮窗。
+//! 聊天输入框、附件缩略图条、底部工具栏、快捷建议胶囊与补全/历史浮窗。
 
 use cpui_render::{Color, Font, Frame, Rect, Stroke, StrokeStyle};
 use winc_agent::transcript::{ChatAgent, format_model_name, format_tokens};
@@ -25,6 +25,8 @@ const CITE_GAP: f32 = 6.0;
 const VISIBLE_CITES: usize = 3;
 /// 缩略图正方形边长（逻辑像素）。
 const THUMB: f32 = 52.0;
+/// 输入框卡片的圆角（逻辑像素）。
+const RADIUS: f32 = 20.0;
 /// 工具栏高度（逻辑像素）。
 const BAR_H: f32 = 40.0;
 /// 工具栏内按钮高度（逻辑像素）。
@@ -69,12 +71,10 @@ pub(super) fn draw_composer(
     let card = Rect::new(column.x, column.bottom() - h - 16.0, column.w, h);
     view.composer_rect = card;
 
-    let border = match (focused, p.dark) {
-        (true, _) => p.accent.alpha(0.5),
-        (false, true) => Color::hex(0xFF_FFFF).alpha(0.10),
-        (false, false) => Color::hex(0x00_0000).alpha(0.10),
-    };
-    raised(frame, paint, card, 14.0, border, app.layout.editor);
+    // 聚焦时只把细边加深一点，不用强调色。
+    let ink = Color::hex(if p.dark { 0xFF_FFFF } else { 0x00_0000 });
+    let border = ink.alpha(if focused { 0.18 } else { 0.10 });
+    raised(frame, paint, card, RADIUS, border, app.layout.editor);
 
     // 右上角展开 / 收起按钮。
     let expand_rect = Rect::new(card.right() - 32.0, card.y + 8.0, 24.0, 24.0);
@@ -468,8 +468,8 @@ fn draw_toolbar(
         );
     } else {
         let (fill, ink) = match (ready, send_hovered) {
-            (true, false) => (p.accent_fill, p.text_on_accent),
-            (true, true) => (p.accent_fill.alpha(0.88), p.text_on_accent),
+            (true, true) => (p.text, p.editor_bg),
+            (true, false) => (p.text.alpha(0.86), p.editor_bg),
             (false, _) => (chrome.wash2, p.text_dim),
         };
         frame.rect_clipped(send, 14.0, fill, card);
@@ -535,12 +535,14 @@ fn draw_toolbar(
         } else {
             p.text_muted
         };
-        icons::layers(
-            frame,
-            (ctx_rect.x + 12.0, ctx_rect.y + ctx_rect.h / 2.0),
-            ctx_color,
-            card,
-        );
+        let mid = (ctx_rect.x + 12.0, ctx_rect.y + ctx_rect.h / 2.0);
+        if let Some(pct) = pct {
+            // 知道窗口大小时画成用量环。
+            let track = p.text_dim.alpha(0.3);
+            icons::progress_ring(frame, mid, pct as f32 / 100.0, ctx_color, track, card);
+        } else {
+            icons::layers(frame, mid, ctx_color, card);
+        }
         if let Some(label) = &token_label {
             ui_text_small(
                 frame,
@@ -589,7 +591,7 @@ fn draw_toolbar(
         };
         let mid = center(rect);
         match kind {
-            0 => icons::paperclip(frame, mid, color, card),
+            0 => icons::plus(frame, mid, 12.0, color, card),
             1 => commands_icon(frame, mid, color, card),
             2 => icons::clock(frame, mid, color, card),
             _ => icons::rollback(frame, mid, color, card),

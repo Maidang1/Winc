@@ -106,7 +106,7 @@ const OFFICIAL: [Official; 8] = [
 
 /// 官方仓库的地址与所有者、仓库的数字标识。
 pub(super) const REPOSITORY: &str = "https://github.com/DEEIX-AI/winc-plugins";
-const IDENTITY: (u64, u64) = (282_221_413, 1_486_748_215);
+pub(super) const IDENTITY: (u64, u64) = (282_221_413, 1_486_748_215);
 
 /// 官方插件的清单要求的 Winc 版本，支持它们的程序的版本号可能较低。
 pub(super) const WINC: &str = "0.4.0";
@@ -495,8 +495,14 @@ fn install_entry(
 ) -> Result<PluginOperation, String> {
     let prepared = registry::prepare(entry, root, bytes, &Cancel::default())?;
     let plugin = read_manifest(&prepared.source)?;
-    if !plugin.compatible || !official.served_by(&plugin) {
+    if !plugin.compatible {
         return Err(t!("official-plugin-no-version").to_owned());
+    }
+    if !official.served_by(&plugin) {
+        return Err(t!(
+            "official-plugin-missing-tools",
+            version = plugin.version.as_str()
+        ));
     }
     install::install(prepared)
 }
@@ -960,6 +966,40 @@ mod tests {
     const GO_MANIFEST: &str = r#"{"id":"winc.go","name":"Go","version":"1.0.0","winc":">=0.2.0",
         "permissions":[{"kind":"process","command":"gopls"}],
         "contributes":{"languageServers":[{"language":"go","command":"gopls"}]}}"#;
+
+    #[test]
+    #[ignore = "从官方市场下载归档，在空目录验证安装与再次启动"]
+    fn install_published_language_tools_from_market() {
+        let root = tempfile::tempdir().unwrap();
+        let wanted = OFFICIAL
+            .iter()
+            .filter(|plugin| plugin.id != "winc.qml")
+            .map(|plugin| (plugin, None))
+            .collect();
+        install_from_market(root.path(), wanted, |id, outcome| {
+            let PluginOperation::Installed {
+                source: Some(source),
+                version,
+                ..
+            } = outcome.unwrap_or_else(|reason| panic!("{id}: {reason}"))
+            else {
+                panic!("{id}: missing installation source");
+            };
+            assert!(is_ours(&source));
+            assert!(source.registry.is_some());
+            println!("{id} {version} {}", source.commit);
+        });
+        for official in OFFICIAL.iter().filter(|plugin| plugin.id != "winc.qml") {
+            let plugin = read_manifest(&root.path().join(official.id)).unwrap();
+            assert!(plugin.compatible && official.served_by(&plugin));
+            let next = Wanted {
+                official,
+                replace: true,
+                notify: false,
+            };
+            assert_eq!(next.check(root.path()).unwrap(), None);
+        }
+    }
 
     fn load_go_plugin(manifest: &str) -> (tempfile::TempDir, PathBuf, Arc<PluginCatalog>) {
         let dir = tempfile::tempdir().unwrap();

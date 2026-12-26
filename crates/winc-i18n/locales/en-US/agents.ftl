@@ -178,7 +178,7 @@ agents-chat-empty = Start a conversation
 agents-chat-copy-message = Copy message
 agents-chat-earlier = Load earlier messages
 agents-chat-truncated = See the terminal for earlier messages
-agents-chat-working = Working…
+agents-chat-working = Thinking
 agents-chat-interrupted = Interrupted
 agents-chat-compacted = Earlier conversation was compacted
 agents-chat-blocked = { $name } is waiting for you. Respond in the terminal
@@ -205,12 +205,19 @@ agents-chat-maybe-asking = { $name } has a tool call in progress and may be wait
 agents-chat-unsure = Can’t tell which session this is
 agents-chat-unsure-hint = Several { $name } sessions are running in this folder. Switch to the terminal to see this one.
 agents-tool-read = Read
-agents-tool-edit = Edit
-agents-tool-run = Run
-agents-tool-search = Search
-agents-tool-web = Web
-agents-tool-agent = Subtask
-agents-tool-plan = Update plan
+agents-tool-read-running = Reading
+agents-tool-edit = Edited
+agents-tool-edit-running = Editing
+agents-tool-run = Ran
+agents-tool-run-running = Running
+agents-tool-search = Searched
+agents-tool-search-running = Searching
+agents-tool-web = Looked up
+agents-tool-web-running = Looking up
+agents-tool-agent = Ran subtask
+agents-tool-agent-running = Running subtask
+agents-tool-plan = Updated plan
+agents-tool-plan-running = Updating plan
 agents-tools-read = { $count ->
     [one] { $count } read
    *[other] { $count } reads
@@ -240,6 +247,25 @@ agents-tools-plan = { $count ->
    *[other] { $count } plan updates
 }
 agents-tools-other = { $count } other
+agents-tool-more-files = { $count } files
+agents-chat-worked = Worked
+agents-chat-worked-for = Worked for { $time }
+agents-chat-shell = Shell
+agents-chat-exit-ok = Success
+agents-chat-exit-code = Exit code { $code }
+agents-chat-hidden-lines = { $count ->
+    [one] { $count } line hidden
+   *[other] { $count } lines hidden
+}
+agents-chat-copy-output = Copy command and output
+agents-chat-changed-files = { $count ->
+    [one] { $count } file changed
+   *[other] { $count } files changed
+}
+agents-chat-more-files = { $count ->
+    [one] Show { $count } more file
+   *[other] Show { $count } more files
+}
 agents-chat-attach = Attach files or images
 agents-chat-attach-title = Choose files or images to attach
 agents-chat-commands = Slash commands

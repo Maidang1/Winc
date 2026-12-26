@@ -11,10 +11,12 @@
 
 pub mod catalog;
 mod database;
+mod detail;
 mod formats;
 mod locate;
 mod process;
 mod tasks;
+pub use detail::{FileChange, ToolDetail};
 pub use tasks::{Task, TaskStatus};
 
 use std::collections::{HashMap, VecDeque};
@@ -333,6 +335,8 @@ pub struct ItemMeta {
     pub activity_after_ms: Option<i64>,
     /// Antigravity 对应的 `step_index`。
     pub step_index: Option<i64>,
+    /// 工具调用的完整命令、输出和改动；没有明细时为 `None`。
+    pub tool: Option<Arc<ToolDetail>>,
 }
 
 /// 解析 RFC3339 时间戳字符串（支持 `Z`、`+HH:MM`、`-HH:MM` 和小数秒）为 Unix 毫秒。
@@ -704,7 +708,7 @@ impl Transcript {
                             }
                             Some("tool_result") => {
                                 self.tasks.result(block, entry);
-                                self.finish_tool(block)
+                                self.finish_tool(block, entry.get("toolUseResult"))
                             }
                             _ => false,
                         };
@@ -810,6 +814,7 @@ impl Transcript {
             activity_before_ms: is_user.then_some(self.last_activity_ms).flatten(),
             activity_after_ms: None,
             step_index: self.current_line.step_index,
+            tool: None,
         };
         if is_activity && let Some(ts) = ts {
             self.last_activity_ms = Some(ts);
@@ -857,16 +862,44 @@ impl Transcript {
                 if let Some(input) = block.get("input") {
                     self.tasks.tool(name, id, input);
                 }
-                self.start_tool(id, name, tool_detail(block.get("input")))
+                let changed = self.start_tool(id, name, tool_detail(block.get("input")));
+                if let Some(input) = block.get("input") {
+                    self.describe_call(ToolDetail::of_call(name, input));
+                }
+                changed
             }
             _ => false,
         }
     }
 
-    fn finish_tool(&mut self, block: &Json) -> bool {
-        let id = block.get("tool_use_id").and_then(Json::as_str);
+    fn finish_tool(&mut self, block: &Json, result: Option<&Json>) -> bool {
+        let id = (block.get("tool_use_id").and_then(Json::as_str)).unwrap_or_default();
         let failed = block.get("is_error").and_then(Json::as_bool) == Some(true);
-        self.end_tool(id.unwrap_or_default(), failed)
+        let output = formats::content_text(block.get("content"));
+        self.record_result(id, |detail| {
+            if let Some(result) = result {
+                detail.read_claude_result(result);
+            }
+            detail.set_output(&output);
+        });
+        self.end_tool(id, failed)
+    }
+
+    /// 记下刚增加的工具调用的明细。
+    fn describe_call(&mut self, detail: ToolDetail) {
+        if detail != ToolDetail::default()
+            && let Some(meta) = self.metas.last_mut()
+        {
+            meta.tool = Some(Arc::new(detail));
+        }
+    }
+
+    /// 编号为 `id` 的工具调用有了结果，补上它的明细。在 [`Self::end_tool`] 之前调用。
+    fn record_result(&mut self, id: &str, fill: impl FnOnce(&mut ToolDetail)) {
+        let Some(meta) = (self.running.get(id)).and_then(|&at| self.metas.get_mut(at)) else {
+            return;
+        };
+        fill(Arc::make_mut(meta.tool.get_or_insert_default()));
     }
 
     /// 增加一次编号为 `id` 的工具调用。

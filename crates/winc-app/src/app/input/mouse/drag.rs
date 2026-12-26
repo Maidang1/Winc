@@ -205,6 +205,7 @@ impl App {
         }
         let hover = self.hover_here(x, y);
         self.set_hover(hover);
+        self.track_chat_row();
         self.update_text_link();
         self.update_cursor_icon();
 
