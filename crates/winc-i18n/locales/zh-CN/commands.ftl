@@ -363,6 +363,7 @@ cmd-show-debug-panel = 显示调试面板
 cmd-show-agents = 显示 Agent 看板
 cmd-show-all-workspaces = 显示所有工作区
 cmd-next-waiting-agent = 跳到下一个等你处理的 Agent
+cmd-toggle-agent-chat = 切换对话和终端
 cmd-new-agent = 启动 Agent
 cmd-toggle-dispatch-tree = 展开或折叠当前任务
 cmd-hc-machines = HC：远程主机…

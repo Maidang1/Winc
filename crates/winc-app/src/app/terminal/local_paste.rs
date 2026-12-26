@@ -72,7 +72,7 @@ impl App {
 
 /// 返回存放图片的目录：用户缓存目录下的 `paste`（见 [`winc_config::files::cache_dir`]），
 /// 无法确定时为系统临时目录下的 `winc/paste`。
-fn paste_dir() -> PathBuf {
+pub(crate) fn paste_dir() -> PathBuf {
     #[cfg(test)]
     if let Some(dir) = DIR.lock().unwrap().clone() {
         return dir;
@@ -89,7 +89,7 @@ fn paste_dir() -> PathBuf {
 /// # Errors
 ///
 /// 剪贴板中的像素数据无法编码、目录无法创建或写入失败时返回对应的错误。
-pub(super) fn save(dir: &Path, image: ClipImage) -> io::Result<PathBuf> {
+pub(crate) fn save(dir: &Path, image: ClipImage) -> io::Result<PathBuf> {
     let png = image
         .into_png()
         .ok_or_else(|| io::Error::other(t!("terminal-upload-no-image")))?;

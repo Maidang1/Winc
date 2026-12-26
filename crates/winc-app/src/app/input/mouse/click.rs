@@ -407,6 +407,7 @@ impl App {
             && !self.overlays.has_dialog()
             && !under_panel
             && self.terminal_view().contains(x, y)
+            && !self.over_chat(x, y)
             && !self
                 .terminal_find_bar()
                 .is_some_and(|bar| bar.contains(x, y))
@@ -647,7 +648,8 @@ impl App {
                 | Scrollbar::LogBranches
                 | Scrollbar::Debug(_)
                 | Scrollbar::Problems
-                | Scrollbar::AgentsSidebar),
+                | Scrollbar::AgentsSidebar
+                | Scrollbar::AgentChat),
                 grab,
             ) => {
                 self.grab_scrollbar(bar, grab);
@@ -667,6 +669,17 @@ impl App {
             Target::TreeFilter => {
                 self.set_focus(Focus::TreeFilter);
                 self.click_field(x, y);
+            }
+            Target::AgentChat => {
+                if let Some(view) = self.shown_chat_view_mut() {
+                    view.popup.close();
+                }
+                self.set_focus(Focus::AgentChat);
+                if self.field_at(x, y) == Some(Focus::AgentChat) {
+                    self.click_field(x, y);
+                }
+                self.reset_blink();
+                self.request_redraw();
             }
             Target::AgentQuery => {
                 self.set_focus(Focus::AgentQuery);

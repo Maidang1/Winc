@@ -347,6 +347,7 @@ impl Action {
             | ShowAgents
             | ShowAllWorkspaces
             | NextWaitingAgent
+            | ToggleAgentChat
             | NewAgent
             | ToggleDispatchTree
             | HcMachines
@@ -512,6 +513,7 @@ impl Action {
             Action::ShowAgents
             | Action::ShowAllWorkspaces
             | Action::NextWaitingAgent
+            | Action::ToggleAgentChat
             | Action::NewAgent
             | Action::ToggleDispatchTree
             | Action::HcMachines

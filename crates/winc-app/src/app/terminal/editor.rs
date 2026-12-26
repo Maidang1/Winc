@@ -22,7 +22,7 @@ const PASTE_SETTLE: Duration = Duration::from_millis(30);
 ///
 /// Windows 本机的路径，以及用 cmd 或 PowerShell 登录的 Windows 主机上的路径，按 Windows 命令行的
 /// 规则加双引号（[`windows_quote`]），其余按 shell 的规则加单引号（[`shell_quote`]）。
-pub(super) fn path_text(path: &Path) -> String {
+pub(crate) fn path_text(path: &Path) -> String {
     let native = winc_backend::host_text(path);
     let windows = match winc_backend::locate(path) {
         Some(at) => remote::host(&at.target).is_some_and(|host| !host.posix_shell()),

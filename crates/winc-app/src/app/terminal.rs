@@ -10,7 +10,7 @@ mod area;
 mod blocks;
 mod cursor;
 mod docks;
-mod editor;
+pub(crate) mod editor;
 mod find;
 pub(crate) mod groups;
 mod helper;

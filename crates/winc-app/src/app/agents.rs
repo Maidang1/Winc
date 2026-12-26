@@ -4,6 +4,7 @@
 //! 其中的快照和连接状态，不各自保存 agent 状态。
 
 pub(crate) mod changes;
+pub(crate) mod chat;
 pub(crate) mod derived;
 pub(crate) mod hub;
 pub(crate) mod input;
@@ -84,6 +85,20 @@ pub(crate) enum AgentTarget {
     Settings,
     /// 点击会话路径行右端的「⋯」。
     SessionMenu(String),
+    /// 把会话切到对话（`chat` 为 `true`）或终端。
+    SessionView {
+        /// 会话的终端地址。
+        address: String,
+        /// 是否切到对话。
+        chat: bool,
+    },
+    /// 点击聊天视图中的按钮。
+    Chat {
+        /// 会话的终端地址。
+        address: String,
+        /// 点了哪个按钮。
+        part: chat::ChatPart,
+    },
     /// 展开或收起指定分组下的「已退出 N」折叠项。
     ToggleExited(String),
     /// 点击顶栏的「改动 +X -Y」标签。
@@ -151,6 +166,19 @@ impl AgentTarget {
                 mix(&mut h, b"session-menu:");
                 mix(&mut h, a.as_bytes());
             }
+            Self::SessionView { address, chat } => {
+                mix(&mut h, b"session-view:");
+                mix(&mut h, &[u8::from(*chat)]);
+                mix(&mut h, address.as_bytes());
+            }
+            Self::Chat { address, part } => {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut hasher = DefaultHasher::new();
+                part.hash(&mut hasher);
+                mix(&mut h, b"chat:");
+                mix(&mut h, &hasher.finish().to_le_bytes());
+                mix(&mut h, address.as_bytes());
+            }
             Self::ToggleExited(k) => {
                 mix(&mut h, b"exited:");
                 mix(&mut h, k.as_bytes());
@@ -190,6 +218,8 @@ impl AgentTarget {
 
 /// 每个窗口保存的 Agent 界面状态。
 pub(crate) struct AgentState {
+    /// 各会话的聊天视图。
+    pub(crate) chat: chat::ChatState,
     /// 侧栏 Agent 列表当前的范围。
     pub(crate) scope: AgentScope,
     /// 本槽位绑定的远端范围（`RemoteWorkspace` 或 `Machine`）；本机工作区槽位为 `None`。
@@ -286,6 +316,7 @@ pub(crate) struct AgentState {
 impl Default for AgentState {
     fn default() -> Self {
         Self {
+            chat: chat::ChatState::default(),
             scope: AgentScope::CurrentWorkspace,
             slot_scope: None,
             current_address: None,
@@ -749,6 +780,7 @@ impl App {
             return;
         }
         self.agents.connected = false;
+        self.disconnect_chat();
         self.agents.next_elapsed_tick = None;
         for id in std::mem::take(&mut self.agents.parked) {
             self.discard_parked_session(id);
@@ -861,6 +893,7 @@ impl App {
     pub(crate) fn poll_agents(&mut self) {
         let changed = self.agents_hub().borrow_mut().drain();
         self.receive_agents_responses();
+        self.receive_chat();
         if changed {
             self.sync_terminal_editor_titles();
             if self.overlays.picker.open && self.overlays.picker.hc_machines().is_some() {

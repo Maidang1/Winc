@@ -10,6 +10,7 @@ homepage.workspace = true
 
 [dependencies]
 winc-config.workspace = true
+rusqlite.workspace = true
 
 [lints]
 workspace = true

@@ -22,6 +22,15 @@ pub(super) fn draw_file_drop(app: &App, frame: &mut Frame<'_>) {
             frame.rect_clipped(area, RADIUS_ROW, app.palette.drop_target, area);
             return;
         }
+        Some(DropZone::AgentChat(_)) => {
+            let area = app
+                .shown_chat_view()
+                .map(|v| v.composer_rect)
+                .filter(|r| r.w > 0.0 && r.h > 0.0)
+                .unwrap_or(app.layout.editor);
+            frame.rect_clipped(area, 14.0, app.palette.drop_target, app.layout.editor);
+            return;
+        }
         Some(DropZone::Tree(_)) | None => return,
     };
     let area = area.inset(6.0, 6.0);

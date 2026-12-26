@@ -90,6 +90,22 @@ impl App {
                     .unwrap_or_default();
                 MenuLabel::plain(&label)
             }
+            MenuCommand::ChatSelectModel(index) => {
+                let label = self.chat_model_menu_label(index);
+                MenuLabel::plain(&label)
+            }
+            MenuCommand::ChatSelectEffort(index) => {
+                let label = self.chat_effort_menu_label(index);
+                MenuLabel::plain(&label)
+            }
+            MenuCommand::ChatContextInfo => {
+                let label = self.chat_context_menu_label();
+                MenuLabel::plain(&label)
+            }
+            MenuCommand::ChatClearSession => {
+                let label = self.chat_clear_menu_label();
+                MenuLabel::plain(&label)
+            }
             MenuCommand::Language(index)
             | MenuCommand::UseLanguage(index)
             | MenuCommand::SkipOnSave(index) => MenuLabel::plain(

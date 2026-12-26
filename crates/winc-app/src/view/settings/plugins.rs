@@ -21,7 +21,6 @@ use winc_layout::{
 };
 use winc_theme::*;
 
-pub(crate) use markdown::CachedMdLayout;
 pub(super) use marketplace::{draw_split_body, draw_tab_bar};
 
 /// 绘制插件专用行，返回是否已由本函数处理。多选设置只由本函数绘制勾选框，名称与说明仍按普通

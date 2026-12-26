@@ -16,6 +16,7 @@ impl Winc {
         };
         for slot in &mut self.windows {
             slot.app.receive_agents_responses();
+            slot.app.receive_chat();
             slot.app.flush_pending_agent_restore();
             slot.app.flush_pending_agent_open();
             if changed {

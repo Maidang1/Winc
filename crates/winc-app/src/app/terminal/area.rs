@@ -569,6 +569,7 @@ impl App {
 
     /// 关闭编辑器标签前结束该标签持有的终端；文件关闭流程负责去掉文档本身。
     pub(in crate::app) fn close_editor_terminal_session(&mut self, document: DocumentId) {
+        self.release_chat(document);
         let Some(at) = self.editor_terminal_group(document) else {
             return;
         };

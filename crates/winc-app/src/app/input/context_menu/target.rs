@@ -37,6 +37,14 @@ pub enum MenuTarget {
     AgentNode(String),
     /// 「启动 agent」弹出菜单。
     AgentLaunch,
+    /// 聊天工具栏的模型选择菜单。
+    ChatModel(String),
+    /// 聊天工具栏的思考强度菜单。
+    ChatEffort(String),
+    /// 聊天工具栏的授权模式菜单。
+    ChatPermission(String),
+    /// 聊天工具栏的上下文用量菜单。
+    ChatContext(String),
     /// 侧栏头部的「N 个等你处理」。
     AgentsWaiting,
     /// 底栏的「⋯」：全部工作区。

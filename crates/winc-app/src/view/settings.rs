@@ -7,7 +7,6 @@ mod keys;
 mod plugins;
 mod themes;
 
-pub(crate) use plugins::CachedMdLayout;
 use themes::draw_theme_grid;
 
 use std::borrow::Cow;

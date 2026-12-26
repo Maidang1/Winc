@@ -28,6 +28,8 @@ pub type RequestId = u64;
 pub const DEFAULT_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(45);
 /// 默认单次 RPC 请求超时。
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// `terminal.send` 的超时：`hc` 最多等用户的草稿 60 秒，再加上安静期和输入的时间。
+const SEND_TIMEOUT: Duration = Duration::from_secs(75);
 /// 默认重连初始退避。
 pub const DEFAULT_INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 /// 默认重连最大退避。
@@ -78,6 +80,20 @@ pub enum RpcRequest {
         /// 终端地址。
         terminal: String,
     },
+    /// 把一条消息粘贴进终端并按回车。
+    Send {
+        /// 终端地址。
+        terminal: String,
+        /// 消息文字。
+        text: String,
+    },
+    /// 向终端发送命名按键（如 `shift+tab`）。
+    Keys {
+        /// 终端地址。
+        terminal: String,
+        /// 按键名列表。
+        keys: Vec<String>,
+    },
     /// 列出已添加的远端机器。
     MachineList,
     /// 添加一台远端机器。
@@ -116,7 +132,7 @@ pub enum RpcResponse {
     Machine(Box<Machine>),
     /// `machine.exec` 返回的命令输出。
     Exec(ExecOutput),
-    /// `terminal.kill` / `terminal.interrupt` / `machine.rm` 成功完成。
+    /// `terminal.kill` / `terminal.interrupt` / `terminal.send` / `machine.rm` 成功完成。
     Ok,
 }
 
@@ -211,12 +227,16 @@ impl Queue {
     }
 }
 
+/// 登记子进程的位置，停止时据此结束它。
+type ChildSlot = fn(&Control) -> &Mutex<Option<Arc<Mutex<Option<Child>>>>>;
+
 struct Control {
     stop: AtomicBool,
     recheck: AtomicU64,
     wake_wait: (Mutex<()>, Condvar),
     event_child: Mutex<Option<Arc<Mutex<Option<Child>>>>>,
     rpc_child: Mutex<Option<Arc<Mutex<Option<Child>>>>>,
+    send_child: Mutex<Option<Arc<Mutex<Option<Child>>>>>,
     hc_path: Mutex<Option<PathBuf>>,
 }
 
@@ -228,6 +248,7 @@ impl Control {
             wake_wait: (Mutex::new(()), Condvar::new()),
             event_child: Mutex::new(None),
             rpc_child: Mutex::new(None),
+            send_child: Mutex::new(None),
             hc_path: Mutex::new(None),
         }
     }
@@ -298,8 +319,11 @@ pub struct Client {
     control: Arc<Control>,
     next_id: AtomicU64,
     rpc_tx: Option<mpsc::Sender<(RequestId, RpcRequest)>>,
+    /// 发消息可能等上一分钟，走单独的连接，不挡住中断、结束等请求。
+    send_tx: Option<mpsc::Sender<(RequestId, RpcRequest)>>,
     event_thread: Option<JoinHandle<()>>,
     rpc_thread: Option<JoinHandle<()>>,
+    send_thread: Option<JoinHandle<()>>,
 }
 
 impl std::fmt::Debug for Client {
@@ -326,6 +350,7 @@ impl Client {
         });
         let control = Arc::new(Control::new());
         let (rpc_tx, rpc_rx) = mpsc::channel();
+        let (send_tx, send_rx) = mpsc::channel();
 
         let event_thread = {
             let cfg = Arc::clone(&config);
@@ -337,23 +362,27 @@ impl Client {
                 .ok()
         };
 
-        let rpc_thread = {
+        let rpc_loop = |name: &str, rx, slot: ChildSlot| {
             let cfg = Arc::clone(&config);
             let q = Arc::clone(&queue);
             let ctl = Arc::clone(&control);
             std::thread::Builder::new()
-                .name("winc-agent-rpc".into())
-                .spawn(move || run_rpc_loop(&cfg, &q, &ctl, rpc_rx))
+                .name(name.into())
+                .spawn(move || run_rpc_loop(&cfg, &q, &ctl, slot, rx))
                 .ok()
         };
+        let rpc_thread = rpc_loop("winc-agent-rpc", rpc_rx, |ctl| &ctl.rpc_child);
+        let send_thread = rpc_loop("winc-agent-send", send_rx, |ctl| &ctl.send_child);
 
         Self {
             queue,
             control,
             next_id: AtomicU64::new(10),
             rpc_tx: Some(rpc_tx),
+            send_tx: Some(send_tx),
             event_thread,
             rpc_thread,
+            send_thread,
         }
     }
 
@@ -380,7 +409,10 @@ impl Client {
     /// 结果会通过 [`ClientEvent::Response`] 返回。
     #[must_use]
     pub fn request(&self, req: RpcRequest) -> Option<RequestId> {
-        let tx = self.rpc_tx.as_ref()?;
+        let tx = match req {
+            RpcRequest::Send { .. } => self.send_tx.as_ref()?,
+            _ => self.rpc_tx.as_ref()?,
+        };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         tx.send((id, req)).ok()?;
         Some(id)
@@ -411,12 +443,17 @@ impl Client {
             self.control.wake_wait.1.notify_all();
         }
         self.rpc_tx.take();
+        self.send_tx.take();
         Control::kill_slot(&self.control.event_child);
         Control::kill_slot(&self.control.rpc_child);
+        Control::kill_slot(&self.control.send_child);
         if let Some(handle) = self.event_thread.take() {
             let _ = handle.join();
         }
         if let Some(handle) = self.rpc_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.send_thread.take() {
             let _ = handle.join();
         }
     }
@@ -695,18 +732,14 @@ struct RpcConn {
     stdin: std::process::ChildStdin,
     lines: mpsc::Receiver<String>,
     child: Arc<Mutex<Option<Child>>>,
+    slot: ChildSlot,
 }
 
 impl RpcConn {
-    fn connect(
-        config: &ClientConfig,
-        control: &Control,
-    ) -> Result<Self, String> {
-        let path = control
-            .hc_path
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    fn connect(config: &ClientConfig, control: &Control, slot: ChildSlot) -> Result<Self, String> {
+        // 单独成句：`resolve_hc` 也要锁 `hc_path`，写在一起时锁还没有释放，会死锁。
+        let known = (control.hc_path.lock().unwrap_or_else(|e| e.into_inner())).clone();
+        let path = known
             .or_else(|| resolve_hc(config, control))
             .ok_or_else(|| "hc not found".to_owned())?;
         if control.is_stopped() {
@@ -722,7 +755,7 @@ impl RpcConn {
             .take()
             .ok_or_else(|| "missing stdout".to_owned())?;
         let child_arc = Arc::new(Mutex::new(Some(child)));
-        if !control.register_child(&control.rpc_child, &child_arc) {
+        if !control.register_child(slot(control), &child_arc) {
             drop(stdin);
             return Err("client stopped".to_owned());
         }
@@ -749,6 +782,7 @@ impl RpcConn {
             stdin,
             lines: rx,
             child: child_arc,
+            slot,
         };
         let hello = match conn.wait_response(1, deadline) {
             Ok(hello) => hello,
@@ -799,7 +833,9 @@ impl RpcConn {
             let _ = c.kill();
             let _ = c.wait();
         }
-        *control.rpc_child.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *(self.slot)(control)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -811,6 +847,8 @@ fn encode_rpc(id: RequestId, req: &RpcRequest) -> String {
         }
         RpcRequest::Kill { terminal } => protocol::encode_terminal_kill(id, terminal),
         RpcRequest::Interrupt { terminal } => protocol::encode_terminal_interrupt(id, terminal),
+        RpcRequest::Send { terminal, text } => protocol::encode_terminal_send(id, terminal, text),
+        RpcRequest::Keys { terminal, keys } => protocol::encode_terminal_keys(id, terminal, keys),
         RpcRequest::MachineList => protocol::encode_machine_list(id),
         RpcRequest::MachineAdd(params) => protocol::encode_machine_add(id, params),
         RpcRequest::MachineConnect { machine } => protocol::encode_machine_connect(id, machine),
@@ -843,6 +881,8 @@ fn decode_rpc(req: &RpcRequest, val: &winc_config::Json) -> Result<RpcResponse, 
             .ok_or_else(|| "invalid machine.exec response".to_owned()),
         RpcRequest::Kill { .. }
         | RpcRequest::Interrupt { .. }
+        | RpcRequest::Send { .. }
+        | RpcRequest::Keys { .. }
         | RpcRequest::MachineRemove { .. } => Ok(RpcResponse::Ok),
     }
 }
@@ -857,6 +897,8 @@ fn rpc_timeout_for(config: &ClientConfig, req: &RpcRequest) -> Duration {
             .map(|s| Duration::from_secs(s.saturating_add(2)))
             .unwrap_or(config.request_timeout)
             .max(config.request_timeout),
+        // `hc` 会等用户在终端里没发出的草稿，最多 60 秒。
+        RpcRequest::Send { .. } => SEND_TIMEOUT.max(config.request_timeout),
         _ => config.request_timeout,
     }
 }
@@ -865,6 +907,7 @@ fn run_rpc_loop(
     config: &ClientConfig,
     queue: &Queue,
     control: &Control,
+    slot: ChildSlot,
     rx: mpsc::Receiver<(RequestId, RpcRequest)>,
 ) {
     let mut conn: Option<RpcConn> = None;
@@ -873,11 +916,13 @@ fn run_rpc_loop(
             break;
         }
         let encoded = encode_rpc(id, &req);
+        // 消息和按键写出去以后不知道有没有送达，重试可能让 agent 收到两遍。
+        let once = matches!(req, RpcRequest::Send { .. } | RpcRequest::Keys { .. });
         let mut last_err = None;
         let mut response = None;
         for attempt in 0..2 {
             if conn.is_none() {
-                match RpcConn::connect(config, control) {
+                match RpcConn::connect(config, control, slot) {
                     Ok(c) => conn = Some(c),
                     Err(err) => {
                         last_err = Some(err);
@@ -892,7 +937,7 @@ fn run_rpc_loop(
                 if let Some(old) = conn.take() {
                     old.close(control);
                 }
-                if attempt == 0 {
+                if !once && attempt == 0 {
                     continue;
                 }
                 break;
@@ -908,11 +953,15 @@ fn run_rpc_loop(
                     if let Some(old) = conn.take() {
                         old.close(control);
                     }
-                    if timed_out || attempt == 1 {
+                    if timed_out || once || attempt == 1 {
                         break;
                     }
                 }
             }
+        }
+        // 发消息不频繁，用完就断开，不多留一个子进程。
+        if once && let Some(old) = conn.take() {
+            old.close(control);
         }
         let result = response.unwrap_or_else(|| {
             Err(last_err.unwrap_or_else(|| "rpc failed".to_owned()))
@@ -1357,6 +1406,66 @@ for line in sys.stdin:
         assert!(matches!(find(exec_id), Ok(RpcResponse::Exec(ref out)) if out.code == Some(0) && out.stdout == b"ok\n"));
 
         client.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn send_goes_out_once_and_does_not_block_other_requests() {
+        let dir = temp_dir("send");
+        let script = write_script(
+            &dir,
+            "fake-hc",
+            r#"#!/usr/bin/env python3
+import sys, json, time, os
+log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sends.log")
+for line in sys.stdin:
+    req = json.loads(line)
+    m = req.get("method")
+    rid = req.get("id")
+    if m == "hello":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"version":"0.1.23","methods":["hello","events.subscribe","terminal.run","terminal.read","terminal.kill","terminal.interrupt"]}}), flush=True)
+    elif m == "events.subscribe":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"seq":0,"terminals":[]}}), flush=True)
+        time.sleep(10)
+    elif m == "terminal.send":
+        with open(log, "a") as f:
+            f.write(req["params"]["text"] + "\n")
+        time.sleep(1.5)
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"error":{"code":-32000,"message":"blocked","data":{"kind":"blocked"}}}), flush=True)
+    elif m == "terminal.interrupt":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{}}), flush=True)
+"#,
+        );
+        let mut client = Client::start(ClientConfig::new(move || Some(script.clone())), || {});
+        let terminal = || "t9".to_owned();
+        let send = client
+            .request(RpcRequest::Send {
+                terminal: terminal(),
+                text: "你好".into(),
+            })
+            .unwrap();
+        let interrupt = client
+            .request(RpcRequest::Interrupt {
+                terminal: terminal(),
+            })
+            .unwrap();
+        let mut replies = Vec::new();
+        wait_for(Duration::from_secs(10), || {
+            replies.extend(client.drain().into_iter().filter_map(|e| match e {
+                ClientEvent::Response { id, result } => Some((id, result)),
+                _ => None,
+            }));
+            (replies.len() == 2).then_some(())
+        });
+        assert_eq!(replies[0], (interrupt, Ok(RpcResponse::Ok)));
+        assert_eq!(replies[1].0, send);
+        assert!(replies[1].1.as_ref().unwrap_err().starts_with("blocked"));
+        client.stop();
+        // 失败后没有重发。
+        assert_eq!(
+            std::fs::read_to_string(dir.join("sends.log")).unwrap(),
+            "你好\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

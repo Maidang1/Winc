@@ -26,6 +26,8 @@ pub enum DropZone {
     Terminal(usize),
     /// 插件页面上接收文件的输入框或容器：文件交给页面所属的插件。
     Page(winc_editor::DocumentId, std::sync::Arc<str>),
+    /// 会话聊天视图：文件或图片附加到输入框。
+    AgentChat(String),
     /// 其他位置：文件在编辑区打开，目录切换为工作区。落在编辑区里时记着落点所在的窗格，
     /// 以及贴近的那条边（文件在那一侧拆出的新窗格里打开）。
     Open(Option<PaneDrop>),
@@ -48,6 +50,11 @@ impl App {
     pub(in crate::app) fn drop_zone(&self, x: f32, y: f32) -> DropZone {
         if let Some((doc, id)) = self.page_drop_at(x, y) {
             return DropZone::Page(doc, id);
+        }
+        if self.over_chat(x, y)
+            && let Some((_, address)) = self.shown_chat()
+        {
+            return DropZone::AgentChat(address);
         }
         if self.terminal_dock_at(x, y).is_some()
             && let Some(group) = self.terminal_drop_group(x, y)
@@ -108,6 +115,7 @@ impl App {
         match self.dragged_in_zone(&paths, copy, x, y) {
             Some(DropZone::Tree(dir)) => self.drop_entries(paths, dir, copy),
             Some(DropZone::Page(doc, id)) => self.send_page_drop(doc, &id, paths),
+            Some(DropZone::AgentChat(address)) => self.attach_chat_paths(&address, paths),
             Some(DropZone::Terminal(group)) => {
                 // 光标的移动事件都发给了发起拖动的窗口，本窗口记着的位置是旧的。
                 self.pointer.mouse = (x, y);
@@ -123,7 +131,9 @@ impl App {
     fn dragged_in_zone(&self, paths: &[PathBuf], copy: bool, x: f32, y: f32) -> Option<DropZone> {
         match self.drop_zone(x, y) {
             DropZone::Tree(dir) => super::tree_drag::drop_dir(paths, dir, copy).map(DropZone::Tree),
-            zone @ (DropZone::Terminal(_) | DropZone::Page(..)) => Some(zone),
+            zone @ (DropZone::Terminal(_) | DropZone::Page(..) | DropZone::AgentChat(_)) => {
+                Some(zone)
+            }
             DropZone::Open(_) => None,
         }
     }
@@ -200,6 +210,10 @@ impl App {
             DropZone::Tree(dir) => Some(dir),
             DropZone::Page(doc, id) => {
                 self.queue_page_drop(doc, id, path);
+                return;
+            }
+            DropZone::AgentChat(address) => {
+                self.attach_chat_paths(&address, vec![path.to_path_buf()]);
                 return;
             }
             DropZone::Terminal(group) => {

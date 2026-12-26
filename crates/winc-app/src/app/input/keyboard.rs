@@ -280,6 +280,7 @@ impl App {
             Focus::Tree => self.on_key_tree(&event.logical_key, altgr),
             Focus::TreeFilter => self.on_key_tree_filter(event, &base, cmd),
             Focus::AgentQuery => self.on_key_agent_query(event, &base, cmd),
+            Focus::AgentChat => self.on_key_agent_chat(event, &base, cmd),
             Focus::GlobalQuery
             | Focus::GlobalReplace
             | Focus::GlobalInclude

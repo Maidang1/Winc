@@ -977,3 +977,33 @@ pub fn code_wrap(frame: &mut Frame<'_>, (cx, cy): (f32, f32), color: Color, clip
 pub fn stroke(frame: &mut Frame<'_>, icon: Icon, center: (f32, f32), color: Color, clip: Rect) {
     draw(frame, icon, center, 12.0, STROKE, color, clip);
 }
+
+/// 绘制「附件」回形针图标，约 13 逻辑像素。
+pub fn paperclip(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
+    draw(frame, Icon::Paperclip, center, 13.0, STROKE, color, clip);
+}
+
+/// 绘制「时钟」图标，约 13 逻辑像素。
+pub fn clock(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
+    draw(frame, Icon::Clock, center, 13.0, STROKE, color, clip);
+}
+
+/// 绘制「叠层」图标，约 13 逻辑像素（用于上下文用量与压缩提示）。
+pub fn layers(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
+    draw(frame, Icon::Layers, center, 13.0, STROKE, color, clip);
+}
+
+/// 绘制「盾牌」图标，约 13 逻辑像素（用于授权模式）。
+pub fn shield(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
+    draw(frame, Icon::Shield, center, 13.0, STROKE, color, clip);
+}
+
+/// 绘制「已保护盾牌」图标，约 13 逻辑像素。
+pub fn shield_check(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
+    draw(frame, Icon::ShieldCheck, center, 13.0, STROKE, color, clip);
+}
+
+/// 绘制「图片」图标，约 14 逻辑像素（缩略图未就绪时占位）。
+pub fn image(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
+    draw(frame, Icon::Image, center, 14.0, STROKE, color, clip);
+}

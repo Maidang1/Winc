@@ -460,6 +460,7 @@ impl App {
             | Target::Prompt
             | Target::TreeFilter
             | Target::AgentQuery
+            | Target::AgentChat
             | Target::TitleBar
             | Target::LogText
             | Target::Editor
@@ -665,6 +666,7 @@ impl App {
                     | Scrollbar::Debug(_)
                     | Scrollbar::Problems
                     | Scrollbar::AgentsSidebar
+                    | Scrollbar::AgentChat
             )
         };
         if let Some((bar, grab)) = self.scrollbar_at(x, y).filter(|(bar, _)| side(*bar))
@@ -905,6 +907,9 @@ impl App {
             .find(|(_, (rect, _))| rect.contains(x, y))
         {
             return Target::Agent(idx);
+        }
+        if self.over_chat(x, y) {
+            return Target::AgentChat;
         }
         if l.crumb.contains(x, y) {
             return Target::Blocked;
@@ -1163,6 +1168,19 @@ impl App {
             }
         }
 
+        // 会话聊天视图的竖直滚动条。
+        if self.over_chat(x, y)
+            && let Some(view) = self.shown_chat_view()
+        {
+            let list = view.list;
+            if list.contains(x, y)
+                && x >= list.right() - SCROLLBAR_HIT
+                && let Some(thumb) = scrollbar_thumb(list, view.scroll, view.content_h)
+            {
+                return Some((Scrollbar::AgentChat, grab(y, thumb.y, thumb.h)));
+            }
+        }
+
         // 侧栏 Agent 列表的竖直滚动条。
         if self.agents_list_shown() {
             let area = self.agents.sidebar_area;
@@ -1398,7 +1416,8 @@ impl App {
                 | Target::SearchDock(_)
                 | Target::Prompt
                 | Target::TreeFilter
-            | Target::AgentQuery
+                | Target::AgentQuery
+                | Target::AgentChat
                 | Target::Search
         )
     }
@@ -1485,6 +1504,8 @@ pub(in crate::app) enum Target {
     Agent(usize),
     /// 侧栏 Agent 筛选输入框。
     AgentQuery,
+    /// 会话聊天视图中按钮以外的位置。
+    AgentChat,
     /// 标签，参数为标签下标与是否位于关闭按钮上。
     Tab(usize, bool),
     /// 概览标尺上的改动，参数为改动块的序号。

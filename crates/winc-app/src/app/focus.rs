@@ -9,6 +9,8 @@ pub enum Focus {
     TreeFilter,
     /// 侧栏 Agent 列表顶部的筛选输入框。
     AgentQuery,
+    /// 会话聊天视图的输入框。
+    AgentChat,
     /// 查找条的查找输入。
     Search,
     /// 查找条第二行的替换输入。

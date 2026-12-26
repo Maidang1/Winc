@@ -127,4 +127,112 @@ impl App {
         self.code_files_picked(ask, result);
         self.request_redraw();
     }
+
+    /// 弹出系统的打开面板，为会话聊天输入框选择要附加的图片或文件。
+    pub(in crate::app) fn pick_chat_files(&mut self, address: String) -> bool {
+        let Some(proxy) = self.link.proxy.clone() else {
+            return false;
+        };
+        let title = t!("agents-chat-attach-title").to_owned();
+
+        #[cfg(target_os = "macos")]
+        {
+            use crate::macos::{Panel, show_panel_many};
+
+            let Some(window) = self.window.handle.clone() else {
+                return false;
+            };
+            let panel = Panel::Files {
+                message: &title,
+                types: &[],
+                multiple: true,
+            };
+            let shown = show_panel_many(&window, panel, move |paths| {
+                let _ = proxy.send_event(UserEvent::ChatFilesPicked(address.clone(), Ok(paths)));
+            });
+            self.dialog_shown(shown)
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            use crate::portal::{Choose, ParentWindow};
+
+            if self.window.file_dialog.is_some() {
+                return false;
+            }
+            let choose = Choose::Open {
+                directory: false,
+                dir: None,
+                types: None,
+            };
+            let (parent_handle, guard) = ParentWindow::prepare(self.window.handle.as_deref());
+            self.window.file_dialog = Some(guard);
+            crate::portal::choose_many(choose, true, &title, parent_handle, move |result| {
+                let _ = proxy.send_event(UserEvent::ChatFilesPicked(address, result));
+            });
+            true
+        }
+
+        #[cfg(windows)]
+        {
+            let mut dialog = rfd::FileDialog::new().set_title(title);
+            let main = if let Some(window) = self.window.handle.as_deref() {
+                let Some(main) = crate::windows::begin_file_dialog(window) else {
+                    return false;
+                };
+                Some(main)
+            } else {
+                None
+            };
+            let dispatched = crate::windows::run_file_dialog(move || {
+                let owner = main.and_then(crate::windows::DialogOwner::new);
+                if let Some(owner) = &owner {
+                    dialog = dialog.set_parent(owner);
+                }
+                let paths = dialog.pick_files();
+                drop(owner);
+                let _ = proxy.send_event(UserEvent::ChatFilesPicked(
+                    address,
+                    Ok(paths.unwrap_or_default()),
+                ));
+            });
+            if !dispatched && let Some(window) = self.window.handle.as_deref() {
+                crate::windows::restore_after_file_dialog(window);
+            }
+            dispatched
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (proxy, title, address);
+            false
+        }
+    }
+
+    /// 系统的打开面板返回了会话聊天输入框选择的附件路径。
+    pub(in crate::app) fn chat_files_picked(
+        &mut self,
+        address: &str,
+        result: Result<Vec<PathBuf>, Option<String>>,
+    ) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            self.window.file_dialog = None;
+        }
+        #[cfg(windows)]
+        if let Some(window) = self.window.handle.as_deref() {
+            crate::windows::restore_after_file_dialog(window);
+        }
+        match result {
+            Ok(paths) if !paths.is_empty() => self.attach_chat_paths(address, paths),
+            Err(Some(error)) => {
+                self.notify(
+                    NoticeKind::Error,
+                    t!("agents-chat-attach-failed", error = error),
+                );
+            }
+            _ => {}
+        }
+        self.request_redraw();
+    }
 }

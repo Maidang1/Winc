@@ -90,6 +90,9 @@ pulldown-cmark = { version = "0.13", default-features = false }
 zeno = "0.3"
 # 读 zip（xlsx）及解压构建期压缩的内嵌文本（语言包、插件结构说明）；png 已使用同一版本，不多出新 crate。
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+# 读取 OpenCode、Antigravity 存在 SQLite 里的对话（只读）；自带 SQLite，不依赖系统的库，
+# Windows 和部分 Linux 上没有它。
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 # 界面文案的多语言：Fluent 消息格式（含各语言的复数规则），语言标签按 BCP 47 解析。
 fluent-bundle = "0.16"
 unic-langid = "0.9"

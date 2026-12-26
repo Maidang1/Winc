@@ -549,6 +549,8 @@ pub enum Action {
     ShowAllWorkspaces,
     /// 依次跳到等待处理的 agent，等待最久的在前。
     NextWaitingAgent,
+    /// 当前会话在对话和终端之间切换。
+    ToggleAgentChat,
     /// 启动新的 agent。
     NewAgent,
     /// 展开或折叠当前会话所在的任务。

@@ -644,6 +644,8 @@ pub enum Scrollbar {
     Problems,
     /// 侧栏 Agent 列表的竖直滚动条。
     AgentsSidebar,
+    /// 会话聊天视图的竖直滚动条。
+    AgentChat,
 }
 
 /// 调试面板的三个列表。

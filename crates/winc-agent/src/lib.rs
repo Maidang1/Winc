@@ -7,6 +7,7 @@ pub mod client;
 pub mod describe;
 pub mod protocol;
 pub mod registry;
+pub mod transcript;
 pub mod tree;
 
 use std::path::PathBuf;
@@ -192,6 +193,8 @@ pub struct Foreground {
     pub argv: Vec<String>,
     /// 前台进程当前的工作目录。
     pub cwd: PathBuf,
+    /// 前台进程号；旧版 `hc` 不提供时为 `None`。
+    pub pid: Option<u32>,
 }
 
 /// 一条 OSC 7501 状态记录。

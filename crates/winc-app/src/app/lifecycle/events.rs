@@ -659,6 +659,7 @@ impl App {
         if matches!(self.focus, Focus::LogFilter | Focus::LogBranchSearch) && !self.log_active() {
             self.focus = Focus::Editor;
         }
+        self.settle_chat_focus();
         self.settle_command_popup();
         self.sync_ime_focus_change();
     }
@@ -868,6 +869,15 @@ impl App {
             UserEvent::TerminalPaste(id, text) => self.confirmed_terminal_paste(id, text),
             UserEvent::TerminalUploaded(id, result) => self.terminal_uploaded(id, result),
             UserEvent::TerminalImageSaved(id, result) => self.terminal_image_saved(id, result),
+            UserEvent::ChatFilesPicked(address, result) => {
+                self.chat_files_picked(&address, result);
+            }
+            UserEvent::ChatImageSaved(address, result) => {
+                self.chat_image_saved(&address, result);
+            }
+            UserEvent::ChatThumbReady(address, path, pixels) => {
+                self.chat_thumb_ready(&address, path, pixels);
+            }
             UserEvent::TerminalQuit(ok) => match self.closing.confirming.take() {
                 Some(request) if ok => self.request_close(request),
                 Some(CloseRequest::Quit) => super::closing::quit_abandoned(),
@@ -1323,6 +1333,7 @@ impl App {
         earliest(&mut wake, self.lsp_feature_tick(now));
         earliest(&mut wake, self.agents_tick(now));
         earliest(&mut wake, self.agent_changes_tick(now));
+        earliest(&mut wake, self.agent_chat_tick(now));
         earliest(&mut wake, self.agent_spin_tick(now));
         earliest(&mut wake, self.catch_up_tick(now));
 

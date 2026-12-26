@@ -504,6 +504,7 @@ impl Action {
             ToggleReadOnlyAll => "qiehuanquanbuzhidu qhqbzd",
             ShowAgents => "xianshiagentkanban xsagentkb kanban kb",
             ShowAllWorkspaces => "xianshisuoyougongzuoqu xssygzq",
+            ToggleAgentChat => "qiehuanduihuahezhongduan qhdhhzd",
             NextWaitingAgent => "tiaodaoxiayigedengnichulideagent tdxygdncldeagent",
             NewAgent => "qidongagent qdagent",
             ToggleDispatchTree => "zhankaihuozhediedangqianrenwu zkhzddqrw zhediedangqianrenwu paifashu pfs",

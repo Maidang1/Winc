@@ -509,6 +509,10 @@ impl App {
             .enumerate()
             .find_map(|(at, group)| {
                 let document = group.editor.filter(|_| group.shown)?;
+                // 显示成对话的会话不接收终端的鼠标操作。
+                if self.chat_address(document).is_some() {
+                    return None;
+                }
                 self.editor_terminal_pane(document)
                     .filter(|pane| {
                         // 会话两侧的留白也算在终端上：点在那里同样得到焦点。

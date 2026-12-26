@@ -376,6 +376,7 @@ impl Action {
             ShowDebugPanel => t!("cmd-show-debug-panel"),
             ShowAgents => t!("cmd-show-agents"),
             ShowAllWorkspaces => t!("cmd-show-all-workspaces"),
+            ToggleAgentChat => t!("cmd-toggle-agent-chat"),
             NextWaitingAgent => t!("cmd-next-waiting-agent"),
             NewAgent => t!("cmd-new-agent"),
             ToggleDispatchTree => t!("cmd-toggle-dispatch-tree"),

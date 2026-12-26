@@ -355,6 +355,7 @@ pub const ACTIONS: &[Action] = {
         ShowAgents,
         ShowAllWorkspaces,
         NextWaitingAgent,
+        ToggleAgentChat,
         NewAgent,
         ToggleDispatchTree,
         HcMachines,

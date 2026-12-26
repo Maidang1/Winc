@@ -6,7 +6,7 @@ use cpui_render::{Color, Font, Frame, Rect, StrokeStyle};
 use winc_agent::{ConnectionState, RootOrder, State, Terminal, TreeOptions};
 use winc_i18n::t;
 use winc_layout::agents::list::{
-    FoldState, GROUP_H, INDENT, ROW_GAP, Row, RowKind, Weight, expanded_groups, flatten,
+    FoldState, GROUP_H, INDENT, ROOT_H, ROW_GAP, Row, RowKind, Weight, expanded_groups, flatten,
     rows_height,
 };
 use winc_layout::agents::shell::SIDE_PAD;
@@ -198,6 +198,11 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
         });
     }
 
+    let show_launch_row = rendered_any && query_lower.is_empty();
+    let launch_y = total_h;
+    if show_launch_row {
+        total_h += ROOT_H;
+    }
     app.agents.sidebar_content_h = total_h + 10.0;
     let max_scroll = (app.agents.sidebar_content_h - list_area.h).max(0.0);
     // 跳到某个 agent 后把它的行滚进可见范围，列表里还没有它时留到下一帧。
@@ -304,6 +309,14 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
                         );
                     }
                 }
+            }
+        }
+        if show_launch_row {
+            let row_x = moved.x + SIDE_PAD;
+            let row_w = (moved.w - 2.0 * SIDE_PAD).max(0.0);
+            let rect = Rect::new(row_x, moved.y + launch_y - scroll, row_w, ROOT_H);
+            if rect.intersect(list_area).h > 0.0 && (!partial || frame.damaged(rect)) {
+                draw_launch_row(app, frame, &paint, rect);
             }
         }
     });
@@ -472,6 +485,35 @@ fn draw_exited_fold(
     crate::icons::chevron(frame, at, 5.5, dir, color, clip);
     let label = t!("agents-exited-fold", count = count);
     crate::view::ui_text_small(frame, app, rect.x + 34.0, rect, &label, color, clip);
+    app.hits.agents.push((rect.intersect(clip), target));
+}
+
+/// 列表末尾的「+ 启动 agent」操作行：已有 agent 时也能直接启动新的 agent。
+fn draw_launch_row(app: &mut App, frame: &mut Frame<'_>, paint: &RowPaint, rect: Rect) {
+    let (chrome, clip) = (paint.chrome, paint.clip);
+    let target = AgentTarget::LaunchMenu;
+    let hovered = app.pointer.hover == Hover::Agent(target.key());
+    if hovered {
+        frame.rect_clipped(rect, 9.0, chrome.hover, clip);
+    }
+    let color = if hovered { chrome.ink } else { chrome.dim };
+    let icon_left = rect.x + 10.0;
+    let icon_size = 16.0;
+    crate::icons::plus(
+        frame,
+        (icon_left + icon_size / 2.0, rect.y + rect.h / 2.0),
+        10.5,
+        color,
+        clip,
+    );
+    let x = icon_left + icon_size + 9.0;
+    let label = truncate_text(
+        frame,
+        Font::ui(app.fonts.ui),
+        t!("agents-launch"),
+        (rect.right() - 10.0 - x).max(0.0),
+    );
+    crate::view::ui_text(frame, app, x, rect, &label, color, clip);
     app.hits.agents.push((rect.intersect(clip), target));
 }
 

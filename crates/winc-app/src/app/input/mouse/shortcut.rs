@@ -44,7 +44,7 @@ impl App {
         let diff = !text && self.over_diff_view(x, y);
         let mut context = if text || diff {
             Context::Editor
-        } else if self.terminal_view().contains(x, y) {
+        } else if self.terminal_view().contains(x, y) && !self.over_chat(x, y) {
             Context::Terminal
         } else {
             Context::Other

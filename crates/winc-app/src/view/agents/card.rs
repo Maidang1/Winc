@@ -39,9 +39,53 @@ pub(in crate::view) fn draw_crumb(app: &mut App, frame: &mut Frame<'_>, front: b
     }
 }
 
+/// 「对话 / 终端」分段控件，右端在 `right`；返回它的左端。不支持对话的 agent 不显示。
+fn draw_view_toggle(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    bar: Rect,
+    right: f32,
+    address: &str,
+) -> f32 {
+    let id = app.editor.active().map(|doc| doc.id);
+    // 已退出会话的输出标签没有终端可切。
+    let attached = id.is_some_and(|id| app.agent_address_for_doc(id).is_some());
+    if !attached || !app.chat_supported(address) {
+        return right;
+    }
+    let chat = id.is_some_and(|id| app.chat_address(id).is_some());
+    let p = std::sync::Arc::clone(&app.palette);
+    let font = Font::ui(app.fonts.ui_small);
+    let labels = [
+        winc_i18n::t!("agents-view-chat"),
+        winc_i18n::t!("agents-view-terminal"),
+    ];
+    let widths = labels.map(|text| frame.measure(font, text).ceil() + 18.0);
+    let total = widths[0] + widths[1] + 4.0;
+    if right - total < bar.x + 80.0 {
+        return right;
+    }
+    let track = Rect::new(right - total, bar.y + (bar.h - 24.0) / 2.0, total, 24.0);
+    let first = Rect::new(track.x + 2.0, track.y + 2.0, widths[0], track.h - 4.0);
+    let second = Rect::new(first.right(), first.y, widths[1], first.h);
+    let slot = if chat { first } else { second };
+    crate::view::controls::segment_track(frame, &p, track, p.editor_bg, Some(slot), bar);
+    for (rect, text, to_chat) in [(first, labels[0], true), (second, labels[1], false)] {
+        let target = AgentTarget::SessionView {
+            address: address.to_owned(),
+            chat: to_chat,
+        };
+        let on = to_chat == chat || app.pointer.hover == Hover::Agent(target.key());
+        let color = if on { p.text } else { p.text_muted };
+        crate::view::ui_text_small(frame, app, rect.x + 9.0, rect, text, color, bar);
+        app.hits.agents.push((rect, target));
+    }
+    track.x
+}
+
 /// 会话的路径行：上级 / 自己 · 状态 · 用时，右端是「⋯」菜单。
 fn draw_session(app: &mut App, frame: &mut Frame<'_>, bar: Rect, address: &str) {
-    let p = &*app.palette;
+    let p = &*std::sync::Arc::clone(&app.palette);
     let chrome = WorkbenchChrome::of(p);
     let (names, state, elapsed) = {
         let hub = app.agents_hub();
@@ -70,8 +114,9 @@ fn draw_session(app: &mut App, frame: &mut Frame<'_>, bar: Rect, address: &str) 
     icons::more(frame, crate::view::center(more), color, bar);
     app.hits.agents.push((more, target));
 
+    let end = draw_view_toggle(app, frame, bar, more.x - 8.0, address);
     let font = Font::ui(app.fonts.ui_small);
-    let clip = Rect::new(bar.x, bar.y, (more.x - 8.0 - bar.x).max(0.0), bar.h);
+    let clip = Rect::new(bar.x, bar.y, (end - 8.0 - bar.x).max(0.0), bar.h);
     let mut x = bar.x + PAD;
     let last = names.len().saturating_sub(1);
     for (i, name) in names.iter().enumerate() {

@@ -1,6 +1,7 @@
 //! 工作台外壳、侧栏列表、路径行与内置 SVG 图标绘制。
 
 pub(crate) mod card;
+pub(in crate::view) mod chat;
 pub(crate) mod shell;
 pub(crate) mod sidebar;
 
@@ -344,7 +345,9 @@ pub(in crate::view) fn draw_editor_agent(app: &mut crate::app::App, frame: &mut 
     if !app.editor.active().is_some_and(|doc| doc.terminal) {
         return false;
     }
-    super::terminal::draw_editor_terminal(app, frame);
+    if !chat::draw(app, frame) {
+        super::terminal::draw_editor_terminal(app, frame);
+    }
     true
 }
 

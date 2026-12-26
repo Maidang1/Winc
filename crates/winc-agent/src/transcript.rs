@@ -1,0 +1,987 @@
+//! 从 agent 自己写的会话文件读取对话，供聊天视图显示。
+//!
+//! 支持的 agent 见 [`ChatAgent`]。会话的查找在 [`Places::locate`]，内容由 [`Transcript`] 读取：
+//! 多数 agent 逐行追加 JSON，OpenCode 和 Antigravity 的一部分内容在 SQLite 数据库里。
+//!
+//! Claude Code 在 `<配置目录>/sessions/<pid>.json` 记下每个进程现在的会话编号（`/clear`、`/resume`
+//! 之后随之改变），对话本身逐行追加在 `<配置目录>/projects/<目录>/<会话编号>.jsonl`。只按前台进程的
+//! pid 对应会话，不按目录猜：同一目录可能有几个 Claude，显示别人的对话比不显示更糟。
+//!
+//! 这些文件都是各 agent 的内部格式：不认识的行和字段一律跳过。
+
+mod database;
+mod formats;
+mod locate;
+mod process;
+
+use std::collections::{HashMap, VecDeque};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use winc_config::Json;
+
+pub use locate::{Found, Front, Places, Session};
+
+/// 能显示成对话的 agent。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChatAgent {
+    /// Claude Code。
+    Claude,
+    /// Codex。
+    Codex,
+    /// Antigravity（`agy`）。
+    Antigravity,
+    /// pi。
+    Pi,
+    /// oh-my-pi，会话格式与 pi 相同。
+    Omp,
+    /// `OpenCode`。
+    OpenCode,
+    /// Grok Build。
+    Grok,
+}
+
+impl ChatAgent {
+    /// 全部支持的 agent。
+    pub const ALL: [Self; 7] = [
+        Self::Claude,
+        Self::Codex,
+        Self::Antigravity,
+        Self::Pi,
+        Self::Omp,
+        Self::OpenCode,
+        Self::Grok,
+    ];
+
+    /// 界面上显示的名称。
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity",
+            Self::Pi => "pi",
+            Self::Omp => "omp",
+            Self::OpenCode => "OpenCode",
+            Self::Grok => "Grok",
+        }
+    }
+
+    /// 它的程序名，小写。
+    #[must_use]
+    pub fn programs(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude => &["claude", "claude-code"],
+            Self::Codex => &["codex"],
+            Self::Antigravity => &["antigravity", "agy", "antigravity-cli"],
+            Self::Pi => &["pi"],
+            Self::Omp => &["omp"],
+            Self::OpenCode => &["opencode"],
+            Self::Grok => &["grok"],
+        }
+    }
+
+    /// 程序名 `name`（小写，不带路径）对应的 agent。
+    #[must_use]
+    pub fn from_program(name: &str) -> Option<Self> {
+        (Self::ALL.into_iter()).find(|agent| agent.programs().contains(&name))
+    }
+}
+
+/// 首次打开时最多从文件末尾读取的字节数：很长的会话只显示最近的部分。
+const TAIL_BYTES: u64 = 4 << 20;
+
+/// 工具调用的进展。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolState {
+    /// 还没有结果。
+    Running,
+    /// 已完成。
+    Done,
+    /// 失败或被拒绝。
+    Failed,
+}
+
+/// 会话中读出的模型、思考强度、授权模式和上下文用量。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TranscriptMeta {
+    /// 当前模型标识（原始字符串，界面用 [`format_model_name`] 缩短）。
+    pub model: Option<String>,
+    /// 思考/推理强度（如 `low`、`medium`、`high`、`xhigh`、`max`、`off`）。
+    pub effort: Option<String>,
+    /// 授权模式（如 `default`、`acceptEdits`、`plan`、`auto`、`bypassPermissions`、`never`）。
+    pub permission: Option<String>,
+    /// 最近一轮的上下文 token 数。
+    pub context_tokens: Option<u64>,
+    /// 已知的上下文窗口上限（token）。
+    pub context_window: Option<u64>,
+}
+
+/// 把原始模型标识整理成适合放在工具栏上的短名称。
+#[must_use]
+pub fn format_model_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let name = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    let mut name = name.to_owned();
+    for suffix in ["-xhigh", "-high", "-medium", "-low", "-thinking"] {
+        if let Some(stem) = name.strip_suffix(suffix)
+            && !stem.is_empty()
+        {
+            name = stem.to_owned();
+            break;
+        }
+    }
+    // 去掉末尾 `-YYYYMMDD` 日期。
+    if name.len() > 9 {
+        let split = name.len() - 9;
+        if name.as_bytes()[split] == b'-' && name[split + 1..].bytes().all(|b| b.is_ascii_digit()) {
+            name.truncate(split);
+        }
+    }
+    let lower = name.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("claude-") {
+        let parts: Vec<&str> = rest.split('-').collect();
+        if let Some((family, version)) = parts.split_first()
+            && matches!(*family, "opus" | "sonnet" | "haiku")
+        {
+            let mut chars = family.chars();
+            let title = chars.next().map_or_else(String::new, |c| {
+                c.to_uppercase().to_string() + chars.as_str()
+            });
+            if version.is_empty() {
+                return title;
+            }
+            return format!("{title} {}", version.join("."));
+        }
+    }
+    if let Some(rest) = lower.strip_prefix("gemini-") {
+        let parts: Vec<String> = rest
+            .split('-')
+            .map(|p| {
+                let mut chars = p.chars();
+                chars.next().map_or_else(String::new, |c| {
+                    c.to_uppercase().to_string() + chars.as_str()
+                })
+            })
+            .collect();
+        return format!("Gemini {}", parts.join(" "));
+    }
+    if let Some(rest) = lower.strip_prefix("gpt-") {
+        return format!("GPT-{rest}");
+    }
+    if let Some(rest) = lower.strip_prefix("deepseek-") {
+        let parts: Vec<String> = rest
+            .split('-')
+            .map(|p| {
+                if p.starts_with('v') && p[1..].bytes().any(|b| b.is_ascii_digit()) {
+                    p.to_owned()
+                } else {
+                    let mut chars = p.chars();
+                    chars.next().map_or_else(String::new, |c| {
+                        c.to_uppercase().to_string() + chars.as_str()
+                    })
+                }
+            })
+            .collect();
+        return format!("DeepSeek {}", parts.join(" "));
+    }
+    name
+}
+
+/// 把 token 数格式化成短文字（如 `850`、`1.5k`、`320k`、`1.2M`）。
+#[must_use]
+pub fn format_tokens(tokens: u64) -> String {
+    if tokens < 1_000 {
+        return tokens.to_string();
+    }
+    if tokens < 10_000 {
+        let text = format!("{:.1}", tokens as f64 / 1_000.0);
+        return format!("{}k", text.trim_end_matches(".0"));
+    }
+    if tokens < 1_000_000 {
+        return format!("{}k", (tokens + 500) / 1_000);
+    }
+    let text = format!("{:.1}", tokens as f64 / 1_000_000.0);
+    format!("{}M", text.trim_end_matches(".0"))
+}
+
+/// 对话中的一项。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatItem {
+    /// 用户发出的消息或斜杠命令。
+    User(String),
+    /// agent 的回复（Markdown）。
+    Assistant(String),
+    /// agent 的思考过程（折叠显示）。
+    Thinking(String),
+    /// 一次工具调用。
+    Tool {
+        /// 工具名，例如 `Bash`。
+        name: String,
+        /// 参数摘要：命令、路径等，只有一行。
+        detail: String,
+        /// 进展。
+        state: ToolState,
+    },
+    /// 用户中断了 agent。
+    Interrupted,
+    /// 上下文在此处压缩过。
+    Compacted,
+    /// agent 报告的错误，例如请求失败。
+    Error(String),
+}
+
+/// 返回 Claude Code 可能使用的配置目录：`CLAUDE_CONFIG_DIR` 和 `~/.claude`。
+#[must_use]
+pub fn claude_config_dirs() -> Vec<PathBuf> {
+    let custom = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from);
+    let home = std::env::home_dir().map(|home| home.join(".claude"));
+    let mut dirs: Vec<PathBuf> = custom.into_iter().chain(home).collect();
+    dirs.dedup();
+    dirs
+}
+
+/// 会话编号用来拼文件名，只接受字母、数字、`-` 和 `_`。
+fn valid_session(id: &str) -> bool {
+    id.len() >= 8 && (id.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// 返回进程 `pid` 现在的 Claude 会话编号。
+#[must_use]
+pub fn claude_session(config_dirs: &[PathBuf], pid: u32) -> Option<String> {
+    config_dirs.iter().find_map(|dir| {
+        let text =
+            std::fs::read_to_string(dir.join("sessions").join(format!("{pid}.json"))).ok()?;
+        let json = Json::parse(&text).or_else(|| Json::parse(first_object(&text)?))?;
+        let id = json.get("sessionId")?.as_str()?;
+        valid_session(id).then(|| id.to_owned())
+    })
+}
+
+/// 返回 `text` 中第一个完整的 JSON 对象。
+///
+/// Claude Code 原地重写会话文件，较短的内容可能盖不住较长的旧内容，末尾留下几个多余的字节。
+fn first_object(text: &str) -> Option<&str> {
+    let start = text.find('{')?;
+    let (mut depth, mut quoted, mut escaped) = (0usize, false, false);
+    for (i, b) in text.bytes().enumerate().skip(start) {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&text[start..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 查找会话 `id` 的对话文件：先看工作目录 `cwd` 对应的文件夹，再看其余文件夹。
+#[must_use]
+pub fn claude_transcript(config_dirs: &[PathBuf], id: &str, cwd: &Path) -> Option<PathBuf> {
+    if !valid_session(id) {
+        return None;
+    }
+    let file = format!("{id}.jsonl");
+    let folder: String = (cwd.to_string_lossy().chars())
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let direct = (config_dirs.iter())
+        .map(|dir| dir.join("projects").join(&folder).join(&file))
+        .find(|path| path.is_file());
+    direct.or_else(|| {
+        (config_dirs.iter())
+            .filter_map(|dir| std::fs::read_dir(dir.join("projects")).ok())
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join(&file))
+            .find(|path| path.is_file())
+    })
+}
+
+/// 一份正在读取的对话。
+///
+/// [`Transcript::poll`] 每次只读新增的完整行；各项用 [`Arc`] 保存，没有变化的项指针不变，
+/// 界面据此沿用排好的版。
+#[derive(Debug)]
+pub struct Transcript {
+    session: Session,
+    /// 内容在数据库里时的连接。
+    database: Option<database::Database>,
+    /// 下次从这里读起，总在一行的开头。
+    offset: u64,
+    /// 开头还有没读取的部分。
+    truncated: bool,
+    items: Vec<Arc<ChatItem>>,
+    /// 最近读出的会话元数据。
+    meta: TranscriptMeta,
+    /// 还没有结果的工具调用：编号 → 在 `items` 中的下标。
+    running: HashMap<String, usize>,
+    /// Antigravity 的调用没有编号，结果按先后对应最近一次回复里的调用。
+    waiting: VecDeque<usize>,
+    /// Antigravity 各步的编号和它之前的项数；编号变小说明回退过。
+    steps: Vec<(i64, usize)>,
+}
+
+impl Transcript {
+    /// 打开会话 `session`，先不读取内容。
+    #[must_use]
+    pub fn new(session: Session) -> Self {
+        Self {
+            database: database::Database::of(&session),
+            session,
+            offset: 0,
+            truncated: false,
+            items: Vec::new(),
+            meta: TranscriptMeta::default(),
+            running: HashMap::new(),
+            waiting: VecDeque::new(),
+            steps: Vec::new(),
+        }
+    }
+
+    /// 正在读取的会话。
+    #[must_use]
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// 到目前为止的各项，最早的在前。
+    #[must_use]
+    pub fn items(&self) -> &[Arc<ChatItem>] {
+        &self.items
+    }
+
+    /// 较早的内容是否因为文件太长没有读取。
+    #[must_use]
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    /// 会话当前的模型、思考强度、授权模式和上下文用量。
+    #[must_use]
+    pub fn meta(&self) -> &TranscriptMeta {
+        &self.meta
+    }
+
+    /// 读取新增的内容，返回 [`Transcript::items`] 是否变化。文件变短时从头重新读取。
+    ///
+    /// # Errors
+    ///
+    /// 文件无法打开或读取时返回错误，已读取的内容保持不变。
+    pub fn poll(&mut self) -> io::Result<bool> {
+        if self.database.is_some() {
+            return self.poll_database();
+        }
+        self.poll_tail(TAIL_BYTES)
+    }
+
+    /// 数据库有变化时重新读取，与原来相同的项沿用原来的指针。
+    fn poll_database(&mut self) -> io::Result<bool> {
+        let Some(database) = &mut self.database else {
+            return Ok(false);
+        };
+        let Some(read) = database.poll(&self.session)? else {
+            return Ok(false);
+        };
+        let mut fresh = Self {
+            truncated: read.truncated,
+            ..Self::new(Session {
+                // 只借用解析的部分，不需要再连接数据库。
+                path: PathBuf::new(),
+                ..self.session.clone()
+            })
+        };
+        for entry in read.entries {
+            fresh.read_stored(entry);
+        }
+        // 只读取最近的一段时，开头的项会逐渐移出去。
+        let shift = (fresh.items.first())
+            .and_then(|first| self.items.iter().position(|old| old == first))
+            .unwrap_or(0);
+        for (new, old) in fresh.items.iter_mut().zip(self.items.iter().skip(shift)) {
+            if new == old {
+                *new = Arc::clone(old);
+            }
+        }
+        let meta_changed = self.meta != fresh.meta;
+        let changed = meta_changed
+            || fresh.items.len() != self.items.len()
+            || (fresh.items.iter().zip(&self.items)).any(|(a, b)| !Arc::ptr_eq(a, b));
+        self.items = fresh.items;
+        self.meta = fresh.meta;
+        self.truncated = fresh.truncated;
+        Ok(changed)
+    }
+
+    fn poll_tail(&mut self, tail: u64) -> io::Result<bool> {
+        let mut file = File::open(&self.session.path)?;
+        let len = file.metadata()?.len();
+        let mut changed = false;
+        if len < self.offset {
+            changed = !self.items.is_empty();
+            *self = Self::new(self.session.clone());
+        }
+        if len == self.offset {
+            return Ok(changed);
+        }
+        // 从中间读起时多读一个字节：它是换行时，读到的第一行就是完整的。
+        let skip = self.offset == 0 && len > tail;
+        let from = if skip { len - tail - 1 } else { self.offset };
+        file.seek(SeekFrom::Start(from))?;
+        let mut bytes = Vec::new();
+        file.take(len - from).read_to_end(&mut bytes)?;
+        let start = if skip {
+            match bytes.iter().position(|&b| b == b'\n') {
+                Some(at) => at + 1,
+                None => return Ok(changed),
+            }
+        } else {
+            0
+        };
+        // 最后一行可能还没写完，留到下次。
+        let Some(end) = bytes.iter().rposition(|&b| b == b'\n') else {
+            return Ok(changed);
+        };
+        self.truncated |= skip;
+        if self.offset == 0 && !skip && self.session.agent == ChatAgent::Antigravity {
+            self.read_history(bytes.get(..end).unwrap_or_default());
+        }
+        self.offset = from + end as u64 + 1;
+        for line in bytes
+            .get(start..end)
+            .unwrap_or_default()
+            .split(|&b| b == b'\n')
+        {
+            if let Ok(line) = std::str::from_utf8(line)
+                && let Some(json) = Json::parse(line)
+            {
+                changed |= self.read_entry(&json);
+            }
+        }
+        Ok(changed)
+    }
+
+    /// 处理一行；返回是否增加或改变了某一项。
+    fn read_entry(&mut self, entry: &Json) -> bool {
+        match self.session.agent {
+            ChatAgent::Claude => self.read_claude(entry),
+            ChatAgent::Codex => self.read_codex(entry),
+            ChatAgent::Pi | ChatAgent::Omp => self.read_pi(entry),
+            ChatAgent::Grok => self.read_grok(entry),
+            ChatAgent::Antigravity => self.read_step(formats::Step::parse(entry)),
+            // 内容在数据库里，见 `read_stored`。
+            ChatAgent::OpenCode => false,
+        }
+    }
+
+    fn read_claude(&mut self, entry: &Json) -> bool {
+        let flag = |key: &str| entry.get(key).and_then(Json::as_bool) == Some(true);
+        let mut meta_changed = self.read_claude_meta(entry);
+        // 子 agent 的对话、写给模型的附加说明不属于对话。
+        if flag("isSidechain") || flag("isMeta") && entry.get("subtype").is_none() {
+            return meta_changed;
+        }
+        let content = entry.get("message").and_then(|m| m.get("content"));
+        let item_changed = match entry.get("type").and_then(Json::as_str) {
+            Some("user") if !flag("isCompactSummary") => match content {
+                Some(Json::String(text)) => self.push_user(text),
+                Some(Json::Array(blocks)) => {
+                    let mut changed = false;
+                    let mut images = 0usize;
+                    let mut said_text = false;
+                    for block in blocks {
+                        changed |= match block.get("type").and_then(Json::as_str) {
+                            Some("text") => {
+                                let ok = (block.get("text").and_then(Json::as_str))
+                                    .is_some_and(|text| self.push_user(text));
+                                said_text |= ok;
+                                ok
+                            }
+                            Some("image") => {
+                                images += 1;
+                                false
+                            }
+                            Some("tool_result") => self.finish_tool(block),
+                            _ => false,
+                        };
+                    }
+                    if images > 0 && !said_text {
+                        let label = if images == 1 {
+                            "[image]".to_owned()
+                        } else {
+                            format!("[{images} images]")
+                        };
+                        changed |= self.push(ChatItem::User(label));
+                    }
+                    changed
+                }
+                _ => false,
+            },
+            Some("assistant") => {
+                let mut changed = false;
+                for block in content.and_then(Json::as_array).unwrap_or_default() {
+                    changed |= self.read_reply(block);
+                }
+                changed
+            }
+            // agent 忙时发出的消息在它读到时记成附件。
+            Some("attachment") => {
+                let queued = entry.get("attachment").filter(|a| {
+                    a.get("type").and_then(Json::as_str) == Some("queued_command")
+                        && a.get("commandMode").and_then(Json::as_str) == Some("prompt")
+                });
+                (queued.and_then(|a| a.get("prompt")).and_then(Json::as_str))
+                    .is_some_and(|text| self.push_user(text))
+            }
+            Some("system")
+                if entry.get("subtype").and_then(Json::as_str) == Some("compact_boundary") =>
+            {
+                meta_changed |= self.meta.context_tokens.take().is_some();
+                self.push(ChatItem::Compacted)
+            }
+            _ => false,
+        };
+        meta_changed || item_changed
+    }
+
+    fn read_claude_meta(&mut self, entry: &Json) -> bool {
+        let mut changed = false;
+        let effort = entry
+            .get("perTurnEffort")
+            .or_else(|| entry.get("effort"))
+            .and_then(Json::as_str)
+            .filter(|s| !s.trim().is_empty());
+        if let Some(effort) = effort {
+            changed |= set_opt(&mut self.meta.effort, effort);
+        }
+        if let Some(mode) = entry
+            .get("permissionMode")
+            .and_then(Json::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            changed |= set_opt(&mut self.meta.permission, mode);
+        }
+        let message = entry.get("message");
+        let model = entry
+            .get("requestedModel")
+            .or_else(|| message.and_then(|m| m.get("model")))
+            .and_then(Json::as_str)
+            .filter(|s| !s.trim().is_empty() && *s != "<synthetic>");
+        if let Some(model) = model {
+            changed |= set_opt(&mut self.meta.model, model);
+        }
+        if let Some(usage) = message.and_then(|m| m.get("usage")) {
+            let num = |k: &str| {
+                usage
+                    .get(k)
+                    .and_then(Json::as_number)
+                    .filter(|&v| v > 0.0)
+                    .map_or(0, |v| v as u64)
+            };
+            let total = num("input_tokens")
+                + num("cache_creation_input_tokens")
+                + num("cache_read_input_tokens");
+            if total > 0 {
+                changed |= set_u64(&mut self.meta.context_tokens, total);
+            }
+        }
+        changed
+    }
+
+    fn push(&mut self, item: ChatItem) -> bool {
+        self.items.push(Arc::new(item));
+        true
+    }
+
+    fn push_user(&mut self, text: &str) -> bool {
+        match user_item(text) {
+            Some(item) => self.push(item),
+            None => false,
+        }
+    }
+
+    fn push_thinking(&mut self, text: &str) -> bool {
+        let text = text.trim();
+        !text.is_empty() && self.push(ChatItem::Thinking(text.to_owned()))
+    }
+
+    fn read_reply(&mut self, block: &Json) -> bool {
+        match block.get("type").and_then(Json::as_str) {
+            Some("thinking") => self.push_thinking(
+                block
+                    .get("thinking")
+                    .and_then(Json::as_str)
+                    .unwrap_or_default(),
+            ),
+            Some("text") => {
+                self.push_reply(block.get("text").and_then(Json::as_str).unwrap_or_default())
+            }
+            Some("tool_use") => {
+                let name = block.get("name").and_then(Json::as_str).unwrap_or("?");
+                let id = block.get("id").and_then(Json::as_str).unwrap_or_default();
+                self.start_tool(id, name, tool_detail(block.get("input")))
+            }
+            _ => false,
+        }
+    }
+
+    fn finish_tool(&mut self, block: &Json) -> bool {
+        let id = block.get("tool_use_id").and_then(Json::as_str);
+        let failed = block.get("is_error").and_then(Json::as_bool) == Some(true);
+        self.end_tool(id.unwrap_or_default(), failed)
+    }
+
+    /// 增加一次编号为 `id` 的工具调用。
+    fn start_tool(&mut self, id: &str, name: &str, detail: String) -> bool {
+        if !id.is_empty() {
+            self.running.insert(id.to_owned(), self.items.len());
+        }
+        self.push(ChatItem::Tool {
+            name: name.to_owned(),
+            detail,
+            state: ToolState::Running,
+        })
+    }
+
+    /// 编号为 `id` 的工具调用有了结果。
+    fn end_tool(&mut self, id: &str, failed: bool) -> bool {
+        (self.running.remove(id)).is_some_and(|at| self.settle_tool(at, failed))
+    }
+
+    fn settle_tool(&mut self, at: usize, failed: bool) -> bool {
+        let Some(slot) = self.items.get_mut(at) else {
+            return false;
+        };
+        if let ChatItem::Tool { state, .. } = Arc::make_mut(slot) {
+            *state = if failed {
+                ToolState::Failed
+            } else {
+                ToolState::Done
+            };
+        }
+        true
+    }
+
+    /// 增加一条回复；`text` 为空时不增加。
+    fn push_reply(&mut self, text: &str) -> bool {
+        let text = text.trim();
+        !text.is_empty() && self.push(ChatItem::Assistant(text.to_owned()))
+    }
+}
+
+fn set_opt(slot: &mut Option<String>, value: &str) -> bool {
+    if slot.as_deref() == Some(value) {
+        return false;
+    }
+    *slot = Some(value.to_owned());
+    true
+}
+
+fn set_u64(slot: &mut Option<u64>, value: u64) -> bool {
+    if *slot == Some(value) {
+        return false;
+    }
+    *slot = Some(value);
+    true
+}
+
+/// 把用户一方的一段文字变成对话中的一项；由 Claude Code 自动写入的内容返回 `None`。
+fn user_item(text: &str) -> Option<ChatItem> {
+    let text = without_reminders(text);
+    let text = text.trim();
+    if text.starts_with("[Request interrupted") {
+        return Some(ChatItem::Interrupted);
+    }
+    // 斜杠命令记成 `<command-name>/x</command-name>…<command-args>…</command-args>`，两个标签的
+    // 先后不固定。
+    if text.starts_with("<command-") {
+        let name = tag(text, "command-name")?.trim();
+        let args = tag(text, "command-args").unwrap_or_default().trim();
+        return Some(ChatItem::User(format!("{name} {args}").trim().to_owned()));
+    }
+    let automatic = ["<local-command-", "<task-notification", "<bash-"];
+    if text.is_empty() || automatic.iter().any(|t| text.starts_with(t)) {
+        return None;
+    }
+    Some(ChatItem::User(text.to_owned()))
+}
+
+/// 返回 `<name>` 与 `</name>` 之间的文字。
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let (_, rest) = text.split_once(&format!("<{name}>"))?;
+    Some(rest.split_once(&format!("</{name}>"))?.0)
+}
+
+/// 去掉 Claude Code 附在消息里的 `<system-reminder>` 段落。
+fn without_reminders(text: &str) -> String {
+    const OPEN: &str = "<system-reminder>";
+    const CLOSE: &str = "</system-reminder>";
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(OPEN) {
+        let Some(len) = rest[start..].find(CLOSE) else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        rest = &rest[start + len + CLOSE.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 工具参数中最能说明它在做什么的一项，只取一行。
+fn tool_detail(input: Option<&Json>) -> String {
+    const KEYS: &[&str] = &[
+        "description",
+        "file_path",
+        "notebook_path",
+        "command",
+        "pattern",
+        "path",
+        "url",
+        "query",
+        "skill",
+        "prompt",
+    ];
+    let value = input.and_then(|input| {
+        (KEYS.iter())
+            .filter_map(|key| input.get(key)?.as_str())
+            .find(|value| !value.trim().is_empty())
+    });
+    one_line(value.unwrap_or_default())
+}
+
+/// `text` 的第一行，太长时截短。
+fn one_line(text: &str) -> String {
+    let line = text.trim().lines().next();
+    line.unwrap_or_default().chars().take(200).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    pub(super) struct TempDir(pub(super) PathBuf);
+
+    impl TempDir {
+        pub(super) fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("winc-chat-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn append(path: &Path, text: &str) {
+        let mut file = File::options()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+
+    pub(super) fn items(t: &Transcript) -> Vec<ChatItem> {
+        t.items().iter().map(|i| (**i).clone()).collect()
+    }
+
+    fn claude_file(path: PathBuf) -> Session {
+        Session {
+            agent: ChatAgent::Claude,
+            id: "aaaa-1111".into(),
+            path,
+        }
+    }
+
+    pub(super) fn user(text: &str) -> ChatItem {
+        ChatItem::User(text.into())
+    }
+
+    #[test]
+    fn session_follows_the_pid_and_survives_a_torn_file() {
+        let dir = TempDir::new("session");
+        let sessions = dir.0.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let dirs = [dir.0.clone()];
+        let file = sessions.join("42.json");
+        std::fs::write(
+            &file,
+            r#"{"pid":42,"sessionId":"aaaa-1111","name":"a } \" b"}"#,
+        )
+        .unwrap();
+        assert_eq!(claude_session(&dirs, 42).as_deref(), Some("aaaa-1111"));
+        assert_eq!(claude_session(&dirs, 43), None);
+        // `/clear` 之后换了会话，旧内容的末尾还留在文件里。
+        std::fs::write(&file, r#"{"sessionId":"bbbb-2222","name":"}"}"}}"#).unwrap();
+        assert_eq!(claude_session(&dirs, 42).as_deref(), Some("bbbb-2222"));
+        // 编号会拼进路径，不接受别的字符。
+        std::fs::write(&file, r#"{"sessionId":"../../etc/passwd"}"#).unwrap();
+        assert_eq!(claude_session(&dirs, 42), None);
+    }
+
+    #[test]
+    fn transcript_is_found_by_folder_or_by_scanning() {
+        let dir = TempDir::new("find");
+        let dirs = [dir.0.clone()];
+        let folder = dir.0.join("projects/-Users-me-my-app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("aaaa-1111.jsonl");
+        std::fs::write(&file, "").unwrap();
+        let found = |cwd: &str| claude_transcript(&dirs, "aaaa-1111", Path::new(cwd));
+        assert_eq!(found("/Users/me/my.app"), Some(file.clone()));
+        assert_eq!(found("/elsewhere"), Some(file));
+        assert_eq!(claude_transcript(&dirs, "cccc-3333", Path::new("/")), None);
+    }
+
+    #[test]
+    fn reads_only_the_conversation() {
+        let dir = TempDir::new("parse");
+        let path = dir.0.join("a.jsonl");
+        let lines = [
+            r#"{"type":"user","message":{"content":"你好<system-reminder>x</system-reminder>"}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"content":"附加说明"}}"#,
+            r#"{"type":"user","isSidechain":true,"message":{"content":"子 agent"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/review</command-name><command-args>12</command-args>"}}"#,
+            r#"{"type":"user","message":{"content":"<local-command-stdout>ok</local-command-stdout>"}}"#,
+            r#"{"type":"user","message":{"content":"<task-notification>done</task-notification>"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"嗯"},{"type":"text","text":"**好**"}]}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","prompt":"再快点"}}"#,
+            r#"{"type":"system","subtype":"compact_boundary","isMeta":false}"#,
+            r#"{"type":"user","isCompactSummary":true,"message":{"content":"摘要"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+            "不是 JSON",
+        ];
+        append(&path, &(lines.join("\n") + "\n"));
+        let mut t = Transcript::new(claude_file(path));
+        assert!(t.poll().unwrap());
+        let expected = [
+            user("你好"),
+            user("/review 12"),
+            ChatItem::Thinking("嗯".into()),
+            ChatItem::Assistant("**好**".into()),
+            user("再快点"),
+            ChatItem::Compacted,
+            ChatItem::Interrupted,
+        ];
+        assert_eq!(items(&t), expected);
+        assert!(!t.poll().unwrap());
+    }
+
+    #[test]
+    fn follows_appends_and_updates_tools_in_place() {
+        let dir = TempDir::new("append");
+        let path = dir.0.join("a.jsonl");
+        append(
+            &path,
+            "{\"type\":\"user\",\"message\":{\"content\":\"跑测试\"}}\n",
+        );
+        let mut t = Transcript::new(claude_file(path.clone()));
+        assert!(t.poll().unwrap());
+        let first = Arc::clone(&t.items()[0]);
+
+        // 写了一半的行等写完再读。
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo test\n-q"}}]}}"#;
+        let (head, tail) = call.split_at(40);
+        append(&path, head);
+        assert!(!t.poll().unwrap());
+        append(&path, &format!("{tail}\n"));
+        assert!(t.poll().unwrap());
+        let tool = |state| ChatItem::Tool {
+            name: "Bash".into(),
+            detail: "cargo test".into(),
+            state,
+        };
+        assert_eq!(items(&t), [user("跑测试"), tool(ToolState::Running)]);
+
+        append(
+            &path,
+            "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"is_error\":true}]}}\n",
+        );
+        assert!(t.poll().unwrap());
+        assert_eq!(items(&t)[1], tool(ToolState::Failed));
+        assert!(Arc::ptr_eq(&first, &t.items()[0]));
+
+        // 文件被换成更短的：从头读。
+        std::fs::write(
+            &path,
+            "{\"type\":\"user\",\"message\":{\"content\":\"新\"}}\n",
+        )
+        .unwrap();
+        assert!(t.poll().unwrap());
+        assert_eq!(items(&t), [user("新")]);
+    }
+
+    #[test]
+    fn long_files_start_from_a_whole_line_near_the_end() {
+        let dir = TempDir::new("tail");
+        let path = dir.0.join("a.jsonl");
+        let line =
+            |n: usize| format!("{{\"type\":\"user\",\"message\":{{\"content\":\"第 {n} 条\"}}}}\n");
+        for n in 0..5 {
+            append(&path, &line(n));
+        }
+        let size = line(0).len() as u64;
+        for (tail, first) in [(size * 2, 3), (size * 2 + 5, 3), (size * 2 - 5, 4)] {
+            let mut t = Transcript::new(claude_file(path.clone()));
+            assert!(t.poll_tail(tail).unwrap());
+            assert!(t.truncated());
+            assert_eq!(items(&t)[0], user(&format!("第 {first} 条")), "tail {tail}");
+        }
+    }
+
+    #[test]
+    fn claude_meta_usage_and_image_only_messages() {
+        let dir = TempDir::new("claude-meta");
+        let path = dir.0.join("a.jsonl");
+        let lines = [
+            r#"{"type":"user","permissionMode":"auto","effort":"high","message":{"content":[{"type":"image","source":{}}]}}"#,
+            r#"{"type":"assistant","requestedModel":"claude-opus-4-6","message":{"model":"<synthetic>","usage":{"input_tokens":1000,"cache_creation_input_tokens":2000,"cache_read_input_tokens":317000},"content":[{"type":"text","text":"看了"}]}}"#,
+        ];
+        append(&path, &(lines.join("\n") + "\n"));
+        let mut t = Transcript::new(claude_file(path.clone()));
+        assert!(t.poll().unwrap());
+        assert_eq!(
+            items(&t),
+            [user("[image]"), ChatItem::Assistant("看了".into())]
+        );
+        assert_eq!(
+            t.meta(),
+            &TranscriptMeta {
+                model: Some("claude-opus-4-6".into()),
+                effort: Some("high".into()),
+                permission: Some("auto".into()),
+                context_tokens: Some(320_000),
+                context_window: None,
+            }
+        );
+        // 压缩后清空上下文 token 计数。
+        append(
+            &path,
+            "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
+        );
+        assert!(t.poll().unwrap());
+        assert_eq!(t.meta().context_tokens, None);
+    }
+}

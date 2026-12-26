@@ -1243,6 +1243,38 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 T::Settings => winc_keymap::Action::Settings.title().to_owned(),
                 T::OpenFolder => t!("agents-add-space").to_owned(),
                 T::LaunchMenu => t!("agents-launch").to_owned(),
+                T::Chat { address, part } => {
+                    use crate::app::agents::chat::ChatPart as P;
+                    match part {
+                        P::Expand => {
+                            let expanded = app
+                                .agents
+                                .chat
+                                .views
+                                .get(address)
+                                .is_some_and(|v| v.expanded);
+                            if expanded {
+                                t!("agents-chat-shrink").to_owned()
+                            } else {
+                                t!("agents-chat-expand").to_owned()
+                            }
+                        }
+                        P::Attach => t!("agents-chat-attach").to_owned(),
+                        P::RemoveAttachment(_) => t!("agents-chat-remove-attachment").to_owned(),
+                        P::Commands => t!("agents-chat-commands").to_owned(),
+                        P::History => t!("agents-chat-history").to_owned(),
+                        P::ModelMenu => t!("agents-chat-model").to_owned(),
+                        P::EffortMenu => t!("agents-chat-effort").to_owned(),
+                        P::PermissionMenu => t!("agents-chat-perm-cycle").to_owned(),
+                        P::ContextMenu => t!("agents-chat-context").to_owned(),
+                        P::QuickActions => t!("agents-chat-quick-actions").to_owned(),
+                        P::Copy(_) => t!("agents-chat-copy").to_owned(),
+                        P::CopyCode(..) => t!("agents-chat-copy-code").to_owned(),
+                        P::Stop => t!("agents-chat-stop").to_owned(),
+                        P::Latest => t!("agents-chat-latest").to_owned(),
+                        _ => return None,
+                    }
+                }
                 T::Overview | T::Workspace(_) | T::HcWorkspace(_) | T::Machine(_) => {
                     let spaces = app.agent_spaces();
                     let space = spaces.iter().find(|s| s.target() == *target)?;

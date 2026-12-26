@@ -813,6 +813,16 @@ impl App {
         }
         self.forget_checked_links();
         self.reveal_filtered();
+        if self.focus == Focus::AgentChat
+            && self.shown_chat_view().is_some_and(|view| {
+                matches!(
+                    view.popup.kind,
+                    crate::app::agents::chat::composer::PopupKind::Mention { .. }
+                )
+            })
+        {
+            self.refresh_chat_popup();
+        }
 
         let files = !self.picker_lists_commands()
             && !self.picker_lists_symbols()

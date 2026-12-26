@@ -506,6 +506,19 @@ impl App {
                 self.request_redraw();
             }
             Drag::Scrollbar {
+                bar: Scrollbar::AgentChat,
+                grab,
+            } => {
+                if let Some(view) = self.shown_chat_view_mut() {
+                    let (list, max) = (view.list, (view.content_h - view.list.h).max(0.0));
+                    if let Some(thumb) = scrollbar_thumb(list, view.scroll, view.content_h) {
+                        let at = scroll_for_thumb(list.y, list.h, thumb.h, y, grab, max);
+                        view.scroll_to(at);
+                    }
+                }
+                self.request_redraw();
+            }
+            Drag::Scrollbar {
                 bar: Scrollbar::LogBranches,
                 grab,
             } => {

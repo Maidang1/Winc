@@ -363,6 +363,7 @@ cmd-show-debug-panel = Show Debug Panel
 cmd-show-agents = Show Agent Board
 cmd-show-all-workspaces = Show All Workspaces
 cmd-next-waiting-agent = Next Waiting Agent
+cmd-toggle-agent-chat = Toggle Agent Chat and Terminal
 cmd-new-agent = New Agent
 cmd-toggle-dispatch-tree = Expand/Collapse Current Task
 cmd-hc-machines = HC: Remote Machines…

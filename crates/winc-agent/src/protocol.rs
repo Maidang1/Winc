@@ -348,6 +348,37 @@ pub fn encode_terminal_read(id: u64, terminal: &str, lines: Option<usize>) -> St
     request_line(id, "terminal.read", Json::object(fields))
 }
 
+/// 编码 `terminal.send` 请求：粘贴 `text` 并按回车。
+///
+/// 不设 `force`：程序正在等用户确认时由 `hc` 拒绝，文字不会被当成对确认框的回答。
+#[must_use]
+pub fn encode_terminal_send(id: u64, terminal: &str, text: &str) -> String {
+    request_line(
+        id,
+        "terminal.send",
+        Json::object([
+            ("terminal", Json::String(terminal.to_owned())),
+            ("text", Json::String(text.to_owned())),
+        ]),
+    )
+}
+
+/// 编码 `terminal.keys` 请求：向终端发送命名按键（如 `shift+tab`、`esc`、`enter`）。
+#[must_use]
+pub fn encode_terminal_keys(id: u64, terminal: &str, keys: &[String]) -> String {
+    request_line(
+        id,
+        "terminal.keys",
+        Json::object([
+            ("terminal", Json::String(terminal.to_owned())),
+            (
+                "keys",
+                Json::Array(keys.iter().cloned().map(Json::String).collect()),
+            ),
+        ]),
+    )
+}
+
 /// 编码 `terminal.kill` 请求。
 #[must_use]
 pub fn encode_terminal_kill(id: u64, terminal: &str) -> String {
@@ -788,7 +819,13 @@ fn decode_foreground_opt(value: &Json) -> Option<Foreground> {
         .get("cwd")
         .and_then(Json::as_str)
         .map_or_else(PathBuf::new, PathBuf::from);
-    Some(Foreground { name, argv, cwd })
+    let pid = (obj.get("pid").and_then(as_u64)).and_then(|pid| u32::try_from(pid).ok());
+    Some(Foreground {
+        name,
+        argv,
+        cwd,
+        pid,
+    })
 }
 
 fn decode_status_opt(value: &Json) -> Option<Status> {
@@ -1029,5 +1066,23 @@ mod tests {
             methods: vec!["events.subscribe".into()],
         };
         assert!(!missing.has_required_methods());
+    }
+
+    #[test]
+    fn encodes_terminal_keys_request() {
+        let keys = vec!["shift+tab".to_owned(), "enter".to_owned()];
+        let line = encode_terminal_keys(7, "t9", &keys);
+        let json = Json::parse(line.trim()).unwrap();
+        assert_eq!(json.get("id").and_then(as_u64), Some(7));
+        assert_eq!(
+            json.get("method").and_then(Json::as_str),
+            Some("terminal.keys")
+        );
+        let params = json.get("params").unwrap();
+        assert_eq!(params.get("terminal").and_then(Json::as_str), Some("t9"));
+        let arr = params.get("keys").and_then(Json::as_array).unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0].as_str(), Some("shift+tab"));
+        assert_eq!(arr[1].as_str(), Some("enter"));
     }
 }

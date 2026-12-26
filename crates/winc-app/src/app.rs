@@ -178,6 +178,15 @@ pub enum UserEvent {
     AgentCommandsProbed(Vec<agents::AgentLaunchItem>),
     /// 结束 agent 确认框的结果。
     AgentKillConfirmed(bool),
+    /// 对话输入框选择附件的打开面板已关闭。
+    ChatFilesPicked(String, Result<Vec<PathBuf>, Option<String>>),
+    /// 粘贴到对话输入框的剪贴板图片已保存为文件并生成缩略图。
+    ChatImageSaved(
+        String,
+        Result<(PathBuf, Option<std::sync::Arc<winc_preview::image::Pixels>>), String>,
+    ),
+    /// 对话附件的图片缩略图已在后台解码完成。
+    ChatThumbReady(String, PathBuf, std::sync::Arc<winc_preview::image::Pixels>),
     /// 移除 HC 远端机器确认框的结果。
     HcMachineRemoveConfirmed(bool),
     /// 后台完成服务器查找、项目估算或进程采样。

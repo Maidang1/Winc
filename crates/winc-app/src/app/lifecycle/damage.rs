@@ -201,6 +201,13 @@ impl App {
         if tab.ended.is_some() {
             return None;
         }
+        // 显示成对话时终端不在画面上，只画一个点：画完才给辅助进程额度。
+        if t.editor_at(t.group_of(id)?)
+            .is_some_and(|doc| self.chat_address(doc).is_some())
+        {
+            let at = self.layout.editor;
+            return Some((id, Rect::new(at.x, at.y, 1.0, 1.0)));
+        }
         let all = self.frame.incremental.drawn_terminals.borrow();
         let drawn = all.iter().find(|drawn| drawn.id == id)?;
         let whole = Some((id, drawn.area));
@@ -370,7 +377,8 @@ impl App {
             | Focus::CommitMessage
             | Focus::TabRename
             | Focus::TreeFilter
-            | Focus::AgentQuery => true,
+            | Focus::AgentQuery
+            | Focus::AgentChat => true,
             _ => false,
         }
     }

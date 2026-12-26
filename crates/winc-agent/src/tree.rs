@@ -387,6 +387,7 @@ mod tests {
             name: "zsh".into(),
             argv: vec!["/bin/zsh".into(), "-l".into()],
             cwd: PathBuf::from("/repo"),
+            pid: None,
         });
         let mut finished_zsh = term("t1c", None, 1);
         finished_zsh.reported = true;
@@ -397,6 +398,7 @@ mod tests {
             name: "claude".into(),
             argv: vec!["claude".into()],
             cwd: PathBuf::from("/repo"),
+            pid: None,
         });
         let parent_shell = term("t3", None, 3);
         let child_shell = term("t4", Some("t3"), 4);

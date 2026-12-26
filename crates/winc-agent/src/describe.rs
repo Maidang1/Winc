@@ -1,6 +1,7 @@
 //! 终端的显示信息提取：种类、图标类别、名称、任务说明与用时。
 
 use crate::Terminal;
+use crate::transcript::ChatAgent;
 
 /// 运行时包装器：前台程序是这些命令时，继续检查其 `argv` 以识别实际运行的 agent。
 const WRAPPERS: &[&str] = &[
@@ -19,6 +20,8 @@ const KNOWN_AGENTS: &[&str] = &[
     "agy",
     "opencode",
     "pi",
+    "omp",
+    "grok",
     "aider",
     "gemini",
     "goose",
@@ -153,6 +156,12 @@ pub fn kind(term: &Terminal) -> String {
         return prog;
     }
     "terminal".to_owned()
+}
+
+/// 终端里运行的 agent 能显示成对话时，返回它是哪一种。
+#[must_use]
+pub fn chat_agent(term: &Terminal) -> Option<ChatAgent> {
+    ChatAgent::from_program(&basename(&kind(term)).to_ascii_lowercase())
 }
 
 /// 归一化到内置图标标识；没有内置图标时返回 `None`（界面显示通用终端图标）。
@@ -436,6 +445,7 @@ mod tests {
                 "fix wrap bug".into(),
             ],
             cwd: PathBuf::from("/repo"),
+            pid: None,
         });
         assert!(is_known_agent(&t));
         assert_eq!(kind(&t), "claude");
@@ -490,6 +500,7 @@ mod tests {
             name: "zsh".into(),
             argv: vec!["/bin/zsh".into(), "-l".into()],
             cwd: PathBuf::from("/repo"),
+            pid: None,
         });
         assert!(!is_agent(&idle_zsh));
 
@@ -505,16 +516,19 @@ mod tests {
                 name: "vim".into(),
                 argv: vec!["vim".into(), "main.rs".into()],
                 cwd: PathBuf::from("/repo"),
+                pid: None,
             },
             Foreground {
                 name: "cargo".into(),
                 argv: vec!["cargo".into(), "test".into()],
                 cwd: PathBuf::from("/repo"),
+                pid: None,
             },
             Foreground {
                 name: "python3".into(),
                 argv: vec!["python3".into(), "server.py".into()],
                 cwd: PathBuf::from("/repo"),
+                pid: None,
             },
         ] {
             let mut t = base_term();
@@ -534,6 +548,7 @@ mod tests {
             name: "2.1.357".into(),
             argv: vec!["claude".into()],
             cwd: PathBuf::from("/repo"),
+            pid: None,
         });
         assert!(is_known_agent(&versioned_claude));
         assert!(is_agent(&versioned_claude));

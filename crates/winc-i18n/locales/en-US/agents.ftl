@@ -167,3 +167,134 @@ agents-changed-none = No changed files
 agents-split-tip = Session and code side by side
 agents-add-space = Add workspace
 agents-give-task = Give to { $name }: { $task }
+agents-view-chat = Chat
+agents-view-terminal = Terminal
+agents-chat-placeholder = Message { $name }…
+agents-chat-loading = Loading conversation…
+agents-chat-no-session = No matching session
+agents-chat-empty = Start a conversation
+agents-chat-truncated = See the terminal for earlier messages
+agents-chat-working = Working…
+agents-chat-interrupted = Interrupted
+agents-chat-compacted = Earlier conversation was compacted
+agents-chat-blocked = { $name } is waiting for you. Respond in the terminal
+agents-chat-open-terminal = Respond in Terminal
+agents-chat-not-attached = No { $name } in this terminal can receive messages right now
+agents-chat-send-unsure = No confirmation received. The message may have been delivered, so check the terminal first
+agents-chat-send-failed = Could not send: { $error }
+agents-chat-disconnected = hc is not connected. The message was not sent
+agents-chat-hint = Enter to send · Shift+Enter for a new line
+agents-chat-stop = Stop
+agents-chat-waiting = { $name } is waiting for you
+agents-chat-no-session-hint = There is no { $name } session to show in this terminal right now. Switch to the terminal to see it.
+agents-chat-empty-hint = Messages go to { $name } in this terminal. Switch back to the terminal at any time to see everything.
+agents-chat-queued = Queued
+agents-chat-saving-images = Saving pasted images…
+agents-chat-sending = Sending…
+agents-chat-sent = Delivered, waiting for { $name }
+agents-chat-more = Show all
+agents-chat-less = Show less
+agents-chat-steps = { $count } steps
+agents-chat-failed = { $count } failed
+agents-chat-tool-failed = Failed
+agents-chat-maybe-asking = { $name } has a tool call in progress and may be waiting for you. Check the terminal
+agents-chat-unsure = Can’t tell which session this is
+agents-chat-unsure-hint = Several { $name } sessions are running in this folder. Switch to the terminal to see this one.
+agents-tool-read = Read
+agents-tool-edit = Edit
+agents-tool-run = Run
+agents-tool-search = Search
+agents-tool-web = Web
+agents-tool-agent = Subtask
+agents-tool-plan = Update plan
+agents-tools-read = { $count ->
+    [one] { $count } read
+   *[other] { $count } reads
+}
+agents-tools-edit = { $count ->
+    [one] { $count } edit
+   *[other] { $count } edits
+}
+agents-tools-run = { $count ->
+    [one] { $count } command
+   *[other] { $count } commands
+}
+agents-tools-search = { $count ->
+    [one] { $count } search
+   *[other] { $count } searches
+}
+agents-tools-web = { $count ->
+    [one] { $count } web lookup
+   *[other] { $count } web lookups
+}
+agents-tools-agent = { $count ->
+    [one] { $count } subtask
+   *[other] { $count } subtasks
+}
+agents-tools-plan = { $count ->
+    [one] { $count } plan update
+   *[other] { $count } plan updates
+}
+agents-tools-other = { $count } other
+agents-chat-attach = Attach files or images
+agents-chat-attach-title = Choose files or images to attach
+agents-chat-commands = Slash commands
+agents-chat-history = Recent messages
+agents-chat-history-empty = No recent messages
+agents-chat-expand = Expand input
+agents-chat-shrink = Collapse input
+agents-chat-model = Model
+agents-chat-model-custom = Custom model…
+agents-chat-effort = Reasoning effort
+agents-chat-effort-off = Off
+agents-chat-effort-low = Low
+agents-chat-effort-medium = Med
+agents-chat-effort-high = High
+agents-chat-effort-max = Max
+agents-chat-perm-default = Ask
+agents-chat-perm-edits = Auto-edit
+agents-chat-perm-plan = Plan
+agents-chat-perm-auto = Full auto
+agents-chat-perm-cycle = Cycle permission mode (⇧Tab)
+agents-chat-perm-plan-cmd = Enter plan mode (/plan)
+agents-chat-perm-approvals = Approval settings (/approvals)
+agents-chat-context = Context usage
+agents-chat-context-tokens = Context: { $count } tokens
+agents-chat-context-tokens-window = Context: { $count } / { $window } ({ $percent }%)
+agents-chat-context-empty = Context: no usage yet
+agents-chat-compact-action = Compact context (/compact)
+agents-chat-clear-action = Start new conversation ({ $cmd })
+agents-chat-quick-actions = Quick suggestions
+agents-chat-thought = Thought
+agents-chat-remove-attachment = Remove attachment
+agents-chat-drop-hint = Drop to attach to chat
+agents-chat-attach-failed = Couldn’t attach image: { $error }
+agents-chat-copy = Copy reply
+agents-chat-copy-code = Copy code
+agents-chat-latest = Jump to latest
+agents-chat-attachments-limit = You can attach at most { $count } items
+agents-chat-mention-empty = No matching workspace files
+agents-cmd-compact = Compact conversation context
+agents-cmd-clear = Clear current conversation
+agents-cmd-new = Start a new conversation
+agents-cmd-model = View or switch model
+agents-cmd-effort = Adjust reasoning effort
+agents-cmd-thinking = Adjust thinking level
+agents-cmd-plan = Enter plan mode
+agents-cmd-review = Review current changes
+agents-cmd-cost = Show token usage and cost
+agents-cmd-status = Show session status
+agents-cmd-help = Show available commands
+agents-cmd-approvals = Configure approval policy
+agents-cmd-goal = Run thoroughly until complete
+agents-cmd-grill = Align on design via questions
+agents-cmd-schedule = Schedule a timer or cron
+agents-cmd-teamwork = Coordinate multiple agents
+agents-cmd-boost = Deep analysis, plan, and verify
+agents-cmd-learn = Save learnings for future tasks
+agents-suggest-fix-error = Diagnose and fix the error
+agents-suggest-compact = Compact the long context
+agents-suggest-review = Review uncommitted changes
+agents-suggest-test = Run relevant tests to verify
+agents-suggest-continue = Continue with the next step
+agents-suggest-summary = Summarize progress and next steps

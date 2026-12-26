@@ -67,6 +67,8 @@ impl App {
                 let at = self.pointer.mouse;
                 self.open_context_menu(MenuTarget::AgentNode(address), at);
             }
+            AgentTarget::SessionView { address, chat } => self.set_agent_chat(&address, chat),
+            AgentTarget::Chat { address, part } => self.press_chat(&address, part),
             AgentTarget::ToggleExited(key) => {
                 if !self.agents.exited_open.remove(&key) {
                     self.agents.exited_open.insert(key);

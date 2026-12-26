@@ -24,6 +24,10 @@ const KNOWN_LAUNCH: &[(&str, &str, Option<&str>)] = &[
     ("codex", "codex", Some("codex")),
     ("antigravity", "antigravity", Some("antigravity")),
     ("agy", "antigravity", Some("antigravity")),
+    ("pi", "pi", None),
+    ("omp", "omp", None),
+    ("opencode", "opencode", None),
+    ("grok", "grok", None),
 ];
 
 impl App {
@@ -385,7 +389,8 @@ impl App {
     pub(crate) fn receive_agents_responses(&mut self) {
         let replies = self.agents_hub().borrow_mut().take_responses(self.link.key);
         for (id, result) in replies {
-            if self.receive_machine_response(id, &result) {
+            if self.receive_machine_response(id, &result) || self.receive_chat_response(id, &result)
+            {
                 continue;
             }
             if let Some(cmd) = self.agents.pending_launches.remove(&id) {

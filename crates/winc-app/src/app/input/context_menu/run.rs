@@ -297,6 +297,12 @@ impl App {
                 }
                 _ => {}
             },
+            MenuTarget::ChatModel(addr)
+            | MenuTarget::ChatEffort(addr)
+            | MenuTarget::ChatPermission(addr)
+            | MenuTarget::ChatContext(addr) => {
+                self.run_chat_menu_command(&addr, command);
+            }
             MenuTarget::AgentsWaiting => {
                 if let MenuCommand::AgentWaiting(index) = command {
                     self.open_waiting_agent(index);

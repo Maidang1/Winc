@@ -7,6 +7,7 @@ use winc_editor::git::WorktreeDiffSummary;
 use winc_layout::SidebarView;
 
 use super::*;
+use crate::app::agents::chat::ChatPart;
 use crate::app::agents::{AgentScope, AgentTarget};
 
 fn mk_term(
@@ -933,4 +934,747 @@ fn parked_sessions_are_limited() {
     assert!(app.find_agent_document("t78").is_some());
     assert_eq!(app.active_agent_address().as_deref(), Some("t79"));
     assert_eq!(app.terminal.tab_count(), 9);
+}
+
+/// 在 `dir` 中写出 Claude Code 的会话文件，前台进程号为 `pid`。
+fn write_claude_session(dir: &std::path::Path, pid: u32, lines: &[&str]) {
+    let folder = dir.join("projects/-repo");
+    std::fs::create_dir_all(dir.join("sessions")).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        dir.join(format!("sessions/{pid}.json")),
+        r#"{"sessionId":"aaaa-1111"}"#,
+    )
+    .unwrap();
+    std::fs::write(folder.join("aaaa-1111.jsonl"), lines.join("\n") + "\n").unwrap();
+}
+
+const CHAT: [&str; 11] = [
+    r#"{"type":"user","message":{"content":"启动时偶尔会卡两秒，帮我看看是哪里慢，\n顺便把结论写成表格"}}"#,
+    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"先看启动路径，再量一下各阶段的耗时。"},{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"/repo/src/main.rs"}}]}}"#,
+    r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"ok"}]}}"#,
+    r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"g","name":"Grep","input":{"pattern":"load_config"}},{"type":"tool_use","id":"b","name":"Bash","input":{"command":"cargo test --workspace","description":"运行全部测试"}}]}}"#,
+    r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"g","content":"ok"},{"type":"tool_result","tool_use_id":"b","is_error":true,"content":"failed"}]}}"#,
+    r###"{"type":"assistant","message":{"content":[{"type":"text","text":"## 结论\n\n卡顿来自**同步读取** `config.toml`，和 [渲染器](https://example.com) 无关：\n\n1. 主线程等磁盘，最长 **1.9 秒**\n2. 首帧因此推迟，`first_frame` 之前没有任何绘制\n\n```rust\n// 放到后台线程读取\nlet config = std::thread::spawn(move || load_config(&path)).join().expect(\"config thread panicked while loading\");\n```\n\n| 阶段 | 修改前 | 修改后 |\n| --- | --- | --- |\n| 读配置 | 1.9 s | **0.2 s** |\n| 首帧 | 40 ms | 38 ms |"}]}}"###,
+    r#"{"type":"user","message":{"content":"可以，改吧"}}"#,
+    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"好，先改 `src/config.rs`。"}]}}"#,
+    r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"d","name":"Read","input":{"file_path":"/repo/src/config.rs"}}]}}"#,
+    r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"d","content":"ok"}]}}"#,
+    r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"Edit","input":{"file_path":"/repo/src/config.rs"}}]}}"#,
+];
+
+fn chat_app(dark: bool, dir: &std::path::Path) -> App {
+    let mut app = setup_active_dispatch_app(dark);
+    let mut term = mk_term("t66", None, "/repo", "working", 100, true);
+    term.foreground = Some(winc_agent::Foreground {
+        name: "claude".into(),
+        argv: term.argv.clone(),
+        cwd: term.cwd.clone(),
+        pid: Some(4242),
+    });
+    app.agents_hub()
+        .borrow_mut()
+        .replace_for_test(vec![term], 2);
+    write_claude_session(dir, 4242, &CHAT);
+    app.relayout();
+    paint(&mut app);
+    let toggle = |t: &AgentTarget| matches!(t, AgentTarget::SessionView { chat: true, .. });
+    let at = hit_center(&app, toggle);
+    click(&mut app, at);
+    app.load_chat_for_test("t66", 4242, &[dir.to_path_buf()]);
+    app.settle_focus();
+    paint(&mut app);
+    app
+}
+
+#[test]
+fn session_switches_between_chat_and_terminal() {
+    use crate::app::Focus;
+    use winit::keyboard::{Key, NamedKey};
+
+    for dark in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = chat_app(dark, dir.path());
+        let doc = app.editor.active().unwrap().id;
+        assert_eq!(app.focus, Focus::AgentChat);
+        assert_eq!(app.shown_chat(), Some((doc, "t66".to_owned())));
+        assert_eq!(app.shown_chat_view().unwrap().rows.len(), 10);
+
+        // 画面上是对话时，鼠标操作不会落到下面的终端。
+        let list = app.shown_chat_view().unwrap().list;
+        let (x, y) = (list.x + list.w / 2.0, list.y + list.h / 2.0);
+        assert!(!app.terminal_contains(x, y));
+        app.edit_field(|f| f.insert("第一行\n第二行"));
+        shoot_if_asked(
+            &mut app,
+            &format!("agents-chat-{}", if dark { "dark" } else { "light" }),
+        );
+
+        // `⇧Enter` 换行。没有连接时发送失败，文字留在输入框里。
+        app.chat_key(&Key::Named(NamedKey::Enter), false, true);
+        app.edit_field(|f| f.insert("第三行"));
+        app.chat_key(&Key::Named(NamedKey::Enter), false, false);
+        let view = app.shown_chat_view().unwrap();
+        assert_eq!(view.field.text(), "第一行\n第二行\n第三行");
+        assert!(view.outgoing.is_empty());
+        assert!(view.note.is_some());
+
+        // 点「终端」切回去，焦点回到终端；草稿保留。
+        paint(&mut app);
+        let toggle = |t: &AgentTarget| matches!(t, AgentTarget::SessionView { chat: false, .. });
+        let at = hit_center(&app, toggle);
+        click(&mut app, at);
+        app.settle_focus();
+        paint(&mut app);
+        assert_eq!(app.focus, Focus::Terminal);
+        assert!(app.shown_chat().is_none());
+        assert!(app.terminal_contains(x, y));
+        app.toggle_agent_chat();
+        assert_eq!(app.focus, Focus::AgentChat);
+        assert_eq!(
+            app.shown_chat_view().unwrap().field.text(),
+            "第一行\n第二行\n第三行"
+        );
+    }
+}
+
+#[test]
+fn chat_scrolls_and_follows_new_content_only_at_the_bottom() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(false, dir.path());
+    let long: Vec<String> = (0..60)
+        .map(|i| format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"第 {i} 段"}}]}}}}"#))
+        .collect();
+    let file = dir.path().join("projects/-repo/aaaa-1111.jsonl");
+    let mut text = std::fs::read_to_string(&file).unwrap() + &long[..40].join("\n") + "\n";
+    std::fs::write(&file, &text).unwrap();
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_path_buf()]);
+    paint(&mut app);
+    let view = app.shown_chat_view().unwrap();
+    assert_eq!(view.rows.len(), 50);
+    let bottom = view.content_h - view.list.h;
+    assert!(bottom > 0.0 && (view.scroll - bottom).abs() < 1.0);
+
+    // 往上翻以后，新内容不会把画面带走；滚回底部后重新跟随。
+    app.scroll_chat(false, -300.0);
+    paint(&mut app);
+    let held = app.shown_chat_view().unwrap().scroll;
+    text += &(long[40..].join("\n") + "\n");
+    std::fs::write(&file, &text).unwrap();
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_path_buf()]);
+    paint(&mut app);
+    let view = app.shown_chat_view().unwrap();
+    assert_eq!(view.rows.len(), 70);
+    assert!((view.scroll - held).abs() < 0.5);
+    app.scroll_chat(false, 100_000.0);
+    assert!(app.shown_chat_view().unwrap().stick);
+
+    // 局部重画不重复登记点击范围。
+    app.request_redraw();
+    app.paint_now();
+    let hits = app.hits.agents.len();
+    for _ in 0..3 {
+        app.frame.dirty = false;
+        app.spin_for_test();
+        app.paint_now();
+        assert_eq!(app.hits.agents.len(), hits);
+    }
+}
+
+#[test]
+fn chat_is_offered_only_where_it_can_work_and_blocks_sending_while_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(false, dir.path());
+    assert!(app.chat_supported("t66"));
+    app.edit_field(|f| f.insert("继续"));
+    let mut waiting = mk_term("t66", None, "/repo", "blocked", 100, true);
+    waiting.status.as_mut().unwrap().msg = Some("运行 git push origin main？".into());
+    app.agents_hub()
+        .borrow_mut()
+        .replace_for_test(vec![waiting], 2);
+    shoot_if_asked(&mut app, "agents-chat-blocked");
+    app.submit_chat();
+    let view = app.shown_chat_view().unwrap();
+    assert_eq!(view.field.text(), "继续");
+    assert!(view.outgoing.is_empty());
+
+    // 远端机器上的会话、已退出的会话和其他程序只有终端。
+    let mut codex = mk_term("t70", None, "/repo", "working", 1, true);
+    codex.argv = vec!["amp".into()];
+    codex.status.as_mut().unwrap().app = Some("amp".into());
+    let ended = mk_term("t66", None, "/repo", "done", 100, false);
+    let remote = mk_term("devbox/t1", None, "/repo", "working", 1, true);
+    app.agents_hub()
+        .borrow_mut()
+        .replace_for_test(vec![codex, ended, remote], 3);
+    for address in ["t70", "t66", "devbox/t1"] {
+        assert!(!app.chat_supported(address), "{address}");
+    }
+    app.settle_focus();
+    assert_eq!(app.focus, crate::app::Focus::Terminal);
+}
+
+fn press_chat_part(app: &mut App, pred: impl Fn(&ChatPart) -> bool) {
+    let at = hit_center(
+        app,
+        |t| matches!(t, AgentTarget::Chat { part, .. } if pred(part)),
+    );
+    click(app, at);
+    paint(app);
+}
+
+#[test]
+fn chat_buttons_fold_tools_copy_and_return_to_the_latest() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(false, dir.path());
+    app.scroll_chat(false, -100_000.0);
+    paint(&mut app);
+
+    // 第一组有三次工具调用，展开后多出三行，与下文的间距也大一些。
+    let before = app.shown_chat_view().unwrap().content_h;
+    press_chat_part(&mut app, |p| matches!(p, ChatPart::Fold(_)));
+    shoot_if_asked(&mut app, "agents-chat-open");
+    let after = app.shown_chat_view().unwrap().content_h;
+    assert!((after - before - 82.0).abs() < 0.5, "{before} {after}");
+    press_chat_part(&mut app, |p| matches!(p, ChatPart::Fold(_)));
+    assert!((app.shown_chat_view().unwrap().content_h - before).abs() < 0.5);
+
+    press_chat_part(&mut app, |p| matches!(p, ChatPart::CopyCode(..)));
+    let code = app.clipboard_text().unwrap();
+    assert!(
+        code.starts_with("// 放到后台线程读取\nlet config"),
+        "{code}"
+    );
+    assert!(!code.contains("```"));
+
+    // 一轮最后的回复下面有复制按钮，还在进行的一轮没有。
+    let copies = |app: &App| {
+        (app.hits.agents.iter())
+            .filter(|(_, t)| {
+                matches!(
+                    t,
+                    AgentTarget::Chat {
+                        part: ChatPart::Copy(_),
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(copies(&app), 1);
+    if app.shown_chat_view().unwrap().stick {
+        app.scroll_chat(false, -100_000.0);
+    }
+    paint(&mut app);
+    press_chat_part(&mut app, |p| *p == ChatPart::Latest);
+    assert!(app.shown_chat_view().unwrap().stick);
+
+    // 运行中、输入框空着时是停止按钮，有文字后换成发送。
+    let has = |app: &App, want: ChatPart| {
+        (app.hits.agents.iter())
+            .any(|(_, t)| matches!(t, AgentTarget::Chat { part, .. } if *part == want))
+    };
+    assert!(has(&app, ChatPart::Stop) && !has(&app, ChatPart::Send));
+    app.edit_field(|f| f.insert("好"));
+    paint(&mut app);
+    assert!(!has(&app, ChatPart::Stop) && has(&app, ChatPart::Send));
+}
+
+#[test]
+fn chat_fits_narrow_windows_and_long_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    let long: String = (0..30).map(|i| format!("第 {i} 行日志\\n")).collect();
+    let line = format!(r#"{{"type":"user","message":{{"content":"{long}"}}}}"#);
+    write_claude_session(dir.path(), 4242, &[&line]);
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_path_buf()]);
+    paint(&mut app);
+    let folded = app.shown_chat_view().unwrap().content_h;
+    press_chat_part(&mut app, |p| matches!(p, ChatPart::Fold(_)));
+    assert!(app.shown_chat_view().unwrap().content_h > folded + 300.0);
+
+    let empty = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(empty.path().join("sessions")).unwrap();
+    std::fs::write(
+        empty.path().join("sessions/4242.json"),
+        r#"{"sessionId":"bbbb-2222"}"#,
+    )
+    .unwrap();
+    app.load_chat_for_test("t66", 4242, &[empty.path().to_path_buf()]);
+    shoot_if_asked(&mut app, "agents-chat-empty");
+    assert!(app.shown_chat_view().unwrap().rows.is_empty());
+}
+
+#[test]
+fn every_chat_agent_is_offered_under_its_own_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(false, dir.path());
+    let programs = ["claude", "codex", "agy", "pi", "omp", "opencode", "grok"];
+    let names = [
+        "Claude",
+        "Codex",
+        "Antigravity",
+        "pi",
+        "omp",
+        "OpenCode",
+        "Grok",
+    ];
+    for (program, name) in programs.into_iter().zip(names) {
+        // 不上报状态的 agent 按前台程序识别。
+        let mut term = mk_term("t66", None, "/repo", "working", 100, true);
+        term.argv = vec!["zsh".into()];
+        term.status = None;
+        term.reported = false;
+        term.foreground = Some(winc_agent::Foreground {
+            name: program.into(),
+            argv: vec![program.into()],
+            cwd: "/repo".into(),
+            pid: Some(4242),
+        });
+        app.agents_hub()
+            .borrow_mut()
+            .replace_for_test(vec![term], 2);
+        assert!(app.chat_supported("t66"), "{program}");
+        assert_eq!(app.chat_agent_label("t66"), name);
+    }
+
+    // 工具还没结束又不知道状态：可能在等确认，文字留在输入框里不发送。
+    app.edit_field(|f| f.insert("继续"));
+    app.submit_chat();
+    let view = app.shown_chat_view_mut().unwrap();
+    assert_eq!(view.field.text(), "继续");
+    assert!(view.outgoing.is_empty());
+    assert!(
+        view.note
+            .as_deref()
+            .is_some_and(|note| note.contains("Grok"))
+    );
+    view.note = None;
+    view.rows.clear();
+    view.phase = crate::app::agents::chat::Phase::Unsure;
+    shoot_if_asked(&mut app, "agents-chat-unsure");
+}
+
+#[test]
+fn agents_sidebar_shows_launch_row_when_non_empty() {
+    use crate::app::agents::AgentLaunchItem;
+    use crate::app::input::context_menu::MenuTarget;
+    use winc_layout::agents::list::ROOT_H;
+
+    for dark in [false, true] {
+        let mut app = blank_app(dark);
+        enable_agents(&mut app);
+        let root_dir = sample_folder(if dark {
+            "agents-launch-row-dark"
+        } else {
+            "agents-launch-row-light"
+        });
+        app.open_folder_now(&root_dir);
+        app.show_agents_sidebar();
+        app.agents.launch_commands = vec![AgentLaunchItem {
+            label: "claude-code".into(),
+            command: "claude".into(),
+            icon: Some("claude"),
+        }];
+        let terms = vec![mk_term(
+            "t1",
+            None,
+            root_dir.to_str().unwrap(),
+            "working",
+            100,
+            true,
+        )];
+        app.agents_hub().borrow_mut().replace_for_test(terms, 1);
+        app.agents_hub()
+            .borrow_mut()
+            .set_state_for_test(ConnectionState::Ready);
+        app.relayout();
+        paint(&mut app);
+
+        let t1 = app
+            .hits
+            .agents
+            .iter()
+            .find(|(_, t)| matches!(t, AgentTarget::OpenAgent { address, .. } if address == "t1"))
+            .map(|(r, _)| *r)
+            .unwrap_or_else(|| panic!("dark={dark} t1 row must be present"));
+        let launch = app
+            .hits
+            .agents
+            .iter()
+            .find(|(_, t)| matches!(t, AgentTarget::LaunchMenu))
+            .map(|(r, _)| *r)
+            .unwrap_or_else(|| panic!("dark={dark} LaunchMenu row must be present"));
+        assert_eq!(launch.x, app.layout.shell.command.x, "dark={dark}");
+        assert_eq!(launch.h, ROOT_H, "dark={dark}");
+        assert!(launch.y > t1.y, "dark={dark} launch={launch:?} t1={t1:?}");
+
+        let center = (launch.x + launch.w / 2.0, launch.y + launch.h / 2.0);
+        app.on_mouse_move(center.0, center.1);
+        app.on_mouse_down(winit::event::MouseButton::Left);
+        app.on_mouse_up(winit::event::MouseButton::Left);
+        let menu =
+            app.overlays.context_menu.as_ref().unwrap_or_else(|| {
+                panic!("dark={dark} clicking LaunchMenu should open context menu")
+            });
+        assert!(matches!(menu.target, MenuTarget::AgentLaunch));
+        assert!(
+            !menu.entries.is_empty(),
+            "dark={dark} menu entries must be non-empty"
+        );
+
+        app.overlays.context_menu = None;
+        app.agents.query.set_text("t1");
+        paint(&mut app);
+        assert!(
+            !app.hits
+                .agents
+                .iter()
+                .any(|(_, t)| matches!(t, AgentTarget::LaunchMenu)),
+            "dark={dark} LaunchMenu row should be hidden while filtering"
+        );
+        let _ = std::fs::remove_dir_all(&root_dir);
+    }
+}
+
+#[test]
+fn chat_composer_toolbar_renders_meta_and_opens_menus() {
+    use crate::app::input::context_menu::MenuTarget;
+
+    for dark in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = chat_app(dark, dir.path());
+        let idle = mk_term("t66", None, "/repo", "idle", 100, true);
+        app.agents_hub()
+            .borrow_mut()
+            .replace_for_test(vec![idle], 2);
+        let file = dir.path().join("projects/-repo/aaaa-1111.jsonl");
+        let extra = [
+            r#"{"type":"user","permissionMode":"auto","effort":"medium","message":{"content":"再来"}}"#,
+            r#"{"type":"assistant","requestedModel":"claude-opus-4-6","message":{"usage":{"input_tokens":2000,"cache_read_input_tokens":318000},"content":[{"type":"text","text":"好的"}]}}"#,
+        ];
+        let text = std::fs::read_to_string(&file).unwrap() + &extra.join("\n") + "\n";
+        std::fs::write(&file, text).unwrap();
+        app.load_chat_for_test("t66", 4242, &[dir.path().to_path_buf()]);
+        paint(&mut app);
+
+        let view = app.shown_chat_view().unwrap();
+        assert_eq!(view.meta.model.as_deref(), Some("claude-opus-4-6"));
+        assert_eq!(view.meta.effort.as_deref(), Some("medium"));
+        assert_eq!(view.meta.permission.as_deref(), Some("auto"));
+        assert_eq!(view.meta.context_tokens, Some(320_000));
+        assert!(
+            app.hits.agents.iter().any(|(_, t)| matches!(
+                t,
+                AgentTarget::Chat {
+                    part: ChatPart::Suggestion(0),
+                    ..
+                }
+            )),
+            "dark={dark} idle empty composer should show suggestion pills"
+        );
+        shoot_if_asked(
+            &mut app,
+            &format!("agents-chat-alma-{}", if dark { "dark" } else { "light" }),
+        );
+
+        // 点击 ✨ 切换建议胶囊显示状态。
+        press_chat_part(&mut app, |p| *p == ChatPart::QuickActions);
+        assert!(
+            !app.hits.agents.iter().any(|(_, t)| matches!(
+                t,
+                AgentTarget::Chat {
+                    part: ChatPart::Suggestion(0),
+                    ..
+                }
+            )),
+            "dark={dark} toggling QuickActions should hide suggestion pills"
+        );
+        press_chat_part(&mut app, |p| *p == ChatPart::QuickActions);
+
+        for (part, check_target) in [
+            (
+                ChatPart::ModelMenu,
+                (|t: &MenuTarget| matches!(t, MenuTarget::ChatModel(_))) as fn(&MenuTarget) -> bool,
+            ),
+            (ChatPart::EffortMenu, |t: &MenuTarget| {
+                matches!(t, MenuTarget::ChatEffort(_))
+            }),
+            (ChatPart::PermissionMenu, |t: &MenuTarget| {
+                matches!(t, MenuTarget::ChatPermission(_))
+            }),
+            (ChatPart::ContextMenu, |t: &MenuTarget| {
+                matches!(t, MenuTarget::ChatContext(_))
+            }),
+        ] {
+            press_chat_part(&mut app, |p| *p == part);
+            let menu = app
+                .overlays
+                .context_menu
+                .as_ref()
+                .expect("menu should open");
+            assert!(check_target(&menu.target), "dark={dark} part={part:?}");
+            assert!(!menu.entries.is_empty());
+            app.overlays.context_menu = None;
+            paint(&mut app);
+        }
+
+        // 所有工具栏图标都在点击表里。
+        for part in [
+            ChatPart::Expand,
+            ChatPart::Attach,
+            ChatPart::Commands,
+            ChatPart::History,
+            ChatPart::QuickActions,
+        ] {
+            assert!(
+                app.hits
+                    .agents
+                    .iter()
+                    .any(|(_, t)| matches!(t, AgentTarget::Chat { part: p, .. } if *p == part)),
+                "dark={dark} missing {part:?}"
+            );
+        }
+
+        // 局部重画不重复登记工具栏命中矩形。
+        app.request_redraw();
+        app.paint_now();
+        let hits = app.hits.agents.len();
+        app.frame.dirty = false;
+        app.spin_for_test();
+        app.paint_now();
+        assert_eq!(app.hits.agents.len(), hits, "dark={dark}");
+    }
+}
+
+#[test]
+fn chat_composer_attachments_drop_and_send_without_text() {
+    use crate::app::workspace::file_drop::DropZone;
+
+    const PNG_2X2: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x72,
+        0xb6, 0x0d, 0x24, 0x00, 0x00, 0x00, 0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8,
+        0xcf, 0xc0, 0xf0, 0x1f, 0x84, 0x41, 0x08, 0x0c, 0x01, 0x45, 0xcc, 0x07, 0xf9, 0xca, 0x27,
+        0x19, 0xcf, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("shot.png");
+    let doc_path = dir.path().join("notes.rs");
+    std::fs::write(&img_path, PNG_2X2).unwrap();
+    std::fs::write(&doc_path, "fn main() {}\n").unwrap();
+
+    let mut app = chat_app(false, dir.path());
+    let list = app.shown_chat_view().unwrap().list;
+    let drop_at = (list.x + list.w / 2.0, list.y + list.h / 2.0);
+    assert!(matches!(
+        app.drop_zone(drop_at.0, drop_at.1),
+        DropZone::AgentChat(ref addr) if addr == "t66"
+    ));
+
+    // 拖入图片和普通文件：图片解码出缩略图。
+    app.drop_file_at(&img_path, drop_at.0, drop_at.1);
+    app.drop_file_at(&doc_path, drop_at.0, drop_at.1);
+    paint(&mut app);
+    shoot_if_asked(&mut app, "agents-chat-attachments");
+    let view = app.shown_chat_view().unwrap();
+    assert_eq!(view.attachments.len(), 2);
+    assert!(view.attachments[0].is_image);
+    assert!(view.attachments[0].thumb.is_some());
+    assert!(!view.attachments[1].is_image);
+
+    // 移除第二个附件后只剩图片；即使文字为空，发送按钮依然可用（而非停止按钮）。
+    press_chat_part(&mut app, |p| *p == ChatPart::RemoveAttachment(1));
+    assert_eq!(app.shown_chat_view().unwrap().attachments.len(), 1);
+    assert!(app.hits.agents.iter().any(|(_, t)| matches!(
+        t,
+        AgentTarget::Chat {
+            part: ChatPart::Send,
+            ..
+        }
+    )));
+
+    // 没有连接时发送失败，附件应原样回到输入框里不丢失。
+    app.submit_chat();
+    let view = app.shown_chat_view().unwrap();
+    assert_eq!(view.attachments.len(), 1);
+    assert!(view.note.is_some());
+}
+
+#[test]
+fn chat_composer_slash_mention_history_and_expand() {
+    use winit::keyboard::{Key, NamedKey};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = sample_folder("chat-mention-ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(ws.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+    let mut app = chat_app(false, dir.path());
+    app.open_folder_now(&ws);
+    app.overlays.picker.index = winc_editor::FileIndex::collect_now(&ws);
+    let doc = app.editor.documents.iter().find(|d| d.terminal).unwrap().id;
+    let idx = app.editor.index_of(doc).unwrap();
+    app.activate_tab(idx);
+    app.set_agent_chat("t66", true);
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_path_buf()]);
+    app.settle_focus();
+    paint(&mut app);
+
+    // 展开按钮增加输入框高度。
+    let before_h = app.shown_chat_view().unwrap().composer_rect.h;
+    press_chat_part(&mut app, |p| *p == ChatPart::Expand);
+    let expanded_h = app.shown_chat_view().unwrap().composer_rect.h;
+    assert!(expanded_h > before_h + 30.0, "{before_h} -> {expanded_h}");
+    press_chat_part(&mut app, |p| *p == ChatPart::Expand);
+
+    // 输入 `/` 触发斜杠命令浮窗，Tab 填入，Escape 关闭。
+    app.edit_field(|f| f.insert("/co"));
+    paint(&mut app);
+    shoot_if_asked(&mut app, "agents-chat-popup");
+    let popup = &app.shown_chat_view().unwrap().popup;
+    assert!(popup.is_open());
+    assert!(popup.items.iter().any(|i| i.label == "/compact"));
+    app.chat_key(&Key::Named(NamedKey::Tab), false, false);
+    assert_eq!(app.shown_chat_view().unwrap().field.text(), "/compact");
+
+    // 输入 `@main` 触发工作区文件补全并插入 `@src/main.rs `。
+    app.edit_field(|f| {
+        f.set_text("");
+        f.insert("@main")
+    });
+    paint(&mut app);
+    let popup = &app.shown_chat_view().unwrap().popup;
+    assert!(popup.is_open());
+    assert!(popup.items.iter().any(|i| i.label == "main.rs"));
+    app.chat_key(&Key::Named(NamedKey::Enter), false, false);
+    assert_eq!(app.shown_chat_view().unwrap().field.text(), "@src/main.rs ");
+
+    // 补全显示后草稿被其他操作替换，原来的字节位置可能落在汉字中间。
+    app.edit_field(|f| f.insert("@m"));
+    assert!(app.shown_chat_view().unwrap().popup.is_open());
+    app.shown_chat_view_mut()
+        .unwrap()
+        .field
+        .set_text("中文\n@m");
+    app.chat_key(&Key::Named(NamedKey::Tab), false, false);
+    assert_eq!(app.shown_chat_view().unwrap().field.text(), "中文\n@m");
+
+    // 历史消息浮窗：点击外部应关闭，重新打开后点击条目填入。
+    app.edit_field(|f| {
+        f.set_text("");
+        true
+    });
+    press_chat_part(&mut app, |p| *p == ChatPart::History);
+    assert!(app.shown_chat_view().unwrap().popup.is_open());
+    let list = app.shown_chat_view().unwrap().list;
+    click(&mut app, (list.x + list.w / 2.0, list.y + 40.0));
+    paint(&mut app);
+    assert!(!app.shown_chat_view().unwrap().popup.is_open());
+
+    press_chat_part(&mut app, |p| *p == ChatPart::History);
+    assert!(app.shown_chat_view().unwrap().popup.is_open());
+    press_chat_part(&mut app, |p| *p == ChatPart::PopupItem(0));
+    assert!(!app.shown_chat_view().unwrap().field.text().is_empty());
+
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn chat_thinking_blocks_and_compacted_pill_render_and_fold() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    let lines = [
+        r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"第一行思考\n第二行思考\n第三行思考"},{"type":"text","text":"最终答复"}]}}"#,
+        r#"{"type":"system","subtype":"compact_boundary"}"#,
+    ];
+    write_claude_session(dir.path(), 4242, &lines);
+    app.load_chat_for_test("t66", 4242, &[dir.path().to_path_buf()]);
+    paint(&mut app);
+    let folded_h = app.shown_chat_view().unwrap().content_h;
+    press_chat_part(&mut app, |p| matches!(p, ChatPart::Fold(_)));
+    shoot_if_asked(&mut app, "agents-chat-thinking");
+    let expanded_h = app.shown_chat_view().unwrap().content_h;
+    assert!(expanded_h > folded_h + 30.0, "{folded_h} -> {expanded_h}");
+}
+
+#[test]
+fn chat_rejects_a_restarted_terminal_and_ambiguous_session() {
+    use crate::app::input::context_menu::MenuCommand;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(false, dir.path());
+    let hub = app.agents_hub();
+    let count = hub.borrow().sent_requests_for_test().len();
+    let mut term = hub.borrow().registry().get("t66").unwrap().clone();
+    app.edit_field(|f| f.insert("检查这个文件"));
+    term.foreground.as_mut().unwrap().pid = Some(9999);
+    hub.borrow_mut().replace_for_test(vec![term.clone()], 3);
+    app.submit_chat();
+    app.run_chat_menu_command("t66", MenuCommand::ChatCyclePermission);
+    assert_eq!(hub.borrow().sent_requests_for_test().len(), count);
+    term.foreground.as_mut().unwrap().pid = Some(4242);
+    hub.borrow_mut().replace_for_test(vec![term], 4);
+    app.shown_chat_view_mut().unwrap().phase = crate::app::agents::chat::Phase::Unsure;
+    app.submit_chat();
+    app.run_chat_menu_command("t66", MenuCommand::ChatCompact);
+    assert_eq!(hub.borrow().sent_requests_for_test().len(), count);
+    assert_eq!(app.shown_chat_view().unwrap().field.text(), "检查这个文件");
+}
+
+#[test]
+fn chat_failed_controls_keep_confirmed_metadata_and_command_draft() {
+    use crate::app::input::context_menu::MenuCommand;
+    use winit::keyboard::{Key, NamedKey};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(false, dir.path());
+    let view = app.shown_chat_view_mut().unwrap();
+    view.meta.effort = Some("medium".to_owned());
+    view.meta.model = Some("opus".to_owned());
+    app.run_chat_menu_command("t66", MenuCommand::ChatSelectEffort(3));
+    app.run_chat_menu_command("t66", MenuCommand::ChatSelectModel(1));
+    let view = app.shown_chat_view().unwrap();
+    assert!(view.note.is_some());
+    assert_eq!(view.meta.effort.as_deref(), Some("medium"));
+    assert_eq!(view.meta.model.as_deref(), Some("opus"));
+    app.edit_field(|f| f.insert("/compact"));
+    app.chat_key(&Key::Named(NamedKey::Enter), false, false);
+    assert_eq!(app.shown_chat_view().unwrap().field.text(), "/compact");
+}
+
+#[test]
+fn chat_waits_for_image_save_and_all_attachments_can_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(false, dir.path());
+    let hub = app.agents_hub();
+    let count = hub.borrow().sent_requests_for_test().len();
+    app.edit_field(|f| f.insert("看图"));
+    app.shown_chat_view_mut().unwrap().saving_images = 1;
+    app.submit_chat();
+    assert_eq!(hub.borrow().sent_requests_for_test().len(), count);
+    app.chat_image_saved("t66", Ok((dir.path().join("shot.png"), None)));
+    assert_eq!(app.shown_chat_view().unwrap().saving_images, 0);
+    app.attach_chat_paths(
+        "t66",
+        (1..12)
+            .map(|n| dir.path().join(format!("long-file-name-{n:02}.rs")))
+            .collect(),
+    );
+    paint(&mut app);
+    for _ in 0..12 {
+        let start = app.shown_chat_view().unwrap().attachment_start;
+        let forward = |p: &ChatPart| matches!(p, ChatPart::ShowAttachment(i) if *i > start);
+        let next =
+            app.hits.agents.iter().any(
+                |(_, target)| matches!(target, AgentTarget::Chat { part, .. } if forward(part)),
+            );
+        if !next {
+            break;
+        }
+        press_chat_part(&mut app, forward);
+    }
+    press_chat_part(&mut app, |p| *p == ChatPart::RemoveAttachment(11));
+    let view = app.shown_chat_view().unwrap();
+    assert_eq!(view.attachments.len(), 11);
+    assert_eq!(view.field.text(), "看图");
 }

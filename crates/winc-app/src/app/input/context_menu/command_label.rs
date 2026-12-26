@@ -13,7 +13,17 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         | MenuCommand::OpenWith(_)
         | MenuCommand::AgentWaiting(_)
         | MenuCommand::AgentSpace(_)
-        | MenuCommand::AgentLaunch(_) => "",
+        | MenuCommand::AgentLaunch(_)
+        | MenuCommand::ChatSelectModel(_)
+        | MenuCommand::ChatSelectEffort(_)
+        | MenuCommand::ChatContextInfo
+        | MenuCommand::ChatClearSession => "",
+        MenuCommand::ChatCustomModel => t!("agents-chat-model-custom"),
+        MenuCommand::ChatCyclePermission => t!("agents-chat-perm-cycle"),
+        MenuCommand::ChatPlanMode => t!("agents-chat-perm-plan-cmd"),
+        MenuCommand::ChatApprovals => t!("agents-chat-perm-approvals"),
+        MenuCommand::ChatCompact => t!("agents-chat-compact-action"),
+        MenuCommand::ChatOpenTerminal => t!("agents-chat-open-terminal"),
         MenuCommand::ManageHcMachines => t!("agents-manage-machines"),
         MenuCommand::AgentOpen => t!("agents-menu-open"),
         MenuCommand::AgentChanges => t!("agents-menu-changes"),

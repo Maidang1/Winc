@@ -824,6 +824,7 @@ impl App {
             ShowAgents => self.show_agents_sidebar(),
             ShowAllWorkspaces => self.show_all_workspaces_sidebar(),
             NextWaitingAgent => self.next_waiting_agent(),
+            ToggleAgentChat => self.toggle_agent_chat(),
             NewAgent => {
                 self.ensure_agent_commands_probed();
                 let at = (

@@ -669,6 +669,10 @@ impl App {
             }
             MenuTarget::AgentNode(addr) => self.agent_node_menu_entries(addr),
             MenuTarget::AgentLaunch => self.agent_launch_menu_entries(),
+            MenuTarget::ChatModel(addr) => self.chat_model_menu_entries(addr),
+            MenuTarget::ChatEffort(addr) => self.chat_effort_menu_entries(addr),
+            MenuTarget::ChatPermission(addr) => self.chat_permission_menu_entries(addr),
+            MenuTarget::ChatContext(addr) => self.chat_context_menu_entries(addr),
             MenuTarget::AgentsWaiting => self.waiting_menu_entries(),
             MenuTarget::AgentSpaces => self.space_menu_entries(),
             MenuTarget::AgentWorkspace(_) => {

@@ -151,6 +151,26 @@ pub enum MenuCommand {
     AgentKill,
     /// 启动第 `n` 个可用 agent 命令。
     AgentLaunch(usize),
+    /// 聊天输入框中选择第 `n` 个模型。
+    ChatSelectModel(usize),
+    /// 聊天输入框中输入自定义模型。
+    ChatCustomModel,
+    /// 聊天输入框中选择第 `n` 个思考强度。
+    ChatSelectEffort(usize),
+    /// 聊天输入框中切换授权模式（`⇧Tab`）。
+    ChatCyclePermission,
+    /// 聊天输入框中进入计划模式（`/plan`）。
+    ChatPlanMode,
+    /// 聊天输入框中打开审批设置（`/approvals`）。
+    ChatApprovals,
+    /// 聊天输入框中的上下文用量说明（只读项）。
+    ChatContextInfo,
+    /// 聊天输入框中压缩上下文（`/compact`）。
+    ChatCompact,
+    /// 聊天输入框中开始新对话（`/clear` 或 `/new`）。
+    ChatClearSession,
+    /// 聊天输入框中切回终端查看。
+    ChatOpenTerminal,
     /// 打开第 `n` 个等用户处理的 agent。
     AgentWaiting(usize),
     /// 切到第 `n` 个工作区。

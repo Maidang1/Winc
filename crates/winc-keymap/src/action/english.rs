@@ -361,6 +361,7 @@ impl Action {
             ShowDebugPanel => "Show Debug Panel",
             ShowAgents => "Show Agent Board",
             ShowAllWorkspaces => "Show All Workspaces",
+            ToggleAgentChat => "Toggle Agent Chat and Terminal",
             NextWaitingAgent => "Next Waiting Agent",
             NewAgent => "New Agent",
             ToggleDispatchTree => "Expand/Collapse Current Task",
