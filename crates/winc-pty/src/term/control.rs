@@ -121,6 +121,7 @@ impl Emulator {
                 for row in &mut self.alternate.rows {
                     row.reset(cols, Color::Default);
                 }
+                self.graphics.clear_direct(true);
                 self.events
                     .push(Event::Graphics(crate::protocol::GraphicsEvent::Delete(
                         crate::protocol::ImageDelete::ClearScreen { alt: true },
@@ -139,6 +140,7 @@ impl Emulator {
                 for row in &mut self.alternate.rows {
                     row.reset(cols, Color::Default);
                 }
+                self.graphics.clear_direct(true);
                 self.events
                     .push(Event::Graphics(crate::protocol::GraphicsEvent::Delete(
                         crate::protocol::ImageDelete::ClearScreen { alt: true },
@@ -240,6 +242,12 @@ impl Emulator {
             )
         } else {
             let (first, last) = self.history.range();
+            self.graphics.prune_primary_lines(first);
+            let tracked: Vec<usize> = self
+                .graphics
+                .tracked_primary_lines(first)
+                .filter_map(|line| usize::try_from(line - first).ok())
+                .collect();
             let history = self.history.take_all();
             let result = reflow::reflow(
                 history,
@@ -252,10 +260,30 @@ impl Emulator {
                 rows,
                 prompt,
                 keep_history,
+                &tracked,
             );
             // 重排后行号从原来的起点继续排列。
             self.cleared = first + result.cleared as u64;
             self.history.extend(result.history);
+            if !result.remapped.is_empty() {
+                let abs_map: Vec<(u64, u64)> = result
+                    .remapped
+                    .into_iter()
+                    .map(|(old, new)| (first + old as u64, first + new as u64))
+                    .collect();
+                self.graphics.apply_remapped_primary_lines(&abs_map);
+                self.graphics.prune_primary_lines(self.history.range().0);
+                let changed: Vec<(u64, u64)> = abs_map
+                    .into_iter()
+                    .filter(|&(old, new)| old != new)
+                    .collect();
+                if !changed.is_empty() {
+                    self.events
+                        .push(Event::Graphics(crate::protocol::GraphicsEvent::RemapLines(
+                            changed,
+                        )));
+                }
+            }
             (result.rows, result.cursor)
         };
         self.primary.rows = screen;
@@ -302,12 +330,10 @@ impl Emulator {
             self.events.push(crate::protocol::Event::Status(None));
         }
         self.graphics.clear();
-        for alt in [false, true] {
-            self.events
-                .push(Event::Graphics(crate::protocol::GraphicsEvent::Delete(
-                    crate::protocol::ImageDelete::All { alt, free: true },
-                )));
-        }
+        self.events
+            .push(Event::Graphics(crate::protocol::GraphicsEvent::Delete(
+                crate::protocol::ImageDelete::Reset,
+            )));
         self.damage.all();
     }
 

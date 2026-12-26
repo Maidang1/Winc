@@ -3,7 +3,7 @@
 //! 辅助进程不引入图片解码依赖：只负责解析控制参数、拼装分块载荷、读取本地文件（`t=f`/`t=t`）、
 //! 按图片像素和单元格大小推进光标、写回协议应答，并将事件转发给主程序解码与绘制。
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -18,10 +18,12 @@ pub(super) const MAX_IMAGE_BYTES: usize = 16 << 20;
 pub(super) const MAX_KITTY_APC: usize = 24 << 20;
 /// 辅助进程最多记录多少张图片的宽高（用于 `a=p` 复用时计算占格）。
 const MAX_TRACKED_DIMS: usize = 4096;
+/// 辅助进程最多跟踪多少条主屏直接放置锚定行（用于列宽重排时更新行号）。
+const MAX_TRACKED_PRIMARY_LINES: usize = 4096;
 /// 自动计算的图片占高上限（行），防止异常尺寸导致光标无限滚动。
 const MAX_PLACEMENT_ROWS: usize = 256;
 
-/// Kitty 图形协议状态：分块上传缓冲、自增图片编号、已传图片宽高表。
+/// Kitty 图形协议状态：分块上传缓冲、自增图片编号、已传图片宽高表与放置跟踪。
 #[derive(Debug, Default)]
 pub(super) struct Graphics {
     /// 正在接收的分块传输（`m=1`）。
@@ -30,6 +32,14 @@ pub(super) struct Graphics {
     next_id: u32,
     /// 已传图片的像素宽高 `(width, height)`，供 `a=p` 计算占格。
     dims: HashMap<u32, (u32, u32)>,
+    /// 主屏（0）和备用屏（1）是否存在直接放置（用于按需发送滚动/擦除事件）。
+    has_direct: [bool; 2],
+    /// 主屏直接放置锚定过的绝对行号（用于列宽变化重排时映射行号）。
+    primary_lines: BTreeSet<u64>,
+    /// 存在虚拟放置（`U=1`）的图片编号集合，在 `d=A` 清空直接放置时保留其元数据。
+    virtual_ids: HashSet<u32>,
+    /// 图片序号（`I=`）到图片编号（`i=`）的映射。
+    numbers: HashMap<u32, u32>,
 }
 
 #[derive(Debug)]
@@ -49,6 +59,102 @@ impl Graphics {
     pub(super) fn clear(&mut self) {
         self.chunk = None;
         self.dims.clear();
+        self.has_direct = [false; 2];
+        self.primary_lines.clear();
+        self.virtual_ids.clear();
+        self.numbers.clear();
+    }
+
+    /// 记录指定屏幕存在直接放置，并在主屏上登记锚定绝对行号。
+    pub(super) fn record_direct(&mut self, alt: bool, line: u64) {
+        self.has_direct[usize::from(alt)] = true;
+        if !alt && self.primary_lines.len() < MAX_TRACKED_PRIMARY_LINES {
+            self.primary_lines.insert(line);
+        }
+    }
+
+    /// 清除指定屏幕的直接放置跟踪状态。
+    pub(super) fn clear_direct(&mut self, alt: bool) {
+        self.has_direct[usize::from(alt)] = false;
+        if !alt {
+            self.primary_lines.clear();
+        }
+    }
+
+    /// 指定屏幕当前是否可能存在直接放置。
+    pub(super) fn has_direct(&self, alt: bool) -> bool {
+        self.has_direct[usize::from(alt)]
+    }
+
+    /// 丢弃已滚出回滚缓冲头部（小于 `oldest_line`）的主屏跟踪行号。
+    pub(super) fn prune_primary_lines(&mut self, oldest_line: u64) {
+        self.primary_lines.retain(|&line| line >= oldest_line);
+    }
+
+    /// 按 `[top, bottom)` 和 `delta` 平移主屏跟踪行号，移出区间的行号会被移除。
+    pub(super) fn shift_primary_lines(&mut self, top: u64, bottom: u64, delta: i64) {
+        if delta == 0 || self.primary_lines.is_empty() {
+            return;
+        }
+        let mut next = BTreeSet::new();
+        for &line in &self.primary_lines {
+            if (top..bottom).contains(&line) {
+                let shifted = if delta >= 0 {
+                    line.checked_add(delta as u64)
+                } else {
+                    line.checked_sub(delta.unsigned_abs())
+                };
+                if let Some(new_line) = shifted
+                    && (top..bottom).contains(&new_line)
+                {
+                    next.insert(new_line);
+                }
+            } else {
+                next.insert(line);
+            }
+        }
+        self.primary_lines = next;
+    }
+
+    /// 移除落在 `[start, end)` 内的主屏跟踪行号。
+    pub(super) fn remove_primary_lines(&mut self, start: u64, end: u64) {
+        self.primary_lines
+            .retain(|&line| !(start..end).contains(&line));
+    }
+
+    /// 返回大于等于 `first` 的所有主屏跟踪行号（按升序）。
+    pub(super) fn tracked_primary_lines(&self, first: u64) -> impl Iterator<Item = u64> + '_ {
+        self.primary_lines.range(first..).copied()
+    }
+
+    /// 用重排结果 `(旧行号, 新行号)` 更新主屏跟踪行号集合。
+    pub(super) fn apply_remapped_primary_lines(&mut self, mapping: &[(u64, u64)]) {
+        if mapping.is_empty() || self.primary_lines.is_empty() {
+            return;
+        }
+        let map: HashMap<u64, u64> = mapping.iter().copied().collect();
+        let next = self
+            .primary_lines
+            .iter()
+            .map(|&line| map.get(&line).copied().unwrap_or(line))
+            .collect();
+        self.primary_lines = next;
+    }
+
+    fn record_number(&mut self, number: u32, id: u32) {
+        if number == 0 {
+            return;
+        }
+        if self.numbers.len() >= MAX_TRACKED_DIMS && !self.numbers.contains_key(&number) {
+            self.numbers.clear();
+        }
+        self.numbers.insert(number, id);
+    }
+
+    fn remove_image_meta(&mut self, id: u32) {
+        self.dims.remove(&id);
+        self.virtual_ids.remove(&id);
+        self.numbers.retain(|_, v| *v != id);
     }
 
     fn alloc_id(&mut self) -> u32 {
@@ -111,6 +217,7 @@ struct Params {
     rows: u16,
     z: i32,
     no_cursor_move: bool,
+    unicode_placeholder: bool,
     delete: u8,
     has_action: bool,
     has_quiet: bool,
@@ -142,6 +249,7 @@ impl Default for Params {
             rows: 0,
             z: 0,
             no_cursor_move: false,
+            unicode_placeholder: false,
             delete: b'a',
             has_action: false,
             has_quiet: false,
@@ -215,6 +323,7 @@ fn parse_params(control: &[u8]) -> Option<Params> {
             "r" => p.rows = v.parse().ok()?,
             "z" => p.z = v.parse().ok()?,
             "C" => p.no_cursor_move = v == "1",
+            "U" => p.unicode_placeholder = v == "1",
             "d" => {
                 if let Some(&b) = v.as_bytes().first() {
                     p.delete = b;
@@ -607,8 +716,15 @@ impl Emulator {
             params.id = self.graphics.alloc_id();
         }
         self.graphics.record_dims(params.id, width, height);
+        self.graphics.record_number(params.number, params.id);
 
-        let placement = display.then(|| self.build_placement(params, (width, height)));
+        let placement = display.then(|| {
+            if params.unicode_placeholder {
+                self.build_virtual_placement(params, (width, height))
+            } else {
+                self.build_placement(params, (width, height))
+            }
+        });
         self.events.push(Event::Graphics(GraphicsEvent::Transmit {
             id: params.id,
             format,
@@ -624,18 +740,28 @@ impl Emulator {
         }
     }
 
-    fn handle_place(&mut self, params: Params) {
-        if params.id == 0 {
+    fn handle_place(&mut self, mut params: Params) {
+        let id = if params.id != 0 {
+            params.id
+        } else if params.number != 0 {
+            match self.graphics.numbers.get(&params.number).copied() {
+                Some(id) => id,
+                None => {
+                    self.reply_graphics(params, Some("ENOENT:missing image id"));
+                    return;
+                }
+            }
+        } else {
             self.reply_graphics(params, Some("ENOENT:missing image id"));
             return;
-        }
-        let dims = self
-            .graphics
-            .dims
-            .get(&params.id)
-            .copied()
-            .unwrap_or((0, 0));
-        let placement = self.build_placement(params, dims);
+        };
+        params.id = id;
+        let dims = self.graphics.dims.get(&id).copied().unwrap_or((0, 0));
+        let placement = if params.unicode_placeholder {
+            self.build_virtual_placement(params, dims)
+        } else {
+            self.build_placement(params, dims)
+        };
         self.events
             .push(Event::Graphics(GraphicsEvent::Place(placement)));
         self.reply_graphics(params, None);
@@ -647,16 +773,53 @@ impl Emulator {
         let cursor = self.cursor();
         let cur_line = self.current_line(cursor.row);
         let del = match params.delete.to_ascii_lowercase() {
-            b'a' => ImageDelete::All { alt, free },
+            b'a' => {
+                self.graphics.clear_direct(alt);
+                if free {
+                    let keep = &self.graphics.virtual_ids;
+                    self.graphics.dims.retain(|id, _| keep.contains(id));
+                    self.graphics.numbers.retain(|_, id| keep.contains(id));
+                }
+                ImageDelete::All { alt, free }
+            }
             b'i' => {
                 if free && params.placement_id == 0 {
-                    self.graphics.dims.remove(&params.id);
+                    self.graphics.remove_image_meta(params.id);
                 }
                 ImageDelete::ById {
                     id: params.id,
                     placement_id: params.placement_id,
                     free,
                 }
+            }
+            b'n' => {
+                let Some(&id) = self.graphics.numbers.get(&params.number) else {
+                    return;
+                };
+                if free && params.placement_id == 0 {
+                    self.graphics.remove_image_meta(id);
+                }
+                ImageDelete::ById {
+                    id,
+                    placement_id: params.placement_id,
+                    free,
+                }
+            }
+            b'r' => {
+                let (min, max) = (params.src_x, params.src_y);
+                if min > max {
+                    return;
+                }
+                if free {
+                    self.graphics.dims.retain(|id, _| !(min..=max).contains(id));
+                    self.graphics
+                        .virtual_ids
+                        .retain(|id| !(min..=max).contains(id));
+                    self.graphics
+                        .numbers
+                        .retain(|_, id| !(min..=max).contains(id));
+                }
+                ImageDelete::ByIdRange { min, max, free }
             }
             b'c' => ImageDelete::AtCursor {
                 alt,
@@ -699,18 +862,48 @@ impl Emulator {
             },
             _ => return,
         };
-        if matches!(del, ImageDelete::All { free: true, .. }) {
-            self.graphics.dims.clear();
-        }
         self.events
             .push(Event::Graphics(GraphicsEvent::Delete(del)));
     }
 
-    fn current_line(&self, screen_row: usize) -> u64 {
+    pub(super) fn current_line(&self, screen_row: usize) -> u64 {
         if self.alt {
             screen_row as u64
         } else {
             self.history.range().1 + screen_row as u64
+        }
+    }
+
+    /// 构造虚拟放置（`U=1`）：不移动光标、不触发滚动，也不锚定到特定屏幕行。
+    fn build_virtual_placement(&mut self, params: Params, dims: (u32, u32)) -> ImagePlacement {
+        let (cols, rows) = if params.cols > 0 && params.rows > 0 {
+            (usize::from(params.cols), usize::from(params.rows))
+        } else {
+            self.placement_cells(params, dims)
+        };
+        if self.graphics.virtual_ids.len() >= MAX_TRACKED_DIMS
+            && !self.graphics.virtual_ids.contains(&params.id)
+        {
+            self.graphics.virtual_ids.clear();
+        }
+        self.graphics.virtual_ids.insert(params.id);
+        ImagePlacement {
+            image_id: params.id,
+            placement_id: params.placement_id,
+            alt: false,
+            line: 0,
+            col: 0,
+            cols: u16::try_from(cols).unwrap_or(u16::MAX),
+            rows: u16::try_from(rows).unwrap_or(u16::MAX),
+            fit_cells: true,
+            src_x: params.src_x,
+            src_y: params.src_y,
+            src_w: params.src_w,
+            src_h: params.src_h,
+            cell_x: 0,
+            cell_y: 0,
+            z: params.z,
+            is_virtual: true,
         }
     }
 
@@ -744,6 +937,7 @@ impl Emulator {
             }
         }
 
+        self.graphics.record_direct(self.alt, line);
         ImagePlacement {
             image_id: params.id,
             placement_id: params.placement_id,
@@ -760,6 +954,7 @@ impl Emulator {
             cell_x: params.cell_x,
             cell_y: params.cell_y,
             z: params.z,
+            is_virtual: false,
         }
     }
 
@@ -972,5 +1167,275 @@ mod tests {
         assert!(!image.exists());
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn kitty_unicode_placeholder_does_not_move_cursor_or_scroll() {
+        let mut term = Terminal::new(20, 5, 100);
+        term.resize(Size {
+            cols: 20,
+            rows: 5,
+            width: 160,
+            height: 80,
+        });
+        // Enter alt screen and park cursor on the bottom row.
+        term.feed(b"\x1b[?1049h\x1b[5;3H");
+        assert_eq!(term.cursor(), (4, 2));
+        term.take_events();
+
+        // Transmit+display virtual placement (U=1) on bottom row: must not scroll or move cursor.
+        // 1x1 RGBA = 4 bytes -> "AAAAAQ=="
+        term.feed(b"\x1b_Ga=T,U=1,f=32,s=1,v=1,i=42,p=7,c=30,r=8;AAAAAQ==\x1b\\");
+        assert_eq!(term.cursor(), (4, 2));
+        let events = term.take_events();
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            Event::Graphics(GraphicsEvent::Transmit {
+                id: 42,
+                placement: Some(p),
+                ..
+            }) => {
+                assert!(p.is_virtual);
+                assert_eq!((p.image_id, p.placement_id, p.cols, p.rows), (42, 7, 30, 8));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        // Placing again with U=1 and I=99 after transmitting by number also stays virtual.
+        term.feed(b"\x1b_Ga=t,f=32,s=1,v=1,I=99;AAAAAQ==\x1b\\");
+        let events = term.take_events();
+        let assigned_id = match &events[0] {
+            Event::Graphics(GraphicsEvent::Transmit {
+                id,
+                placement: None,
+                ..
+            }) => *id,
+            other => panic!("unexpected event: {other:?}"),
+        };
+        term.take_responses();
+        term.feed(b"\x1b_Ga=p,U=1,I=99,p=3,c=4,r=2\x1b\\");
+        assert_eq!(term.cursor(), (4, 2));
+        let events = term.take_events();
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            Event::Graphics(GraphicsEvent::Place(p)) => {
+                assert!(p.is_virtual);
+                assert_eq!((p.image_id, p.placement_id, p.cols, p.rows), (assigned_id, 3, 4, 2));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        // Scrolling on alt screen must not emit ScrollRegion when only virtual placements exist.
+        term.feed(b"\r\n");
+        assert!(term.take_events().is_empty());
+    }
+
+    #[test]
+    fn kitty_delete_virtual_and_direct_semantics() {
+        let mut term = Terminal::new(20, 5, 100);
+        term.feed(b"\x1b_Ga=T,U=1,f=32,s=1,v=1,i=10,I=50,c=2,r=2;AAAAAQ==\x1b\\");
+        term.feed(b"\x1b_Ga=T,f=32,s=1,v=1,i=11,c=2,r=1;AAAAAQ==\x1b\\");
+        term.take_events();
+
+        // d=A clears direct placements and drops non-virtual dims, keeping virtual id 10 & I=50.
+        term.feed(b"\x1b_Ga=d,d=A\x1b\\");
+        assert_eq!(
+            term.take_events(),
+            [Event::Graphics(GraphicsEvent::Delete(ImageDelete::All {
+                alt: false,
+                free: true,
+            }))]
+        );
+        // Re-placing by number I=50 still resolves to image 10.
+        term.feed(b"\x1b_Ga=p,I=50,U=1,c=3,r=2\x1b\\");
+        match &term.take_events()[0] {
+            Event::Graphics(GraphicsEvent::Place(p)) => assert_eq!(p.image_id, 10),
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        // d=N deletes by image number I=50 -> resolved to image id 10.
+        term.feed(b"\x1b_Ga=d,d=N,I=50\x1b\\");
+        assert_eq!(
+            term.take_events(),
+            [Event::Graphics(GraphicsEvent::Delete(ImageDelete::ById {
+                id: 10,
+                placement_id: 0,
+                free: true,
+            }))]
+        );
+
+        // d=R deletes closed range [x, y].
+        term.feed(b"\x1b_Ga=d,d=R,x=5,y=12\x1b\\");
+        assert_eq!(
+            term.take_events(),
+            [Event::Graphics(GraphicsEvent::Delete(
+                ImageDelete::ByIdRange {
+                    min: 5,
+                    max: 12,
+                    free: true,
+                }
+            ))]
+        );
+    }
+
+    #[test]
+    fn alt_screen_scroll_and_erase_syncs_direct_placements() {
+        let mut term = Terminal::new(20, 10, 100);
+        term.feed(b"\x1b[?1049h\x1b[4;1H");
+        term.feed(b"\x1b_Ga=T,f=32,s=1,v=1,i=1,c=2,r=2,C=1;AAAAAQ==\x1b\\");
+        term.take_events();
+
+        // Scroll region up/down, insert lines, delete lines.
+        term.feed(b"\x1b[2;8r\x1b[2S\x1b[1T");
+        assert_eq!(
+            term.take_events(),
+            [
+                Event::Graphics(GraphicsEvent::ScrollRegion {
+                    alt: true,
+                    top: 1,
+                    bottom: 8,
+                    delta: -2,
+                }),
+                Event::Graphics(GraphicsEvent::ScrollRegion {
+                    alt: true,
+                    top: 1,
+                    bottom: 8,
+                    delta: 1,
+                }),
+            ]
+        );
+        term.feed(b"\x1b[3;1H\x1b[2L\x1b[1M");
+        assert_eq!(
+            term.take_events(),
+            [
+                Event::Graphics(GraphicsEvent::ScrollRegion {
+                    alt: true,
+                    top: 2,
+                    bottom: 8,
+                    delta: 2,
+                }),
+                Event::Graphics(GraphicsEvent::ScrollRegion {
+                    alt: true,
+                    top: 2,
+                    bottom: 8,
+                    delta: -1,
+                }),
+            ]
+        );
+
+        // Erase display mode 0 from mid-row starts at next row; mode 1 to mid-row ends at row.
+        term.feed(b"\x1b[r\x1b[4;5H\x1b[0J\x1b[1J");
+        assert_eq!(
+            term.take_events(),
+            [
+                Event::Graphics(GraphicsEvent::Delete(ImageDelete::ByRowRange {
+                    alt: true,
+                    start: 4,
+                    end: 10,
+                })),
+                Event::Graphics(GraphicsEvent::Delete(ImageDelete::ByRowRange {
+                    alt: true,
+                    start: 0,
+                    end: 3,
+                })),
+            ]
+        );
+
+        // Erase display mode 0 from (0, 0) clears alt screen direct placements.
+        term.feed(b"\x1b[1;1H\x1b[0J");
+        assert_eq!(
+            term.take_events(),
+            [Event::Graphics(GraphicsEvent::Delete(
+                ImageDelete::ClearScreen { alt: true }
+            ))]
+        );
+        // After clear, further scrolls emit no redundant ScrollRegion events.
+        term.feed(b"\x1b[1S");
+        assert!(term.take_events().is_empty());
+
+        // Hard reset (RIS) emits Reset.
+        term.feed(b"\x1bc");
+        assert!(term.take_events().contains(&Event::Graphics(
+            GraphicsEvent::Delete(ImageDelete::Reset)
+        )));
+    }
+
+    #[test]
+    fn primary_csi_2j_erases_screen_image_on_blank_rows_and_keeps_scrollback_image() {
+        let mut term = Terminal::new(20, 6, 100);
+        // Put content into scrollback (history.1 = 2, rows 2..7 non-blank, row 7 blank).
+        term.feed(b"row1\r\nrow2\r\nrow3\r\nrow4\r\nrow5\r\nrow6\r\nrow7\r\n");
+        let base_before = term.take_frame().unwrap().history.1;
+        // Place one direct image on the blank bottom screen row (line = base_before + 5 = 7).
+        term.feed(b"\x1b_Ga=T,f=32,s=1,v=1,i=3,c=2,r=2,C=1;AAAAAQ==\x1b\\");
+        let placed_line = match &term.take_events()[0] {
+            Event::Graphics(GraphicsEvent::Transmit {
+                placement: Some(p), ..
+            }) => p.line,
+            other => panic!("unexpected event: {other:?}"),
+        };
+        assert_eq!(placed_line, base_before + 5);
+
+        // CSI 2 J without CSI 3 J keeps the 5 non-blank rows in history (advancing history.1 by 5),
+        // and emits ByRowRange covering the new cleared screen rows only (erasing line 7, keeping < 7).
+        term.feed(b"\x1b[2J");
+        let events = term.take_events();
+        let base_after = term.take_frame().unwrap().history.1;
+        assert_eq!(base_after, base_before + 5);
+        assert_eq!(
+            events,
+            [Event::Graphics(GraphicsEvent::Delete(
+                ImageDelete::ByRowRange {
+                    alt: false,
+                    start: base_after,
+                    end: base_after + 6,
+                }
+            ))]
+        );
+    }
+
+    #[test]
+    fn primary_scroll_up_partial_region_shifts_below_lines() {
+        let mut term = Terminal::new(20, 8, 100);
+        term.feed(b"\x1b[7;1H\x1b_Ga=T,f=32,s=1,v=1,i=4,c=2,r=1,C=1;AAAAAQ==\x1b\\");
+        term.take_events();
+
+        // Scroll region rows 0..4 up by 2: history.1 advances by 2, so rows 4..8 shift by +2.
+        term.feed(b"\x1b[1;4r\x1b[2S");
+        assert_eq!(
+            term.take_events(),
+            [Event::Graphics(GraphicsEvent::ScrollRegion {
+                alt: false,
+                top: 4,
+                bottom: 10,
+                delta: 2,
+            })]
+        );
+    }
+
+    #[test]
+    fn primary_reflow_remaps_direct_placement_line() {
+        let mut term = Terminal::new(20, 6, 100);
+        // Write a 20-char line that wraps into 2 rows when narrowed to 10 cols.
+        term.feed(b"0123456789abcdefghij\r\n");
+        term.feed(b"\x1b_Ga=T,f=32,s=1,v=1,i=9,c=2,r=1,C=1;AAAAAQ==\x1b\\below");
+        let placed_line = match &term.take_events()[0] {
+            Event::Graphics(GraphicsEvent::Transmit {
+                placement: Some(p), ..
+            }) => p.line,
+            other => panic!("unexpected event: {other:?}"),
+        };
+        assert_eq!(placed_line, 1);
+
+        // Narrow from 20 to 10 cols: line 0 wraps into 2 rows, so line 1 moves to 2.
+        term.resize(Size {
+            cols: 10,
+            rows: 6,
+            width: 80,
+            height: 96,
+        });
+        assert_eq!(
+            term.take_events(),
+            [Event::Graphics(GraphicsEvent::RemapLines(vec![(1, 2)]))]
+        );
     }
 }

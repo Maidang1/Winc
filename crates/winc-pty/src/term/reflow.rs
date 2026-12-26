@@ -21,6 +21,8 @@ pub(super) struct Reflowed {
     pub cursor: (usize, usize),
     /// `history` 中开头有多少行属于清屏前的内容（见 [`reflow`] 的 `cleared`）。
     pub cleared: usize,
+    /// `tracked` 中的源行号在新列表中的映射：`(旧索引, 新索引)`。
+    pub remapped: Vec<(usize, usize)>,
 }
 
 /// 重排中的一项：原样留下的回滚行，或一行格子。
@@ -50,12 +52,16 @@ pub(super) fn reflow(
     rows: usize,
     prompt: Option<usize>,
     keep_history: bool,
+    tracked: &[usize],
 ) -> Reflowed {
     let mut items: Vec<Item> = Vec::with_capacity(history.len() + screen.len());
     let history_len = history.len();
     let mut screen_start = 0;
     let mut group: Vec<Row> = Vec::new();
     let mut group_cursor = None;
+    let mut group_tracked: Vec<(usize, usize)> = Vec::new();
+    let mut next_tracked = 0usize;
+    let mut remapped: Vec<(usize, usize)> = Vec::with_capacity(tracked.len());
     let mut cursor_at = None;
     // 清屏前的内容重排后占 `items` 开头的多少项；跨过分界的逻辑行算在分界之后。
     let mut floor = 0;
@@ -74,10 +80,12 @@ pub(super) fn reflow(
             flush(
                 &mut group,
                 &mut group_cursor,
+                &mut group_tracked,
                 pending,
                 cols,
                 &mut items,
                 &mut cursor_at,
+                &mut remapped,
                 true,
             );
             screen_start = items.len();
@@ -85,9 +93,16 @@ pub(super) fn reflow(
         if index == cleared {
             floor = items.len();
         }
+        let is_tracked = tracked.get(next_tracked) == Some(&index);
+        if is_tracked {
+            next_tracked += 1;
+        }
         let row = match source {
             Source::Line(line) => {
                 if group.is_empty() && !line.wrapped && line_cells(&line) <= cols {
+                    if is_tracked {
+                        remapped.push((index, items.len()));
+                    }
                     items.push(Item::Line(line));
                     continue;
                 }
@@ -98,41 +113,51 @@ pub(super) fn reflow(
                 };
                 Row::from_line(&line, width)
             }
-            Source::Row(index, mut row) => {
-                if prompt.is_some_and(|start| index >= start) {
+            Source::Row(row_idx, mut row) => {
+                if prompt.is_some_and(|start| row_idx >= start) {
                     // 提示符保留原有内容和行距，shell 可从光标所在行退回提示符首行重画。
                     flush(
                         &mut group,
                         &mut group_cursor,
+                        &mut group_tracked,
                         pending,
                         cols,
                         &mut items,
                         &mut cursor_at,
+                        &mut remapped,
                         false,
                     );
-                    if index == cursor.0 {
+                    if is_tracked {
+                        remapped.push((index, items.len()));
+                    }
+                    if row_idx == cursor.0 {
                         cursor_at = Some((items.len(), cursor.1.min(cols - 1)));
                     }
                     row.resize(cols);
                     items.push(Item::Row(row));
                     continue;
                 }
-                if index == cursor.0 {
+                if row_idx == cursor.0 {
                     group_cursor = Some((group.len(), cursor.1));
                 }
                 row
             }
         };
+        if is_tracked {
+            group_tracked.push((group.len(), index));
+        }
         let wrapped = row.wrapped;
         group.push(row);
         if !wrapped {
             flush(
                 &mut group,
                 &mut group_cursor,
+                &mut group_tracked,
                 pending,
                 cols,
                 &mut items,
                 &mut cursor_at,
+                &mut remapped,
                 false,
             );
         }
@@ -140,10 +165,12 @@ pub(super) fn reflow(
     flush(
         &mut group,
         &mut group_cursor,
+        &mut group_tracked,
         pending,
         cols,
         &mut items,
         &mut cursor_at,
+        &mut remapped,
         false,
     );
 
@@ -182,6 +209,7 @@ pub(super) fn reflow(
         rows: screen,
         cursor: (cursor_item - start, cursor_col.min(cols)),
         cleared: floor,
+        remapped,
     }
 }
 
@@ -243,13 +271,16 @@ enum Source {
 ///
 /// 逻辑行的标记合到折开后的第一行上。光标在逻辑行末尾且 `pending` 为真时停在最后一行的行尾
 /// （列等于 `cols`），不另起一行。`continues` 表示逻辑行跨过回滚缓冲与屏幕的分界。
+#[allow(clippy::too_many_arguments)]
 fn flush(
     group: &mut Vec<Row>,
     group_cursor: &mut Option<(usize, usize)>,
+    group_tracked: &mut Vec<(usize, usize)>,
     pending: bool,
     cols: usize,
     items: &mut Vec<Item>,
     cursor_at: &mut Option<(usize, usize)>,
+    remapped: &mut Vec<(usize, usize)>,
     continues: bool,
 ) {
     if group.is_empty() {
@@ -268,12 +299,21 @@ fn flush(
         }
     }
     let cursor = group_cursor.take();
+    let track_rows = !group_tracked.is_empty();
+    let mut row_starts: Vec<usize> = if track_rows {
+        Vec::with_capacity(group.len())
+    } else {
+        Vec::new()
+    };
 
     // 逐格拼起来：去掉换行时留下的占位空格，最后一行去掉行尾的空白（光标停在空白里时留到光标）。
     let mut cells: Vec<(Cell, Option<Extra>)> = Vec::new();
     let mut cursor_offset = None;
     let last = group.len() - 1;
     for (i, row) in group.iter_mut().enumerate() {
+        if track_rows {
+            row_starts.push(cells.len());
+        }
         let cursor_col = cursor.filter(|&(r, _)| r == i).map(|(_, c)| c);
         let wraps = i != last || continues;
         let mut end = if wraps {
@@ -307,8 +347,15 @@ fn flush(
     let mut row = Row::new(cols, Color::Default);
     let mut col: usize = 0;
     let mut out_cursor = None;
+    let mut tracked_cursor = 0usize;
 
     for (k, (cell, extra)) in cells.into_iter().enumerate() {
+        while let Some(&(row_i, src_i)) = group_tracked.get(tracked_cursor)
+            && row_starts[row_i] <= k
+        {
+            remapped.push((src_i, items.len()));
+            tracked_cursor += 1;
+        }
         if cell.attrs.has(SPACER) {
             if cursor_offset == Some(k) {
                 out_cursor = Some((items.len() - first, col.saturating_sub(1)));
@@ -364,6 +411,10 @@ fn flush(
         }
         out_cursor = Some((items.len() - first, col.min(cols)));
     }
+    for &(_, src_i) in &group_tracked[tracked_cursor..] {
+        remapped.push((src_i, items.len()));
+    }
+    group_tracked.clear();
     if continues {
         row.wrapped = true;
         // 此行只放回回滚缓冲，保留实际内容，复制时可与下一行直接拼接。

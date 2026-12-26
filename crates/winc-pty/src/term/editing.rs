@@ -185,6 +185,7 @@ impl Emulator {
         }
         let to_history = top == 0 && !self.alt;
         let full = top == 0 && bottom == self.rows;
+        let base_before = self.history.range().1;
         let (cols, bg) = (self.cols, self.pen.bg);
 
         for _ in 0..n {
@@ -202,6 +203,50 @@ impl Emulator {
             screen.rows.insert(bottom - 1, row);
         }
 
+        if self.alt {
+            if self.graphics.has_direct(true) {
+                self.events
+                    .push(Event::Graphics(crate::protocol::GraphicsEvent::ScrollRegion {
+                        alt: true,
+                        top: top as u64,
+                        bottom: bottom as u64,
+                        delta: -(n as i64),
+                    }));
+            }
+        } else if top > 0 {
+            let (rtop, rbottom) = (base_before + top as u64, base_before + bottom as u64);
+            let delta = -(n as i64);
+            self.graphics.shift_primary_lines(rtop, rbottom, delta);
+            if self.graphics.has_direct(false) {
+                self.events
+                    .push(Event::Graphics(crate::protocol::GraphicsEvent::ScrollRegion {
+                        alt: false,
+                        top: rtop,
+                        bottom: rbottom,
+                        delta,
+                    }));
+            }
+        } else if bottom < self.rows {
+            // `history.1` 已前进 `n`，区域下方的屏幕行需同步加 `n` 才能留在原位。
+            let (rtop, rbottom) = (
+                base_before + bottom as u64,
+                base_before + self.rows as u64 + n as u64,
+            );
+            let delta = n as i64;
+            self.graphics.shift_primary_lines(rtop, rbottom, delta);
+            if self.graphics.has_direct(false) {
+                self.events
+                    .push(Event::Graphics(crate::protocol::GraphicsEvent::ScrollRegion {
+                        alt: false,
+                        top: rtop,
+                        bottom: rbottom,
+                        delta,
+                    }));
+            }
+        } else {
+            self.graphics.prune_primary_lines(self.history.range().0);
+        }
+
         if full {
             self.damage.scroll_up(n);
         } else {
@@ -213,12 +258,29 @@ impl Emulator {
     pub(super) fn scroll_down(&mut self, n: usize) {
         let (top, bottom) = (self.top, self.bottom);
         let n = n.min(bottom - top);
+        if n == 0 {
+            return;
+        }
         let (cols, bg) = (self.cols, self.pen.bg);
         let rows = &mut self.screen_mut().rows;
         for _ in 0..n {
             let mut row = rows.remove(bottom - 1);
             row.reset(cols, bg);
             rows.insert(top, row);
+        }
+        let (rtop, rbottom) = (self.current_line(top), self.current_line(bottom));
+        let delta = n as i64;
+        if !self.alt {
+            self.graphics.shift_primary_lines(rtop, rbottom, delta);
+        }
+        if self.graphics.has_direct(self.alt) {
+            self.events
+                .push(Event::Graphics(crate::protocol::GraphicsEvent::ScrollRegion {
+                    alt: self.alt,
+                    top: rtop,
+                    bottom: rbottom,
+                    delta,
+                }));
         }
         self.damage.range(top, bottom);
     }
@@ -253,6 +315,22 @@ impl Emulator {
             row.reset(cols, bg);
             rows.insert(bottom - 1, row);
         }
+        if n > 0 {
+            let (rtop, rbottom) = (self.current_line(cursor.row), self.current_line(bottom));
+            let delta = -(n as i64);
+            if !self.alt {
+                self.graphics.shift_primary_lines(rtop, rbottom, delta);
+            }
+            if self.graphics.has_direct(self.alt) {
+                self.events
+                    .push(Event::Graphics(crate::protocol::GraphicsEvent::ScrollRegion {
+                        alt: self.alt,
+                        top: rtop,
+                        bottom: rbottom,
+                        delta,
+                    }));
+            }
+        }
         self.damage.range(cursor.row, bottom);
         self.set_cursor(cursor.row, 0);
     }
@@ -285,6 +363,51 @@ impl Emulator {
             0 => {
                 if (cursor.row, cursor.col) == (0, 0) {
                     self.keep_screen_in_history();
+                    if self.alt {
+                        if self.graphics.has_direct(true) {
+                            self.graphics.clear_direct(true);
+                            self.events
+                                .push(Event::Graphics(crate::protocol::GraphicsEvent::Delete(
+                                    crate::protocol::ImageDelete::ClearScreen { alt: true },
+                                )));
+                        }
+                    } else {
+                        let (start, end) = (self.current_line(0), self.current_line(self.rows));
+                        self.graphics.remove_primary_lines(start, end);
+                        if self.graphics.has_direct(false) {
+                            self.events
+                                .push(Event::Graphics(crate::protocol::GraphicsEvent::Delete(
+                                    crate::protocol::ImageDelete::ByRowRange {
+                                        alt: false,
+                                        start,
+                                        end,
+                                    },
+                                )));
+                        }
+                    }
+                } else {
+                    let start_row = if cursor.col == 0 {
+                        cursor.row
+                    } else {
+                        cursor.row + 1
+                    };
+                    if start_row < self.rows {
+                        let (start, end) =
+                            (self.current_line(start_row), self.current_line(self.rows));
+                        if !self.alt {
+                            self.graphics.remove_primary_lines(start, end);
+                        }
+                        if self.graphics.has_direct(self.alt) {
+                            self.events
+                                .push(Event::Graphics(crate::protocol::GraphicsEvent::Delete(
+                                    crate::protocol::ImageDelete::ByRowRange {
+                                        alt: self.alt,
+                                        start,
+                                        end,
+                                    },
+                                )));
+                        }
+                    }
                 }
                 self.erase_cells(cursor.row, cursor.col, self.cols);
                 for row in cursor.row + 1..self.rows {
@@ -292,6 +415,27 @@ impl Emulator {
                 }
             }
             1 => {
+                let end_row = if cursor.col + 1 >= self.cols {
+                    cursor.row + 1
+                } else {
+                    cursor.row
+                };
+                if end_row > 0 {
+                    let (start, end) = (self.current_line(0), self.current_line(end_row));
+                    if !self.alt {
+                        self.graphics.remove_primary_lines(start, end);
+                    }
+                    if self.graphics.has_direct(self.alt) {
+                        self.events
+                            .push(Event::Graphics(crate::protocol::GraphicsEvent::Delete(
+                                crate::protocol::ImageDelete::ByRowRange {
+                                    alt: self.alt,
+                                    start,
+                                    end,
+                                },
+                            )));
+                    }
+                }
                 for row in 0..cursor.row {
                     self.erase_row(row);
                 }
@@ -300,10 +444,24 @@ impl Emulator {
             2 => {
                 self.keep_screen_in_history();
                 if self.alt || self.history_erased {
+                    self.graphics.clear_direct(self.alt);
                     self.events
                         .push(Event::Graphics(crate::protocol::GraphicsEvent::Delete(
                             crate::protocol::ImageDelete::ClearScreen { alt: self.alt },
                         )));
+                } else {
+                    let (start, end) = (self.current_line(0), self.current_line(self.rows));
+                    self.graphics.remove_primary_lines(start, end);
+                    if self.graphics.has_direct(false) {
+                        self.events
+                            .push(Event::Graphics(crate::protocol::GraphicsEvent::Delete(
+                                crate::protocol::ImageDelete::ByRowRange {
+                                    alt: false,
+                                    start,
+                                    end,
+                                },
+                            )));
+                    }
                 }
                 if !self.alt {
                     self.cleared = self.history.range().1;
@@ -322,6 +480,7 @@ impl Emulator {
                 self.history_erased = true;
                 self.last_kept = None;
                 self.history.clear();
+                self.graphics.prune_primary_lines(self.history.range().0);
                 self.blocks.dirty = true;
                 self.damage.reset = true;
                 self.damage.all();
@@ -408,6 +567,7 @@ impl Emulator {
         }
         self.last_kept = None;
         self.history.clear();
+        self.graphics.clear_direct(false);
         self.events
             .push(Event::Graphics(crate::protocol::GraphicsEvent::Delete(
                 crate::protocol::ImageDelete::ClearScreen { alt: false },

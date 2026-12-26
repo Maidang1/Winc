@@ -254,8 +254,30 @@ fn from_helper() -> Vec<FromHelper> {
                     cell_x: 1,
                     cell_y: 2,
                     z: -1,
+                    is_virtual: false,
                 }),
             }),
+        },
+        FromHelper::Event {
+            tab: 1,
+            event: Event::Graphics(GraphicsEvent::Place(ImagePlacement {
+                image_id: 9,
+                placement_id: 3,
+                alt: false,
+                line: 0,
+                col: 0,
+                cols: 30,
+                rows: 8,
+                fit_cells: true,
+                src_x: 0,
+                src_y: 0,
+                src_w: 0,
+                src_h: 0,
+                cell_x: 0,
+                cell_y: 0,
+                z: 0,
+                is_virtual: true,
+            })),
         },
         FromHelper::Event {
             tab: 1,
@@ -266,6 +288,39 @@ fn from_helper() -> Vec<FromHelper> {
                 z: Some(2),
                 free: true,
             })),
+        },
+        FromHelper::Event {
+            tab: 1,
+            event: Event::Graphics(GraphicsEvent::Delete(ImageDelete::ByIdRange {
+                min: 2,
+                max: 9,
+                free: true,
+            })),
+        },
+        FromHelper::Event {
+            tab: 1,
+            event: Event::Graphics(GraphicsEvent::Delete(ImageDelete::ByRowRange {
+                alt: false,
+                start: 10,
+                end: 24,
+            })),
+        },
+        FromHelper::Event {
+            tab: 1,
+            event: Event::Graphics(GraphicsEvent::Delete(ImageDelete::Reset)),
+        },
+        FromHelper::Event {
+            tab: 1,
+            event: Event::Graphics(GraphicsEvent::ScrollRegion {
+                alt: true,
+                top: 2,
+                bottom: 20,
+                delta: -3,
+            }),
+        },
+        FromHelper::Event {
+            tab: 1,
+            event: Event::Graphics(GraphicsEvent::RemapLines(vec![(10, 12), (15, 19)])),
         },
         FromHelper::Event {
             tab: 1,

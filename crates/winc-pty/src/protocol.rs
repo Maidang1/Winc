@@ -19,7 +19,7 @@ pub const MAGIC: [u8; 8] = *b"winc-pty";
 /// 协议版本号。
 ///
 /// 消息的格式每变化一次加一。
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 /// 一条消息的长度上限（字节，64 MiB）。
 ///
 /// 超过上限的消息视为对方出错并断开连接，避免一个错误的长度使对端分配数 GB 内存。
@@ -458,6 +458,8 @@ pub struct ImagePlacement {
     pub cell_y: u16,
     /// 层级（小于 0 画在文字下方，否则画在文字上方）。
     pub z: i32,
+    /// 是否为 Unicode 占位符使用的虚拟放置（`U=1`）。
+    pub is_virtual: bool,
 }
 
 /// 删除图片或放置的范围。
@@ -535,6 +537,26 @@ pub enum ImageDelete {
         /// 是否作用于备用屏。
         alt: bool,
     },
+    /// 按图片编号闭区间删除（`d=r`/`R`）。
+    ByIdRange {
+        /// 起始图片编号（含）。
+        min: u32,
+        /// 结束图片编号（含）。
+        max: u32,
+        /// 是否同时释放不再被引用的图片数据。
+        free: bool,
+    },
+    /// 删除与行号区间 `[start, end)` 相交的直接放置（用于部分擦除屏幕或主屏 `CSI 2 J`）。
+    ByRowRange {
+        /// 是否作用于备用屏。
+        alt: bool,
+        /// 起始行号（含）。
+        start: u64,
+        /// 结束行号（不含）。
+        end: u64,
+    },
+    /// 终端硬复位（RIS）：清空全部直接放置、虚拟放置和图片数据。
+    Reset,
 }
 
 /// Kitty 图形协议事件。
@@ -561,6 +583,21 @@ pub enum GraphicsEvent {
     Place(ImagePlacement),
     /// 删除图片或放置（`a=d` 或清屏）。
     Delete(ImageDelete),
+    /// 滚动区域内发生行位移：将区间 `[top, bottom)` 内与区域相交的直接放置按 `delta` 平移。
+    ///
+    /// 负值表示上移，正值表示下移；移出区间边界的放置将被移除。
+    ScrollRegion {
+        /// 是否作用于备用屏。
+        alt: bool,
+        /// 区域起始行号（含）。
+        top: u64,
+        /// 区域结束行号（不含）。
+        bottom: u64,
+        /// 位移行数（负值上移，正值下移）。
+        delta: i64,
+    },
+    /// 主屏重排后更新直接放置的锚定绝对行号：每一项为 `(旧行号, 新行号)`。
+    RemapLines(Vec<(u64, u64)>),
 }
 
 /// 是否为打开请求接受的远端路径：绝对路径，不含 `..` 段和控制字符。

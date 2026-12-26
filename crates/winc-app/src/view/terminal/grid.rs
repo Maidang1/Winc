@@ -1,6 +1,11 @@
 //! 网格的绘制：终端颜色换算、按样式分段绘制一行、光标、输入法组字。
 
 use super::*;
+use crate::app::terminal::images::placeholder::{
+    PLACEHOLDER, PlaceholderRun, ResolvedPlaceholder, diacritic_index, push_placeholder,
+    resolve_placeholder,
+};
+use crate::app::terminal::images::{TermImage, TermImages};
 use winc_pty::width::{char_width, is_emoji_tail};
 
 use crate::view::editor::ligature_at;
@@ -235,6 +240,7 @@ pub(super) fn draw_line(
     baseline: f32,
     marks: &[(usize, usize, Color)],
     clip: Rect,
+    images: Option<&TermImages>,
 ) {
     let (cell, size) = (app.metrics.terminal_cell, app.fonts.terminal);
     let parts = segments(line);
@@ -264,6 +270,8 @@ pub(super) fn draw_line(
 
     let ligatures = app.config.editor_font_ligatures == Some(true);
     let mut chars: Vec<char> = Vec::new();
+    let mut prev_placeholder: Option<ResolvedPlaceholder> = None;
+    let mut placeholder_runs: Vec<PlaceholderRun> = Vec::new();
     for (part_idx, (part, &Paint { fg, shape, .. })) in parts.iter().zip(&styles).enumerate() {
         let attrs = part.style.attrs;
         let mut font = Font::new(TERMINAL_FONT, size);
@@ -279,91 +287,127 @@ pub(super) fn draw_line(
         let (mut offset, mut joined) = (0, 0);
         // 当前字符在 `part.text` 中的字符序号。
         let mut index = 0;
-        if !attrs.has(Attrs::HIDDEN) {
-            if !part.text.is_empty()
-                && part.text.bytes().all(|b| (0x20..=0x7e).contains(&b))
-                && (!ligatures || !part.text.bytes().any(|b| b.is_ascii_punctuation()))
-            {
-                frame.cell_ascii_run(
-                    font,
-                    (x_of(part.start), baseline),
-                    cell,
-                    part.text,
-                    fg,
-                    clip,
-                );
-            } else {
-                if ligatures {
-                    chars.clear();
-                    chars.extend(part.text.chars());
+        let mut has_placeholder = false;
+        if attrs.has(Attrs::HIDDEN) {
+            prev_placeholder = None;
+        } else if !part.text.is_empty()
+            && part.text.bytes().all(|b| (0x20..=0x7e).contains(&b))
+            && (!ligatures || !part.text.bytes().any(|b| b.is_ascii_punctuation()))
+        {
+            prev_placeholder = None;
+            frame.cell_ascii_run(
+                font,
+                (x_of(part.start), baseline),
+                cell,
+                part.text,
+                fg,
+                clip,
+            );
+        } else {
+            if ligatures {
+                chars.clear();
+                chars.extend(part.text.chars());
+            }
+            for (c, w) in cells(part.text) {
+                index += 1;
+                let rest = &part.text[offset..];
+                offset += c.len_utf8();
+                if offset <= joined {
+                    col += w;
+                    continue;
                 }
-                for (c, w) in cells(part.text) {
-                    index += 1;
-                    let rest = &part.text[offset..];
-                    offset += c.len_utf8();
-                    if offset <= joined {
-                        col += w;
-                        continue;
+                if w == 0 {
+                    if !is_emoji_tail(c) {
+                        let at = base.map(|(at, cells)| (x_of(at), cells));
+                        draw_mark(frame, (font, cell), (at, x_of(col), baseline), c, fg, clip);
                     }
-                    if w == 0 {
-                        if !is_emoji_tail(c) {
-                            let at = base.map(|(at, cells)| (x_of(at), cells));
-                            draw_mark(frame, (font, cell), (at, x_of(col), baseline), c, fg, clip);
+                    continue;
+                }
+                if c == PLACEHOLDER {
+                    let mut diacritics = Vec::with_capacity(3);
+                    let mut end_offset = offset;
+                    for (nc, nw) in cells(&part.text[offset..]) {
+                        if nw != 0 {
+                            break;
                         }
-                        continue;
-                    }
-                    base = Some((col, w));
-                    let at = Rect::new(x_of(col), row.y, w as f32 * cell, row.h);
-                    let fg = if is_shape(c) { shape } else { fg };
-                    let start = (x_of(col), baseline);
-                    // 连字只含单格的 ASCII 符号，字节数、字符数和格数相同，且不越出本段的样式。
-                    if ligatures
-                        && let Some(end) =
-                            ligature_at(&chars, index - 1, (chars.len(), chars.len()))
-                    {
-                        let len = end - (index - 1);
-                        if frame.cell_ligatures(font, start, cell, &rest[..len], fg, clip) {
-                            joined = offset - c.len_utf8() + len;
-                            base = Some((col + len - 1, 1));
-                            col += w;
-                            continue;
+                        if diacritics.len() < 3
+                            && let Some(idx) = diacritic_index(nc)
+                        {
+                            diacritics.push(idx);
                         }
+                        end_offset += nc.len_utf8();
                     }
-                    if let Some(drawn) =
-                        draw_shaped(frame, (font, cell), start, rest, true, fg, clip)
-                    {
-                        joined = offset - c.len_utf8() + drawn;
-                        col += w;
-                        continue;
-                    }
-                    // 序列占其中各字符的格数之和：国旗的两个区域指示符各占一格。
-                    let whole = sequence_prefix(rest).filter(|unit| {
-                        let span = cells(unit).map(|(_, w)| w).sum();
-                        let x = x_of(col);
-                        frame.cell_sequence(size, (x, baseline), cell, span, unit, fg, clip)
-                    });
-                    if let Some(unit) = whole {
-                        joined = offset - c.len_utf8() + unit.len();
-                    } else if c != ' ' && !draw_cell_graphic(frame, c, at, fg, clip) {
-                        let at = (x_of(col), baseline);
-                        let spare = spare_cell(
-                            c,
-                            w,
-                            col,
-                            part_idx,
-                            &part.text[offset..],
-                            &parts,
-                            &styles,
-                            marks,
-                            cell,
-                            row.w,
+                    joined = end_offset;
+                    has_placeholder = true;
+                    if images.is_some_and(TermImages::has_virtuals) {
+                        let resolved = resolve_placeholder(
+                            part.style.fg,
+                            part.style.underline_color,
+                            &diacritics,
+                            prev_placeholder,
                         );
-                        let span = cpui_render::CellSpan::new(w).with_spare(spare);
-                        frame.cell_char_in(font, at, cell, span, c, fg, clip);
+                        prev_placeholder = resolved;
+                        if let Some(cell_info) = resolved {
+                            push_placeholder(&mut placeholder_runs, col, cell_info);
+                        }
+                    } else {
+                        prev_placeholder = None;
                     }
                     col += w;
+                    continue;
                 }
+                prev_placeholder = None;
+                base = Some((col, w));
+                let at = Rect::new(x_of(col), row.y, w as f32 * cell, row.h);
+                let fg = if is_shape(c) { shape } else { fg };
+                let start = (x_of(col), baseline);
+                // 连字只含单格的 ASCII 符号，字节数、字符数和格数相同，且不越出本段的样式。
+                if ligatures
+                    && let Some(end) = ligature_at(&chars, index - 1, (chars.len(), chars.len()))
+                {
+                    let len = end - (index - 1);
+                    if frame.cell_ligatures(font, start, cell, &rest[..len], fg, clip) {
+                        joined = offset - c.len_utf8() + len;
+                        base = Some((col + len - 1, 1));
+                        col += w;
+                        continue;
+                    }
+                }
+                if let Some(drawn) = draw_shaped(frame, (font, cell), start, rest, true, fg, clip) {
+                    joined = offset - c.len_utf8() + drawn;
+                    col += w;
+                    continue;
+                }
+                // 序列占其中各字符的格数之和：国旗的两个区域指示符各占一格。
+                let whole = sequence_prefix(rest).filter(|unit| {
+                    let span = cells(unit).map(|(_, w)| w).sum();
+                    let x = x_of(col);
+                    frame.cell_sequence(size, (x, baseline), cell, span, unit, fg, clip)
+                });
+                if let Some(unit) = whole {
+                    joined = offset - c.len_utf8() + unit.len();
+                } else if c != ' ' && !draw_cell_graphic(frame, c, at, fg, clip) {
+                    let at = (x_of(col), baseline);
+                    let spare = spare_cell(
+                        c,
+                        w,
+                        col,
+                        part_idx,
+                        &part.text[offset..],
+                        &parts,
+                        &styles,
+                        marks,
+                        cell,
+                        row.w,
+                    );
+                    let span = cpui_render::CellSpan::new(w).with_spare(spare);
+                    frame.cell_char_in(font, at, cell, span, c, fg, clip);
+                }
+                col += w;
             }
+        }
+        if has_placeholder {
+            continue;
         }
         let span = |y: f32, h: f32| {
             Rect::new(
@@ -385,6 +429,13 @@ pub(super) fn draw_line(
         if attrs.has(Attrs::STRIKE) && part.end > part.start {
             let y = (baseline - app.metrics.terminal.x_height / 2.0).round();
             frame.rect_clipped(span(y, 1.0), 0.0, fg, clip);
+        }
+    }
+    if let Some(images) = images
+        && !placeholder_runs.is_empty()
+    {
+        for run in placeholder_runs {
+            draw_placeholder_run(frame, images, run, row, cell, clip);
         }
     }
 }
@@ -695,7 +746,10 @@ fn draw_cluster(
     clip: Rect,
 ) {
     let attrs = cluster.style.attrs;
-    if attrs.has(Attrs::HIDDEN) || draw_cell_graphic(frame, cluster.base, at, color, clip) {
+    if cluster.base == PLACEHOLDER
+        || attrs.has(Attrs::HIDDEN)
+        || draw_cell_graphic(frame, cluster.base, at, color, clip)
+    {
         return;
     }
     let (cell, size) = (app.metrics.terminal_cell, app.fonts.terminal);
@@ -818,6 +872,123 @@ pub(super) fn draw_preedit(
     Some(at)
 }
 
+/// 计算放置的源图裁剪矩形 `(sx, sy, sw, sh)`（按原图像素坐标裁剪）。
+fn source_crop(placement: &winc_pty::protocol::ImagePlacement, orig: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    let (orig_w, orig_h) = orig;
+    let sx = placement.src_x.min(orig_w);
+    let sy = placement.src_y.min(orig_h);
+    let sw = if placement.src_w > 0 {
+        placement.src_w.min(orig_w.saturating_sub(sx))
+    } else {
+        orig_w.saturating_sub(sx)
+    };
+    let sh = if placement.src_h > 0 {
+        placement.src_h.min(orig_h.saturating_sub(sy))
+    } else {
+        orig_h.saturating_sub(sy)
+    };
+    (sw > 0 && sh > 0).then_some((sx, sy, sw, sh))
+}
+
+/// 将终端图片按源裁剪区域绘制到目标逻辑矩形 `rect`，并裁到 `clip`。
+fn blit_term_image(
+    frame: &mut Frame<'_>,
+    img: &TermImage,
+    (sx, sy, sw, sh): (u32, u32, u32, u32),
+    rect: Rect,
+    clip: Rect,
+) {
+    let visible = rect.intersect(clip);
+    if visible.w <= 0.0 || visible.h <= 0.0 {
+        return;
+    }
+    let scale = frame.scale().max(1.0);
+    let (orig_w, orig_h) = img.original;
+    let px = &img.pixels;
+    let full_source = sx == 0 && sy == 0 && sw == orig_w && sh == orig_h;
+    if full_source {
+        let phys_w = (rect.w * scale).round().max(1.0) as u32;
+        let phys_h = (rect.h * scale).round().max(1.0) as u32;
+        img.blit_scaled(phys_w, phys_h, |src| {
+            if phys_w == src.width && phys_h == src.height {
+                frame.pixels((rect.x, rect.y), src.width, src.height, &src.rgba, clip);
+            } else {
+                frame.pixels_scaled(rect, src.width, src.height, &src.rgba, clip);
+            }
+        });
+        return;
+    }
+    let map = |v: u32, orig: u32, cur: u32| -> u32 {
+        if orig == 0 {
+            0
+        } else {
+            ((u64::from(v) * u64::from(cur)) / u64::from(orig)) as u32
+        }
+    };
+    let cx = map(sx, orig_w, px.width).min(px.width.saturating_sub(1));
+    let cy = map(sy, orig_h, px.height).min(px.height.saturating_sub(1));
+    let cw = map(sw, orig_w, px.width)
+        .max(1)
+        .min(px.width.saturating_sub(cx));
+    let ch = map(sh, orig_h, px.height)
+        .max(1)
+        .min(px.height.saturating_sub(cy));
+    let stride = px.width as usize * 4;
+    let mut crop = Vec::with_capacity(cw as usize * ch as usize * 4);
+    for row_i in cy..cy + ch {
+        let start = row_i as usize * stride + cx as usize * 4;
+        crop.extend_from_slice(&px.rgba[start..start + cw as usize * 4]);
+    }
+    frame.pixels_scaled(rect, cw, ch, &crop, clip);
+}
+
+/// 绘制一行内连续的一段 Kitty Unicode 占位符对应的虚拟图片切片。
+fn draw_placeholder_run(
+    frame: &mut Frame<'_>,
+    images: &TermImages,
+    run: PlaceholderRun,
+    row: Rect,
+    cell: f32,
+    clip: Rect,
+) {
+    let Some((placement, img)) = images.virtual_placement(run.image_id, run.placement_id) else {
+        return;
+    };
+    let grid_cols = u32::from(placement.cols.max(1));
+    let grid_rows = u32::from(placement.rows.max(1));
+    if run.img_row >= grid_rows || run.img_col >= grid_cols {
+        return;
+    }
+    let Some((sx, sy, sw, sh)) = source_crop(placement, img.original) else {
+        return;
+    };
+    let visible_cols = (run.len_cols as u32).min(grid_cols - run.img_col);
+    let box_w = grid_cols as f32 * cell;
+    let box_h = grid_rows as f32 * row.h;
+    let aspect = sw as f32 / sh as f32;
+    let (draw_w, draw_h) = if box_w / box_h > aspect {
+        (box_h * aspect, box_h)
+    } else {
+        (box_w, box_w / aspect)
+    };
+    let pad_x = (box_w - draw_w) * 0.5;
+    let pad_y = (box_h - draw_h) * 0.5;
+    let full_x = row.x + (run.start_col as f32 - run.img_col as f32) * cell + pad_x;
+    let full_y = row.y - run.img_row as f32 * row.h + pad_y;
+    let rect = Rect::new(full_x, full_y, draw_w, draw_h);
+    let run_rect = Rect::new(
+        row.x + run.start_col as f32 * cell,
+        row.y,
+        visible_cols as f32 * cell,
+        row.h,
+    );
+    let run_clip = clip.intersect(run_rect);
+    if run_clip.w <= 0.0 || run_clip.h <= 0.0 {
+        return;
+    }
+    blit_term_image(frame, img, (sx, sy, sw, sh), rect, run_clip);
+}
+
 /// 绘制终端内联图片（Kitty 图形协议）。
 ///
 /// `below_text` 为真时只画 `z < 0` 的图片（位于文字下方），为假时只画 `z >= 0` 的图片（位于文字上方）。
@@ -833,38 +1004,27 @@ pub(super) fn draw_images(
     let alt = tab.modes.has(Modes::ALT_SCREEN);
     let scale = frame.scale().max(1.0);
     for (placement, img) in tab.images.iter_visible(alt, below_text) {
-        let anchor = if placement.alt {
-            tab.history.1 + placement.line
+        let display_row: i64 = if placement.alt {
+            tab.display_of(tab.history.1 + placement.line) as i64
+        } else if placement.line < tab.history.0 {
+            // 起始行已滚出回滚缓冲顶部时保留负行偏移，让图片向上裁切而不是贴死在第 0 行。
+            -((tab.history.0 - placement.line) as i64)
         } else {
-            placement.line
+            tab.display_of(placement.line) as i64
         };
-        let display_row = tab.display_of(anchor);
-        if matches!(tab.row_at(display_row), Some(ViewRow::Fold(..))) {
+        if display_row >= 0 && matches!(tab.row_at(display_row as u64), Some(ViewRow::Fold(..))) {
             continue;
         }
         let x = grid.x + f32::from(placement.col) * cell + f32::from(placement.cell_x) / scale;
         let y = origin
-            + (display_row as i64 - first as i64) as f32 * lh
+            + (display_row - first as i64) as f32 * lh
             + f32::from(placement.cell_y) / scale;
         let box_w = f32::from(placement.cols.max(1)) * cell;
         let box_h = f32::from(placement.rows.max(1)) * lh;
 
-        let (orig_w, orig_h) = img.original;
-        let sx = placement.src_x.min(orig_w);
-        let sy = placement.src_y.min(orig_h);
-        let sw = if placement.src_w > 0 {
-            placement.src_w.min(orig_w.saturating_sub(sx))
-        } else {
-            orig_w.saturating_sub(sx)
-        };
-        let sh = if placement.src_h > 0 {
-            placement.src_h.min(orig_h.saturating_sub(sy))
-        } else {
-            orig_h.saturating_sub(sy)
-        };
-        if sw == 0 || sh == 0 {
+        let Some((sx, sy, sw, sh)) = source_crop(placement, img.original) else {
             continue;
-        }
+        };
 
         // 显式指定了 `c`/`r` 时在占格矩形内等比缩放；未指定时按 1:1 物理像素绘制（不放大模糊小图）。
         let (draw_w, draw_h) = if placement.fit_cells {
@@ -885,47 +1045,7 @@ pub(super) fn draw_images(
             }
         };
         let rect = Rect::new(x, y, draw_w, draw_h);
-        let visible = rect.intersect(clip);
-        if visible.w <= 0.0 || visible.h <= 0.0 {
-            continue;
-        }
-
-        let px = &img.pixels;
-        let full_source = sx == 0 && sy == 0 && sw == orig_w && sh == orig_h;
-        if full_source {
-            let phys_w = (rect.w * scale).round().max(1.0) as u32;
-            let phys_h = (rect.h * scale).round().max(1.0) as u32;
-            img.blit_scaled(phys_w, phys_h, |src| {
-                if phys_w == src.width && phys_h == src.height {
-                    frame.pixels((rect.x, rect.y), src.width, src.height, &src.rgba, clip);
-                } else {
-                    frame.pixels_scaled(rect, src.width, src.height, &src.rgba, clip);
-                }
-            });
-        } else {
-            let map = |v: u32, orig: u32, cur: u32| -> u32 {
-                if orig == 0 {
-                    0
-                } else {
-                    ((u64::from(v) * u64::from(cur)) / u64::from(orig)) as u32
-                }
-            };
-            let cx = map(sx, orig_w, px.width).min(px.width.saturating_sub(1));
-            let cy = map(sy, orig_h, px.height).min(px.height.saturating_sub(1));
-            let cw = map(sw, orig_w, px.width)
-                .max(1)
-                .min(px.width.saturating_sub(cx));
-            let ch = map(sh, orig_h, px.height)
-                .max(1)
-                .min(px.height.saturating_sub(cy));
-            let stride = px.width as usize * 4;
-            let mut crop = Vec::with_capacity(cw as usize * ch as usize * 4);
-            for row_i in cy..cy + ch {
-                let start = row_i as usize * stride + cx as usize * 4;
-                crop.extend_from_slice(&px.rgba[start..start + cw as usize * 4]);
-            }
-            frame.pixels_scaled(rect, cw, ch, &crop, clip);
-        }
+        blit_term_image(frame, img, (sx, sy, sw, sh), rect, clip);
     }
 }
 

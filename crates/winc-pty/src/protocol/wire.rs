@@ -59,6 +59,11 @@ impl<'a> Writer<'a> {
         self.raw(&v.to_le_bytes());
     }
 
+    /// 写入小端 `i64`。
+    pub(super) fn i64(&mut self, v: i64) {
+        self.raw(&v.to_le_bytes());
+    }
+
     /// 写入字节数和小端 `u32` 长度前缀。
     pub(super) fn bytes(&mut self, v: &[u8]) {
         self.u32(v.len() as u32);
@@ -218,6 +223,7 @@ impl<'a> Writer<'a> {
         self.u16(p.cell_x);
         self.u16(p.cell_y);
         self.i32(p.z);
+        self.bool(p.is_virtual);
     }
 
     fn graphics(&mut self, gfx: &crate::protocol::GraphicsEvent) {
@@ -315,6 +321,41 @@ impl<'a> Writer<'a> {
                         self.u8(7);
                         self.bool(alt);
                     }
+                    ImageDelete::ByIdRange { min, max, free } => {
+                        self.u8(8);
+                        self.u32(min);
+                        self.u32(max);
+                        self.bool(free);
+                    }
+                    ImageDelete::ByRowRange { alt, start, end } => {
+                        self.u8(9);
+                        self.bool(alt);
+                        self.u64(start);
+                        self.u64(end);
+                    }
+                    ImageDelete::Reset => {
+                        self.u8(10);
+                    }
+                }
+            }
+            GraphicsEvent::ScrollRegion {
+                alt,
+                top,
+                bottom,
+                delta,
+            } => {
+                self.u8(3);
+                self.bool(*alt);
+                self.u64(*top);
+                self.u64(*bottom);
+                self.i64(*delta);
+            }
+            GraphicsEvent::RemapLines(pairs) => {
+                self.u8(4);
+                self.u32(pairs.len() as u32);
+                for &(old, new) in pairs {
+                    self.u64(old);
+                    self.u64(new);
                 }
             }
         }
@@ -425,6 +466,15 @@ impl<'a> Reader<'a> {
     /// 数据被截断时返回 [`DecodeError`]。
     pub(super) fn u64(&mut self) -> Result<u64, DecodeError> {
         self.array().map(u64::from_le_bytes)
+    }
+
+    /// 读一个小端 `i64`。
+    ///
+    /// # Errors
+    ///
+    /// 数据被截断时返回 [`DecodeError`]。
+    pub(super) fn i64(&mut self) -> Result<i64, DecodeError> {
+        self.array().map(i64::from_le_bytes)
     }
 
     /// 读一个 RGB 三元组。
@@ -672,6 +722,7 @@ impl<'a> Reader<'a> {
             cell_x: self.u16()?,
             cell_y: self.u16()?,
             z: self.i32()?,
+            is_virtual: self.bool()?,
         })
     }
 
@@ -753,8 +804,26 @@ impl<'a> Reader<'a> {
                     free: self.bool()?,
                 },
                 7 => ImageDelete::ClearScreen { alt: self.bool()? },
+                8 => ImageDelete::ByIdRange {
+                    min: self.u32()?,
+                    max: self.u32()?,
+                    free: self.bool()?,
+                },
+                9 => ImageDelete::ByRowRange {
+                    alt: self.bool()?,
+                    start: self.u64()?,
+                    end: self.u64()?,
+                },
+                10 => ImageDelete::Reset,
                 _ => return Err(DecodeError("图片删除方式无效")),
             }),
+            3 => GraphicsEvent::ScrollRegion {
+                alt: self.bool()?,
+                top: self.u64()?,
+                bottom: self.u64()?,
+                delta: self.i64()?,
+            },
+            4 => GraphicsEvent::RemapLines(self.list(|r| Ok((r.u64()?, r.u64()?)))?),
             _ => return Err(DecodeError("图片事件无效")),
         })
     }
