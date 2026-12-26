@@ -1,0 +1,1857 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Winc · Agent 空态 B+C 融合动效原型</title>
+<style>
+:root {
+  color-scheme: dark;
+  --desk: #111216;
+  --desk-panel: #181a20;
+  --desk-line: rgba(255,255,255,.08);
+  --desk-ink: rgba(255,255,255,.90);
+  --desk-mute: rgba(255,255,255,.60);
+  --desk-dim: rgba(255,255,255,.42);
+  --desk-sel: rgba(255,255,255,.12);
+  --desk-hover: rgba(255,255,255,.06);
+
+  /* Exact WorkbenchChrome tokens (dark) from crates/winc-app/src/view/agents/shell.rs */
+  --f-ink: rgba(255,255,255,.94);
+  --f-mute: rgba(255,255,255,.72);
+  --f-dim: rgba(255,255,255,.54);
+  --f-field: rgba(0,0,0,.20);
+  --f-field-hover: rgba(255,255,255,.09);
+  --f-hover: rgba(255,255,255,.07);
+  --f-sel: rgba(255,255,255,.14);
+  --f-sel-border: rgba(255,255,255,.12);
+  --f-group: rgba(255,255,255,.035);
+  --need: #e2ba6a;
+  --need-dot: #e2ba6a;
+  --line: rgba(255,255,255,.065);
+  --dot: 255,255,255;
+  --sel-sh: none;
+  --card-bg: #1b1e24;
+  --card-border: rgba(0,0,0,.48);
+  --card-top-hl: rgba(255,255,255,.07);
+  --card-shadow: rgba(0,0,0,.42);
+  --frame-ring: rgba(255,255,255,.10);
+  --frame-shadow: 0 24px 60px -20px rgba(0,0,0,.65);
+  --key-rest: rgba(255,255,255,.035);
+  --key-rest-border: rgba(255,255,255,.05);
+  --pulse-glow: rgba(255,255,255,.22);
+
+  --sb: 264px;
+  --gap: 9px;
+  --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  --mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --desk: #e5e7ec;
+  --desk-panel: #f4f5f7;
+  --desk-line: rgba(20,24,34,.09);
+  --desk-ink: rgba(0,0,0,.88);
+  --desk-mute: rgba(0,0,0,.58);
+  --desk-dim: rgba(0,0,0,.42);
+  --desk-sel: rgba(255,255,255,.92);
+  --desk-hover: rgba(0,0,0,.045);
+
+  /* Exact WorkbenchChrome tokens (light) from crates/winc-app/src/view/agents/shell.rs */
+  --f-ink: rgba(0,0,0,.88);
+  --f-mute: rgba(0,0,0,.64);
+  --f-dim: rgba(0,0,0,.52);
+  --f-field: rgba(0,0,0,.055);
+  --f-field-hover: rgba(0,0,0,.08);
+  --f-hover: rgba(255,255,255,.38);
+  --f-sel: rgba(255,255,255,.74);
+  --f-sel-border: rgba(0,0,0,.07);
+  --f-group: rgba(0,0,0,.026);
+  --need: #9a6200;
+  --need-dot: #d98a00;
+  --line: rgba(20,24,34,.075);
+  --dot: 0,0,0;
+  --sel-sh: 0 1px 4px rgba(0,0,0,.05);
+  --card-bg: #fbfbfc;
+  --card-border: rgba(0,0,0,.09);
+  --card-top-hl: transparent;
+  --card-shadow: rgba(20,16,50,.11);
+  --frame-ring: rgba(0,0,0,.10);
+  --frame-shadow: 0 20px 50px -22px rgba(20,16,50,.28);
+  --key-rest: rgba(255,255,255,.55);
+  --key-rest-border: rgba(0,0,0,.05);
+  --pulse-glow: rgba(0,0,0,.14);
+}
+
+* { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--desk);
+  color: var(--desk-ink);
+  font: 13px/1.45 var(--ui);
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+  padding: 20px 24px 36px;
+  min-height: 100vh;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  text-align: start;
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid #5b93ec;
+  outline-offset: 1px;
+}
+
+svg { display: block; flex: none; }
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.studio {
+  max-width: 1220px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* Prototype controls bar */
+.studio-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--desk-panel);
+  border: 1px solid var(--desk-line);
+}
+
+.studio-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.studio-title h1 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.studio-title p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--desk-dim);
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.seg-ctl {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--desk-hover);
+  border: 1px solid var(--desk-line);
+  gap: 2px;
+}
+
+.seg-ctl button {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--desk-mute);
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.seg-ctl button:hover { color: var(--desk-ink); }
+.seg-ctl button[aria-pressed="true"] {
+  background: var(--desk-sel);
+  color: var(--desk-ink);
+  font-weight: 500;
+}
+
+.swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 3px;
+}
+
+.swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.16);
+  transition: transform 120ms ease;
+}
+
+:root[data-theme="light"] .swatch { border-color: rgba(0,0,0,.16); }
+.swatch:hover { transform: scale(1.12); }
+.swatch[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--desk-panel), 0 0 0 3.5px var(--desk-ink);
+}
+
+.toggle-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--desk-mute);
+  border: 1px solid var(--desk-line);
+  background: var(--desk-hover);
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.toggle-btn:hover { color: var(--desk-ink); }
+.toggle-btn[aria-pressed="true"] {
+  background: var(--desk-sel);
+  color: var(--desk-ink);
+  font-weight: 500;
+}
+
+.action-log {
+  margin-left: auto;
+  font: 11px/1 var(--mono);
+  color: var(--desk-dim);
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--desk-hover);
+  border: 1px solid var(--desk-line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.action-log.flash { color: var(--desk-ink); }
+
+/* Stage */
+.stage {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 24px 32px;
+}
+
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: none;
+}
+
+.col-meta {
+  width: calc(var(--sb) + 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 2px;
+}
+
+.col-meta .tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+}
+
+.col-meta h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.badge {
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--desk-hover);
+  border: 1px solid var(--desk-line);
+  color: var(--desk-mute);
+  white-space: nowrap;
+}
+
+.col-meta p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--desk-dim);
+  line-height: 1.45;
+  min-height: 2.9em;
+}
+
+body:has([data-width-btn="200"][aria-pressed="true"]) .col-meta p {
+  min-height: 4.35em;
+}
+
+.col.is-current { opacity: .88; }
+
+/* Realistic Winc sidebar frame + edge peek of adjacent editor card */
+.win-slice {
+  width: calc(var(--sb) + 32px);
+  height: 600px;
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  position: relative;
+  background: var(--tint);
+  box-shadow: 0 0 0 1px var(--frame-ring), var(--frame-shadow);
+  user-select: none;
+}
+
+.sidebar {
+  width: var(--sb);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  color: var(--f-mute);
+  height: 100%;
+}
+
+.card-peek {
+  width: 32px;
+  flex: none;
+  margin: var(--gap) 0;
+  background: var(--card-bg);
+  border-radius: 9px 0 0 9px;
+  box-shadow:
+    -0.5px 0 0 var(--card-border),
+    0 -0.5px 0 var(--card-border),
+    0 0.5px 0 var(--card-border),
+    inset 0 0.5px 0 var(--card-top-hl),
+    -4px 8px 20px -6px var(--card-shadow);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.card-peek-bar {
+  height: 42px;
+  border-bottom: 0.5px solid var(--line);
+  display: flex;
+  align-items: center;
+  padding-left: 10px;
+}
+
+.card-peek-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  position: relative;
+  opacity: .55;
+}
+
+.card-peek-btn::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 2px;
+  bottom: 2px;
+  width: 1px;
+  background: var(--f-dim);
+}
+
+/* Header (50px) */
+.sb-header {
+  height: 50px;
+  padding: 9px 9px 0 18px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.lights {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+
+.lights i {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  display: block;
+  box-shadow: inset 0 0 0 0.5px rgba(0,0,0,.18);
+}
+
+.wsname {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--f-ink);
+  letter-spacing: -0.01em;
+}
+
+/* Command bar (32px) */
+.cmd {
+  height: 32px;
+  margin: 3px 9px 8px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: var(--f-field);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--f-dim);
+  flex: none;
+  transition: background-color 120ms ease;
+}
+
+.cmd:hover { background: var(--f-field-hover); }
+.cmd .hint { flex: 1; font-size: 12.5px; }
+.cmd kbd { font: 11.5px/1 var(--ui); color: var(--f-dim); flex: none; }
+
+/* Segmented control (30px) */
+.seg {
+  height: 30px;
+  margin: 0 9px 8px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--f-field);
+  display: flex;
+  gap: 2px;
+  flex: none;
+}
+
+.seg-item {
+  flex: 1;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--f-mute);
+}
+
+.seg-item.on {
+  background: var(--f-sel);
+  border: 0.5px solid var(--f-sel-border);
+  box-shadow: var(--sel-sh);
+  color: var(--f-ink);
+  font-weight: 500;
+}
+
+.seg-item .cnt { font-size: 11.5px; color: var(--f-dim); font-weight: 400; }
+
+/* Empty body */
+.empty-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Footer (42px) */
+.sb-foot {
+  height: 42px;
+  padding: 0 9px 6px;
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.foot-ib {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  color: var(--f-dim);
+  flex: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.foot-ib:hover { background: var(--f-field-hover); color: var(--f-ink); }
+
+.foot-dots {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.fdot { width: 20px; height: 26px; display: grid; place-items: center; }
+.fdot i { width: 6px; height: 6px; border-radius: 50%; display: block; background: rgba(var(--dot), .20); }
+.fdot.all i { background: transparent; border: 1.25px solid rgba(var(--dot), .28); }
+.fdot.cur i { background: rgba(var(--dot), .80); }
+.fdot.need i { background: var(--need-dot); }
+
+.kcap {
+  display: inline-block;
+  font: 10.5px/1.2 var(--ui);
+  color: var(--f-mute);
+  background: var(--f-field);
+  border: 0.5px solid var(--f-sel-border);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+/* Shared empty copy + actions */
+.empty-copy {
+  margin-top: 16px;
+  text-align: center;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.empty-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--f-ink);
+  line-height: 1.35;
+}
+
+.dynamic-cap {
+  height: 18px;
+  line-height: 18px;
+  font-size: 11.5px;
+  color: var(--f-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  transition: color 120ms ease;
+}
+
+.dynamic-cap.preview { color: var(--f-mute); }
+
+.cta-primary {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 9px;
+  background: var(--f-sel);
+  border: 0.5px solid var(--f-sel-border);
+  box-shadow: var(--sel-sh);
+  color: var(--f-ink);
+  font-size: 13px;
+  font-weight: 450;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: filter 120ms ease, transform 100ms ease, background-color 120ms ease;
+}
+
+.cta-primary:hover { filter: brightness(1.08); }
+:root[data-theme="light"] .cta-primary:hover { background: rgba(255,255,255,.92); filter: none; }
+.cta-primary:active { transform: scale(0.97); }
+
+.cta-quiet {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  background: var(--f-hover);
+  border: 0.5px solid var(--f-sel-border);
+  color: var(--f-mute);
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, transform 100ms ease;
+}
+
+.cta-quiet:hover { background: var(--f-sel); color: var(--f-ink); }
+.cta-quiet:active { transform: scale(0.97); }
+
+.quiet-link {
+  font-size: 11.5px;
+  color: var(--f-dim);
+  padding: 4px 8px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.quiet-link:hover { background: var(--f-hover); color: var(--f-mute); }
+
+/* Winc miniature quarter-arc spinner & checkmark SVG styles */
+.mini-mark {
+  width: 11px;
+  height: 11px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin-left: auto;
+}
+
+/* ===================================================
+   Optional Current Orbit reference
+   =================================================== */
+.orbit-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: 36px;
+  gap: 10px;
+}
+
+.orbit-stage {
+  position: relative;
+  width: 216px;
+  height: 164px;
+  transform-origin: center;
+}
+
+.win-slice.narrow .orbit-stage {
+  transform: scale(0.82);
+  margin: -14px 0;
+}
+
+.orbit-tile {
+  position: absolute;
+  width: 64px;
+  height: 64px;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+}
+
+.orbit-tile .tile-bg { position: absolute; inset: 0; }
+.orbit-tile .tile-ic { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.orbit-cap { font-size: 13px; color: var(--f-mute); }
+.orbit-btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: var(--f-field-hover);
+  border: 1px solid var(--f-sel-border);
+  color: var(--f-ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+}
+
+/* ===================================================
+   Fusion 1: 活体派发树 (C embedded inside B)
+   =================================================== */
+.fusion-1 {
+  padding: 0 16px 42px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.win-slice.narrow .fusion-1 { padding: 0 12px 40px; }
+
+.f1-card {
+  width: 100%;
+  max-width: 196px;
+  border-radius: 11px;
+  background: var(--f-group);
+  border: 0.5px solid var(--line);
+  padding-bottom: 1px;
+  transition: border-color 180ms ease;
+}
+
+.f1-card.is-hover {
+  border-color: rgba(var(--dot), .16);
+}
+
+.f1-lead {
+  height: 36px;
+  margin: 5px 5px 0;
+  padding: 3px 8px 3px 4px;
+  border-radius: 8px;
+  background: var(--f-field);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.f1-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.f1-key {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: rgba(var(--dot), .028);
+  border: 0.5px solid transparent;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    transform 100ms ease;
+}
+
+:root[data-theme="light"] .f1-key {
+  background: rgba(255,255,255,.45);
+}
+
+.f1-key:hover,
+.f1-key.is-hot,
+.f1-key:focus-visible {
+  background: var(--f-sel);
+  border-color: var(--f-sel-border);
+  box-shadow: var(--sel-sh);
+  transform: translateY(-0.5px);
+}
+
+.f1-key:active { transform: scale(0.94); }
+
+.f1-tree {
+  position: relative;
+  padding: 8px 10px 9px 27px;
+}
+
+.f1-branches {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 30px;
+  height: 59px;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.tree-row {
+  height: 18px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.tree-row + .tree-row {
+  margin-top: 6px;
+}
+
+.tree-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(var(--dot), .11);
+  flex: none;
+}
+
+.tree-bar {
+  height: 4.5px;
+  border-radius: 2.5px;
+  background: rgba(var(--dot), .13);
+}
+
+.f1-actions {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+}
+
+/* ===================================================
+   Fusion 2: 键帽驱动树影 (C hovering over B with live bridge)
+   =================================================== */
+.fusion-2 {
+  padding: 0 14px 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.win-slice.narrow .fusion-2 { padding: 0 12px 42px; }
+
+.f2-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 188px;
+}
+
+.f2-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 13px;
+  background: var(--f-field);
+  border: 0.5px solid var(--line);
+}
+
+.f2-key {
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
+  background: var(--key-rest);
+  border: 0.5px solid var(--key-rest-border);
+  display: grid;
+  place-items: center;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease,
+    transform 130ms cubic-bezier(.22,1,.36,1);
+}
+
+.f2-key.is-ambient {
+  border-color: rgba(var(--dot), .09);
+  background: rgba(var(--dot), .055);
+}
+
+:root[data-theme="light"] .f2-key.is-ambient {
+  background: rgba(255,255,255,.72);
+  border-color: rgba(0,0,0,.065);
+}
+
+.f2-key:hover,
+.f2-key.is-hot,
+.f2-key:focus-visible {
+  background: var(--f-sel);
+  border-color: var(--f-sel-border);
+  box-shadow: var(--sel-sh);
+  transform: translateY(-1px);
+}
+
+.f2-key:active { transform: translateY(0) scale(0.95); }
+
+.f2-bridge {
+  width: 142px;
+  height: 24px;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.f2-tree {
+  width: 100%;
+  border-radius: 11px;
+  background: var(--f-group);
+  border: 0.5px dashed rgba(var(--dot), .14);
+  padding: 6px 7px 8px;
+  transition: border-color 180ms ease;
+}
+
+.f2-tree.is-hover {
+  border-color: rgba(var(--dot), .24);
+}
+
+.f2-lead {
+  height: 28px;
+  border-radius: 7px;
+  background: rgba(var(--dot), .055);
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.f2-lead-slot {
+  width: 16px;
+  height: 16px;
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.f2-lead-icon {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.f2-lead-bar {
+  height: 5px;
+  width: 54%;
+  border-radius: 2.5px;
+  background: rgba(var(--dot), .22);
+}
+
+.f2-kids {
+  position: relative;
+  padding: 6px 5px 0 27px;
+}
+
+.f2-branches {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 28px;
+  height: 48px;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.f2-cta-wrap {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+}
+
+/* Feasibility table */
+.spec-card {
+  border-radius: 12px;
+  background: var(--desk-panel);
+  border: 1px solid var(--desk-line);
+  overflow: hidden;
+}
+
+.spec-head {
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--desk-line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.spec-head h3 { margin: 0; font-size: 12.5px; font-weight: 600; }
+.spec-head span { font-size: 11.5px; color: var(--desk-dim); }
+.spec-table-wrap { overflow-x: auto; }
+
+table.spec {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+table.spec th,
+table.spec td {
+  padding: 10px 16px;
+  text-align: start;
+  border-bottom: 1px solid var(--desk-line);
+  vertical-align: top;
+  line-height: 1.5;
+}
+
+table.spec tr:last-child td { border-bottom: 0; }
+table.spec th { font-size: 11px; font-weight: 600; color: var(--desk-dim); white-space: nowrap; }
+table.spec td:first-child { font-weight: 600; white-space: nowrap; }
+table.spec code {
+  font: 11px/1.3 var(--mono);
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--desk-hover);
+  color: var(--desk-ink);
+}
+
+.ok-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #3eb489;
+  margin-right: 6px;
+  vertical-align: 1px;
+}
+
+@media (max-width: 720px) {
+  body { padding: 14px 12px 28px; }
+  .action-log { margin-left: 0; width: 100%; }
+}
+</style>
+</head>
+<body>
+<div class="studio">
+  <header class="studio-head">
+    <div class="studio-title">
+      <h1>Winc · Agent 空态 B+C 融合动效</h1>
+      <p>按 <code>can_animate_agent_art()</code> 30 FPS 局部重绘预算设计，无紫光与白瓷砖；暂停时保留当前相位</p>
+    </div>
+    <div class="controls">
+      <div class="seg-ctl" role="group" aria-label="主题">
+        <button data-theme-btn="dark" aria-pressed="true">深色</button>
+        <button data-theme-btn="light" aria-pressed="false">浅色</button>
+      </div>
+      <div class="swatches" id="swatches" role="group" aria-label="工作区底色"></div>
+      <div class="seg-ctl" role="group" aria-label="侧栏宽度">
+        <button data-width-btn="264" aria-pressed="true">264px</button>
+        <button data-width-btn="200" aria-pressed="false">200px</button>
+      </div>
+      <div class="seg-ctl" role="group" aria-label="语言">
+        <button data-lang-btn="zh" aria-pressed="true">中文</button>
+        <button data-lang-btn="en" aria-pressed="false">EN</button>
+      </div>
+      <div class="seg-ctl" role="group" aria-label="动效开关">
+        <button data-motion-btn="1" aria-pressed="true">动效 开</button>
+        <button data-motion-btn="0" aria-pressed="false">暂停</button>
+      </div>
+      <button class="toggle-btn" id="compareToggle" aria-pressed="false">对照当前星轨</button>
+    </div>
+    <div class="action-log" id="actionLog">悬停键帽可查看联动，点击任意按钮预览 AgentTarget</div>
+  </header>
+
+  <main class="stage">
+    <!-- Optional Current Reference -->
+    <section class="col is-current" id="currentCol" hidden>
+      <div class="col-meta">
+        <div class="tag-row">
+          <h2>现状 · 星轨弹窗</h2>
+          <span class="badge">参考</span>
+        </div>
+        <p>紫光、四角星与纯白瓷砖和侧栏材质冲突，且隐藏已安装 agent。</p>
+      </div>
+      <div class="win-slice" data-slice>
+        <aside class="sidebar">
+          <div class="sb-header">
+            <div class="lights"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+            <span class="wsname ell">winc</span>
+          </div>
+          <button class="cmd" data-action="AgentTarget::Command">
+            <span data-ui-icon="magnifier"></span>
+            <span class="hint ell" data-i18n="cmdHint"></span>
+            <kbd>⌘P</kbd>
+          </button>
+          <div class="seg">
+            <div class="seg-item on"><span data-i18n="segAgent"></span><span class="cnt">7</span></div>
+            <div class="seg-item" data-i18n="segFiles"></div>
+          </div>
+          <div class="empty-body">
+            <div class="orbit-wrap">
+              <div class="orbit-stage" id="orbitStage"></div>
+              <div class="orbit-cap" data-i18n="emptyTitle"></div>
+              <button class="orbit-btn" data-action="AgentTarget::LaunchMenu">
+                <span data-ui-icon="plus"></span>
+                <span data-i18n="launchBtn"></span>
+              </button>
+            </div>
+          </div>
+          <div class="sb-foot" data-footer></div>
+        </aside>
+        <div class="card-peek"><div class="card-peek-bar"><div class="card-peek-btn"></div></div></div>
+      </div>
+    </section>
+
+    <!-- Fusion 1 -->
+    <section class="col">
+      <div class="col-meta">
+        <div class="tag-row">
+          <h2>融合 1 · 活体派发树</h2>
+          <span class="badge">C 嵌入 B / 紧凑一体</span>
+        </div>
+        <p>3 个键帽直接坐进主任务行，信号光点沿派发线依次唤醒子任务旋转弧与完成勾。</p>
+      </div>
+      <div class="win-slice" data-slice>
+        <aside class="sidebar">
+          <div class="sb-header">
+            <div class="lights"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+            <span class="wsname ell">winc</span>
+          </div>
+          <button class="cmd" data-action="AgentTarget::Command">
+            <span data-ui-icon="magnifier"></span>
+            <span class="hint ell" data-i18n="cmdHint"></span>
+            <kbd>⌘P</kbd>
+          </button>
+          <div class="seg">
+            <div class="seg-item on"><span data-i18n="segAgent"></span><span class="cnt">7</span></div>
+            <div class="seg-item" data-i18n="segFiles"></div>
+          </div>
+          <div class="empty-body fusion-1">
+            <div class="f1-card" id="f1Card">
+              <div class="f1-lead">
+                <div class="f1-keys" role="group" aria-label="快捷启动">
+                  <button class="f1-key" data-agent-key="claude-code" data-fusion="1" data-action='AgentTarget::LaunchCommand("claude-code")' aria-label="claude-code">
+                    <span data-brand="claude" data-size="15"></span>
+                  </button>
+                  <button class="f1-key" data-agent-key="codex" data-fusion="1" data-action='AgentTarget::LaunchCommand("codex")' aria-label="codex">
+                    <span data-brand="codex" data-size="18"></span>
+                  </button>
+                  <button class="f1-key" data-agent-key="antigravity" data-fusion="1" data-action='AgentTarget::LaunchCommand("antigravity")' aria-label="antigravity">
+                    <span data-brand="antigravity" data-size="15"></span>
+                  </button>
+                </div>
+                <span class="mini-mark" aria-hidden="true">
+                  <svg width="11" height="11" viewBox="0 0 12 12">
+                    <circle cx="6" cy="6" r="4.5" fill="none" stroke="rgba(var(--dot),.16)" stroke-width="1.4"/>
+                    <path id="f1LeadArc" d="M6 1.5 A4.5 4.5 0 0 1 10.5 6" fill="none" stroke="rgba(var(--dot),.60)" stroke-width="1.4" stroke-linecap="round"/>
+                  </svg>
+                </span>
+              </div>
+              <div class="f1-tree" aria-hidden="true">
+                <svg class="f1-branches" width="30" height="59" viewBox="0 0 30 59">
+                  <path id="f1Stem1" d="M14 0 L14 13 Q14 17 18 17 L23 17" fill="none" stroke="rgba(var(--dot),.14)" stroke-width="1" stroke-linecap="round"/>
+                  <path id="f1Stem2" d="M14 12 L14 37 Q14 41 18 41 L23 41" fill="none" stroke="rgba(var(--dot),.14)" stroke-width="1" stroke-linecap="round"/>
+                  <circle id="f1PulseHalo" cx="14" cy="0" r="4.8" fill="var(--pulse-glow)" opacity="0"/>
+                  <circle id="f1PulseDot" cx="14" cy="0" r="2.0" fill="rgba(var(--dot),.85)" opacity="0"/>
+                </svg>
+                <div class="tree-row">
+                  <span class="tree-dot" id="f1Dot1"></span>
+                  <span class="tree-bar" id="f1Bar1" style="width:58%"></span>
+                  <span class="mini-mark" id="f1Mark1">
+                    <svg width="10" height="10" viewBox="0 0 12 12">
+                      <circle cx="6" cy="6" r="4.3" fill="none" stroke="rgba(var(--dot),.16)" stroke-width="1.35"/>
+                      <path id="f1ChildArc" d="M6 1.7 A4.3 4.3 0 0 1 10.3 6" fill="none" stroke="rgba(var(--dot),.70)" stroke-width="1.35" stroke-linecap="round"/>
+                    </svg>
+                  </span>
+                </div>
+                <div class="tree-row">
+                  <span class="tree-dot" id="f1Dot2"></span>
+                  <span class="tree-bar" id="f1Bar2" style="width:42%"></span>
+                  <span class="mini-mark" id="f1Mark2">
+                    <svg width="10" height="10" viewBox="0 0 12 12">
+                      <path d="M2.6 6.2 L4.9 8.5 L9.4 3.6" fill="none" stroke="rgba(var(--dot),.78)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div class="empty-copy">
+              <div class="empty-title" data-i18n="emptyTitle"></div>
+              <div class="dynamic-cap" id="f1Caption" data-i18n="f1Default"></div>
+            </div>
+            <div class="f1-actions">
+              <button class="cta-primary" data-action="AgentTarget::LaunchMenu">
+                <span data-ui-icon="plus"></span>
+                <span data-i18n="launchBtn"></span>
+              </button>
+              <button class="quiet-link" data-action="AgentTarget::Command" data-i18n-html="bLink"></button>
+            </div>
+          </div>
+          <div class="sb-foot" data-footer></div>
+        </aside>
+        <div class="card-peek"><div class="card-peek-bar"><div class="card-peek-btn"></div></div></div>
+      </div>
+    </section>
+
+    <!-- Fusion 2 -->
+    <section class="col">
+      <div class="col-meta">
+        <div class="tag-row">
+          <h2>融合 2 · 键帽驱动树影</h2>
+          <span class="badge">C 悬于 B 上 / 双层联动</span>
+        </div>
+        <p>悬停或轮播键帽时，连接桥锚点平滑滑到该键帽下方，光点落入树影并预览主 agent 图标。</p>
+      </div>
+      <div class="win-slice" data-slice>
+        <aside class="sidebar">
+          <div class="sb-header">
+            <div class="lights"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+            <span class="wsname ell">winc</span>
+          </div>
+          <button class="cmd" data-action="AgentTarget::Command">
+            <span data-ui-icon="magnifier"></span>
+            <span class="hint ell" data-i18n="cmdHint"></span>
+            <kbd>⌘P</kbd>
+          </button>
+          <div class="seg">
+            <div class="seg-item on"><span data-i18n="segAgent"></span><span class="cnt">7</span></div>
+            <div class="seg-item" data-i18n="segFiles"></div>
+          </div>
+          <div class="empty-body fusion-2">
+            <div class="f2-stage">
+              <div class="f2-dock" role="group" aria-label="快捷启动">
+                <button class="f2-key" data-agent-key="claude-code" data-fusion="2" data-key-idx="0" data-action='AgentTarget::LaunchCommand("claude-code")' aria-label="claude-code">
+                  <span data-brand="claude" data-size="18"></span>
+                </button>
+                <button class="f2-key" data-agent-key="codex" data-fusion="2" data-key-idx="1" data-action='AgentTarget::LaunchCommand("codex")' aria-label="codex">
+                  <span data-brand="codex" data-size="22"></span>
+                </button>
+                <button class="f2-key" data-agent-key="antigravity" data-fusion="2" data-key-idx="2" data-action='AgentTarget::LaunchCommand("antigravity")' aria-label="antigravity">
+                  <span data-brand="antigravity" data-size="18"></span>
+                </button>
+              </div>
+              <svg class="f2-bridge" viewBox="0 0 142 24" aria-hidden="true">
+                <path id="f2BridgePath" d="M71 0 L71 24" fill="none" stroke="rgba(var(--dot),.18)" stroke-width="1" stroke-linecap="round"/>
+                <circle id="f2BridgeHalo" cx="71" cy="0" r="4.6" fill="var(--pulse-glow)" opacity="0"/>
+                <circle id="f2BridgeDot" cx="71" cy="0" r="2.0" fill="rgba(var(--dot),.85)" opacity="0"/>
+              </svg>
+              <div class="f2-tree" id="f2Tree" aria-hidden="true">
+                <div class="f2-lead">
+                  <span class="f2-lead-slot">
+                    <span class="f2-lead-icon" data-lead-preview="0" data-brand="claude" data-size="13"></span>
+                    <span class="f2-lead-icon" data-lead-preview="1" data-brand="codex" data-size="16"></span>
+                    <span class="f2-lead-icon" data-lead-preview="2" data-brand="antigravity" data-size="13"></span>
+                  </span>
+                  <span class="f2-lead-bar" id="f2LeadBar"></span>
+                  <span class="mini-mark">
+                    <svg width="11" height="11" viewBox="0 0 12 12">
+                      <circle cx="6" cy="6" r="4.5" fill="none" stroke="rgba(var(--dot),.16)" stroke-width="1.4"/>
+                      <path id="f2LeadArc" d="M6 1.5 A4.5 4.5 0 0 1 10.5 6" fill="none" stroke="rgba(var(--dot),.60)" stroke-width="1.4" stroke-linecap="round"/>
+                    </svg>
+                  </span>
+                </div>
+                <div class="f2-kids">
+                  <svg class="f2-branches" width="28" height="48" viewBox="0 0 28 48">
+                    <path id="f2Stem1" d="M16 0 L16 11 Q16 15 20 15 L24 15" fill="none" stroke="rgba(var(--dot),.14)" stroke-width="1" stroke-linecap="round"/>
+                    <path id="f2Stem2" d="M16 10 L16 35 Q16 39 20 39 L24 39" fill="none" stroke="rgba(var(--dot),.14)" stroke-width="1" stroke-linecap="round"/>
+                  </svg>
+                  <div class="tree-row">
+                    <span class="tree-dot" id="f2Dot1"></span>
+                    <span class="tree-bar" id="f2Bar1" style="width:58%"></span>
+                    <span class="mini-mark" id="f2Mark1">
+                      <svg width="10" height="10" viewBox="0 0 12 12">
+                        <circle cx="6" cy="6" r="4.3" fill="none" stroke="rgba(var(--dot),.16)" stroke-width="1.35"/>
+                        <path id="f2ChildArc" d="M6 1.7 A4.3 4.3 0 0 1 10.3 6" fill="none" stroke="rgba(var(--dot),.70)" stroke-width="1.35" stroke-linecap="round"/>
+                      </svg>
+                    </span>
+                  </div>
+                  <div class="tree-row">
+                    <span class="tree-dot" id="f2Dot2"></span>
+                    <span class="tree-bar" id="f2Bar2" style="width:42%"></span>
+                    <span class="mini-mark" id="f2Mark2">
+                      <svg width="10" height="10" viewBox="0 0 12 12">
+                        <path d="M2.6 6.2 L4.9 8.5 L9.4 3.6" fill="none" stroke="rgba(var(--dot),.78)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="empty-copy">
+              <div class="empty-title" data-i18n="emptyTitle"></div>
+              <div class="dynamic-cap" id="f2Caption" data-i18n="f2Default"></div>
+            </div>
+            <div class="f2-cta-wrap">
+              <button class="cta-quiet" data-action="AgentTarget::LaunchMenu">
+                <span data-ui-icon="plus"></span>
+                <span data-i18n="launchBtn"></span>
+              </button>
+            </div>
+          </div>
+          <div class="sb-foot" data-footer></div>
+        </aside>
+        <div class="card-peek"><div class="card-peek-bar"><div class="card-peek-btn"></div></div></div>
+      </div>
+    </section>
+  </main>
+
+  <section class="spec-card" aria-label="工程落地对照">
+    <div class="spec-head">
+      <h3>工程落地对照（<code>cpui_render</code> + <code>can_animate_agent_art()</code>）</h3>
+      <span>顶部控制栏与本表仅作原型预览；暂停开关对应 Rust 的 <code>ui_animations = false</code> / 失焦暂停</span>
+    </div>
+    <div class="spec-table-wrap">
+      <table class="spec">
+        <thead>
+          <tr>
+            <th>融合方案</th>
+            <th>可原生落地程度</th>
+            <th>动画与绘制原语</th>
+            <th>需配合的最小改动</th>
+            <th>仅作示意的原型细节</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>融合 1 · 活体派发树</td>
+            <td><span class="ok-dot"></span>100% 原生</td>
+            <td>复用 <code>note_agent_spinner(art, clip)</code>（约 30 FPS 局部重绘）+ <code>rect_clipped</code> + <code>Stroke::Line</code> + <code>draw_soft_spinner</code> + <code>draw_icon</code>；删除 <code>empty/orbit.svg</code> 与 <code>tile.svg</code></td>
+            <td>新增 <code>AgentTarget::LaunchCommand(usize)</code>，无已探测命令时退回纯线框按钮；复用现有 <code>empty_orbit</code> 单相位浮点保存暂停进度</td>
+            <td>CSS hover 的 <code>translateY(-0.5px)</code> 缓动；Rust 中直接按悬停态在局部重绘框内更新</td>
+          </tr>
+          <tr>
+            <td>融合 2 · 键帽驱动树影</td>
+            <td><span class="ok-dot"></span>100% 原生</td>
+            <td>同上；连接桥锚点滑移只需一行指数插值 <code>stem_x += (target - stem_x) * k</code>，主行图标预览复用 <code>with_opacity</code> + <code>draw_icon</code>，零额外位图缓存</td>
+            <td>新增 <code>AgentTarget::LaunchCommand(usize)</code>；增加 <code>stem_x: f32</code> 记录连接桥锚点位置及 1 至 2 条提示文案</td>
+            <td>顶部控制栏、URL <code>?phase=</code> / <code>?hover=</code> 参数、键帽 60 FPS CSS 过渡（Rust 按 30 FPS 或直接切换）</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<script>
+const ASSETS = {"claude": "<svg height=\"1em\" style=\"flex:none;line-height:1\" viewBox=\"0 0 24 24\" width=\"1em\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z\" fill=\"#D97757\" fill-rule=\"nonzero\"></path></svg>", "codex": "<svg height=\"1em\" style=\"flex:none;line-height:1\" viewBox=\"0 0 24 24\" width=\"1em\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M9.064 3.344a4.578 4.578 0 012.285-.312c1 .115 1.891.54 2.673 1.275.01.01.024.017.037.021a.09.09 0 00.043 0 4.55 4.55 0 013.046.275l.047.022.116.057a4.581 4.581 0 012.188 2.399c.209.51.313 1.041.315 1.595a4.24 4.24 0 01-.134 1.223.123.123 0 00.03.115c.594.607.988 1.33 1.183 2.17.289 1.425-.007 2.71-.887 3.854l-.136.166a4.548 4.548 0 01-2.201 1.388.123.123 0 00-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838-1.187-.006-2.239-.44-3.157-1.302a.107.107 0 00-.105-.024c-.388.125-.78.143-1.204.138a4.441 4.441 0 01-1.945-.466 4.544 4.544 0 01-1.61-1.335c-.152-.202-.303-.392-.414-.617a5.81 5.81 0 01-.37-.961 4.582 4.582 0 01-.014-2.298.124.124 0 00.006-.056.085.085 0 00-.027-.048 4.467 4.467 0 01-1.034-1.651 3.896 3.896 0 01-.251-1.192 5.189 5.189 0 01.141-1.6c.337-1.112.982-1.985 1.933-2.618.212-.141.413-.251.601-.33.215-.089.43-.164.646-.227a.098.098 0 00.065-.066 4.51 4.51 0 01.829-1.615 4.535 4.535 0 011.837-1.388zm3.482 10.565a.637.637 0 000 1.272h3.636a.637.637 0 100-1.272h-3.636zM8.462 9.23a.637.637 0 00-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 101.095.649l1.454-2.455a.636.636 0 00.005-.64L8.462 9.23z\" fill=\"url(#lobe-icons-codex-_R_0_)\"></path><defs><linearGradient gradientUnits=\"userSpaceOnUse\" id=\"lobe-icons-codex-_R_0_\" x1=\"12\" x2=\"12\" y1=\"3\" y2=\"21\"><stop stop-color=\"#B1A7FF\"></stop><stop offset=\".5\" stop-color=\"#7A9DFF\"></stop><stop offset=\"1\" stop-color=\"#3941FF\"></stop></linearGradient></defs></svg>", "antigravity": "<svg height=\"1em\" style=\"flex:none;line-height:1\" viewBox=\"0 0 24 24\" width=\"1em\" xmlns=\"http://www.w3.org/2000/svg\"><mask height=\"23\" id=\"lobe-icons-antigravity-0-_R_0_\" maskUnits=\"userSpaceOnUse\" width=\"24\" x=\"0\" y=\"1\"><path d=\"M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z\" fill=\"#fff\"></path></mask><g mask=\"url(#lobe-icons-antigravity-0-_R_0_)\"><g filter=\"url(#lobe-icons-antigravity-1-_R_0_)\"><path d=\"M-1.018-3.992c-.408 3.591 2.686 6.89 6.91 7.37 4.225.48 7.98-2.043 8.387-5.633.408-3.59-2.686-6.89-6.91-7.37-4.225-.479-7.98 2.043-8.387 5.633z\" fill=\"#FFE432\"></path></g><g filter=\"url(#lobe-icons-antigravity-2-_R_0_)\"><path d=\"M15.269 7.747c1.058 4.557 5.691 7.374 10.348 6.293 4.657-1.082 7.575-5.653 6.516-10.21-1.058-4.556-5.691-7.374-10.348-6.292-4.657 1.082-7.575 5.653-6.516 10.21z\" fill=\"#FC413D\"></path></g><g filter=\"url(#lobe-icons-antigravity-3-_R_0_)\"><path d=\"M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z\" fill=\"#00B95C\"></path></g><g filter=\"url(#lobe-icons-antigravity-4-_R_0_)\"><path d=\"M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z\" fill=\"#00B95C\"></path></g><g filter=\"url(#lobe-icons-antigravity-5-_R_0_)\"><path d=\"M-7.608 14.703c3.352 3.424 9.126 3.208 12.896-.483 3.77-3.69 4.108-9.459.756-12.883C2.69-2.087-3.083-1.871-6.853 1.82c-3.77 3.69-4.108 9.458-.755 12.883z\" fill=\"#00B95C\"></path></g><g filter=\"url(#lobe-icons-antigravity-6-_R_0_)\"><path d=\"M9.932 27.617c1.04 4.482 5.384 7.303 9.7 6.3 4.316-1.002 6.971-5.448 5.93-9.93-1.04-4.483-5.384-7.304-9.7-6.301-4.316 1.002-6.971 5.448-5.93 9.93z\" fill=\"#3186FF\"></path></g><g filter=\"url(#lobe-icons-antigravity-7-_R_0_)\"><path d=\"M2.572-8.185C.392-3.329 2.778 2.472 7.9 4.771c5.122 2.3 11.042.227 13.222-4.63 2.18-4.855-.205-10.656-5.327-12.955-5.122-2.3-11.042-.227-13.222 4.63z\" fill=\"#FBBC04\"></path></g><g filter=\"url(#lobe-icons-antigravity-8-_R_0_)\"><path d=\"M-3.267 38.686c-5.277-2.072 3.742-19.117 5.984-24.83 2.243-5.712 8.34-8.664 13.616-6.592 5.278 2.071 11.533 13.482 9.29 19.195-2.242 5.713-23.613 14.298-28.89 12.227z\" fill=\"#3186FF\"></path></g><g filter=\"url(#lobe-icons-antigravity-9-_R_0_)\"><path d=\"M28.71 17.471c-1.413 1.649-5.1.808-8.236-1.878-3.135-2.687-4.531-6.201-3.118-7.85 1.412-1.649 5.1-.808 8.235 1.878s4.532 6.2 3.119 7.85z\" fill=\"#749BFF\"></path></g><g filter=\"url(#lobe-icons-antigravity-10-_R_0_)\"><path d=\"M18.163 9.077c5.81 3.93 12.502 4.19 14.946.577 2.443-3.612-.287-9.727-6.098-13.658-5.81-3.931-12.502-4.19-14.946-.577-2.443 3.612.287 9.727 6.098 13.658z\" fill=\"#FC413D\"></path></g><g filter=\"url(#lobe-icons-antigravity-11-_R_0_)\"><path d=\"M-.915 2.684c-1.44 3.473-.97 6.967 1.05 7.804 2.02.837 4.824-1.3 6.264-4.772 1.44-3.473.97-6.967-1.05-7.804-2.02-.837-4.824 1.3-6.264 4.772z\" fill=\"#FFEE48\"></path></g></g><defs><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"17.587\" id=\"lobe-icons-antigravity-1-_R_0_\" width=\"19.838\" x=\"-3.288\" y=\"-11.917\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"1.117\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"38.565\" id=\"lobe-icons-antigravity-2-_R_0_\" width=\"38.9\" x=\"4.251\" y=\"-13.493\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"5.4\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"36.517\" id=\"lobe-icons-antigravity-3-_R_0_\" width=\"40.955\" x=\"-21.889\" y=\"-10.592\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"4.591\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"36.517\" id=\"lobe-icons-antigravity-4-_R_0_\" width=\"40.955\" x=\"-21.889\" y=\"-10.592\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"4.591\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"36.595\" id=\"lobe-icons-antigravity-5-_R_0_\" width=\"36.632\" x=\"-19.099\" y=\"-10.278\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"4.591\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"34.087\" id=\"lobe-icons-antigravity-6-_R_0_\" width=\"33.533\" x=\".981\" y=\"8.758\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"4.363\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"35.276\" id=\"lobe-icons-antigravity-7-_R_0_\" width=\"35.978\" x=\"-6.143\" y=\"-21.659\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"3.954\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"46.523\" id=\"lobe-icons-antigravity-8-_R_0_\" width=\"45.114\" x=\"-11.96\" y=\"-.46\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"3.531\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"24.054\" id=\"lobe-icons-antigravity-9-_R_0_\" width=\"25.094\" x=\"10.485\" y=\".58\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"3.159\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"30.007\" id=\"lobe-icons-antigravity-10-_R_0_\" width=\"33.508\" x=\"5.833\" y=\"-12.467\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"2.669\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"26.151\" id=\"lobe-icons-antigravity-11-_R_0_\" width=\"22.194\" x=\"-8.355\" y=\"-8.876\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"3.303\"></feGaussianBlur></filter></defs></svg>", "orbit": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"216\" height=\"164\" viewBox=\"0 0 216 164\">\n  <defs>\n    <radialGradient id=\"aura\">\n      <stop stop-color=\"#efe1ff\" stop-opacity=\".44\"/>\n      <stop offset=\".25\" stop-color=\"#c2aaff\" stop-opacity=\".24\"/>\n      <stop offset=\".62\" stop-color=\"#947efc\" stop-opacity=\".09\"/>\n      <stop offset=\"1\" stop-color=\"#8978ef\" stop-opacity=\"0\"/>\n    </radialGradient>\n    <linearGradient id=\"ring\" x1=\"0%\" y1=\"5%\" x2=\"94%\" y2=\"85%\">\n      <stop stop-color=\"#ffa977\"/>\n      <stop offset=\".34\" stop-color=\"#b09ff9\"/>\n      <stop offset=\".67\" stop-color=\"#9c99ff\"/>\n      <stop offset=\"1\" stop-color=\"#73c7ff\"/>\n    </linearGradient>\n    <linearGradient id=\"prism\" x1=\"15%\" y1=\"0%\" x2=\"78%\" y2=\"100%\">\n      <stop stop-color=\"#fff7c7\"/>\n      <stop offset=\".38\" stop-color=\"#fffaff\"/>\n      <stop offset=\".66\" stop-color=\"#ddd5ff\"/>\n      <stop offset=\"1\" stop-color=\"#82aeff\"/>\n    </linearGradient>\n  </defs>\n  <ellipse cx=\"108\" cy=\"82\" rx=\"104\" ry=\"81\" fill=\"url(#aura)\"/>\n  <g transform=\"rotate(-14 108 82)\" stroke=\"url(#ring)\" fill=\"none\">\n    <ellipse cx=\"108\" cy=\"82\" rx=\"95\" ry=\"64\" stroke-width=\".8\" opacity=\".18\"/>\n    <ellipse cx=\"108\" cy=\"82\" rx=\"86\" ry=\"56\" stroke-width=\"1\" stroke-dasharray=\"1.5 5\" opacity=\".49\"/>\n    <ellipse cx=\"108\" cy=\"82\" rx=\"74\" ry=\"45\" stroke-width=\"1.1\" opacity=\".78\"/>\n    <ellipse cx=\"108\" cy=\"82\" rx=\"54\" ry=\"31\" stroke-width=\".8\" opacity=\".22\"/>\n  </g>\n  <g fill=\"#b6abff\">\n    <circle cx=\"79\" cy=\"34\" r=\"1.75\"/>\n    <circle cx=\"153\" cy=\"120\" r=\"2\"/>\n    <circle cx=\"192\" cy=\"78\" r=\"1.25\"/>\n    <circle cx=\"66\" cy=\"132\" r=\"1\"/>\n    <circle cx=\"53\" cy=\"31\" r=\"1\"/>\n    <circle cx=\"162\" cy=\"23\" r=\".85\"/>\n    <circle cx=\"118\" cy=\"150\" r=\"1\"/>\n  </g>\n  <path d=\"M33 46Q33.8 52.2 40 53Q33.8 53.8 33 60Q32.2 53.8 26 53Q32.2 52.2 33 46\" fill=\"#ffa382\"/>\n  <path d=\"M184 95Q185 102 192 103Q185 104 184 111Q183 104 176 103Q183 102 184 95\" fill=\"#85c9ff\"/>\n  <path d=\"M108 64C110.5 76.5 113 79 125 82C113 84.5 110.5 87.5 108 100C105.5 87.5 103 84.5 91 82C103 79 105.5 76.5 108 64Z\" fill=\"url(#prism)\" stroke=\"#ac94ff\" stroke-opacity=\".53\" stroke-width=\".9\"/>\n  <path d=\"M108 64L108 82L91 82C103 79 105.5 76.5 108 64M108 100L108 82L125 82C113 84.5 110.5 87.5 108 100\" fill=\"#ae9dff\" opacity=\".45\"/>\n  <path d=\"M122 63Q122.5 68.5 128 69Q122.5 69.5 122 75Q121.5 69.5 116 69Q121.5 68.5 122 63\" fill=\"#c2b4ff\"/>\n</svg>", "tile": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\">\n  <defs>\n    <linearGradient id=\"porcelain\" x1=\"22%\" y1=\"0%\" x2=\"75%\" y2=\"100%\">\n      <stop stop-color=\"#ffffff\"/>\n      <stop offset=\".55\" stop-color=\"#fafaff\"/>\n      <stop offset=\"1\" stop-color=\"#e6e6f2\"/>\n    </linearGradient>\n    <linearGradient id=\"edge\" x1=\"0%\" y1=\"15%\" x2=\"35%\" y2=\"100%\">\n      <stop stop-color=\"#ffffff\"/>\n      <stop offset=\".75\" stop-color=\"#f6f5ff\"/>\n      <stop offset=\"1\" stop-color=\"#cac9de\"/>\n    </linearGradient>\n    <radialGradient id=\"shadow\">\n      <stop stop-color=\"#1c123e\" stop-opacity=\".62\"/>\n      <stop offset=\".6\" stop-color=\"#22153a\" stop-opacity=\".32\"/>\n      <stop offset=\"1\" stop-color=\"#21163e\" stop-opacity=\"0\"/>\n    </radialGradient>\n  </defs>\n  <ellipse cx=\"32\" cy=\"39\" rx=\"32\" ry=\"25\" fill=\"url(#shadow)\"/>\n  <path fill=\"#281e46\" opacity=\".16\" d=\"M32 12C51 12 54 15 54 34S51 56 32 56S10 53 10 34S13 12 32 12Z\"/>\n  <path fill=\"url(#edge)\" d=\"M32 9C51 9 55 13 55 32S51 55 32 55S9 51 9 32S13 9 32 9Z\"/>\n  <path fill=\"url(#porcelain)\" d=\"M32 10.5C50.5 10.5 53.5 13.5 53.5 32S50.5 53.5 32 53.5S10.5 50.5 10.5 32S13.5 10.5 32 10.5Z\"/>\n</svg>"};
+
+const SWATCHES = [
+  0x7873AF, 0x4691C3, 0x3EB489, 0xD87249,
+  0xC07A98, 0xD37B8B, 0xC1575C, 0xE3AC38,
+];
+const NEUTRAL = 0x8E8E93;
+const ALL_SWATCHES = [...SWATCHES, NEUTRAL];
+const AGENT_NAMES = ["claude-code", "codex", "antigravity"];
+const AGENT_SLUGS = ["claude", "codex", "antigravity"];
+const KEY_CENTERS = [25, 71, 117];
+
+const I18N = {
+  zh: {
+    cmdHint: "找文件、agent，或交代任务",
+    segAgent: "Agent",
+    segFiles: "文件",
+    emptyTitle: "暂无 agent",
+    launchBtn: "启动 agent",
+    bLink: '或按 <span class="kcap">⌘P</span> 交代任务',
+    f1Default: "派发的子任务会自动挂在主 agent 下",
+    f1Hover: (n) => `点击启动 ${n}`,
+    f2Default: "点选图标直接启动，或按 ⌘P",
+    f2Hover: (n) => `启动 ${n}`,
+    motionOn: "动效 开",
+    motionOff: "暂停",
+  },
+  en: {
+    cmdHint: "Find files or agents, or give a task",
+    segAgent: "Agent",
+    segFiles: "Files",
+    emptyTitle: "No agents",
+    launchBtn: "Start agent",
+    bLink: 'or <span class="kcap">⌘P</span> to give a task',
+    f1Default: "Sub-agents nest right below",
+    f1Hover: (n) => `Click to start ${n}`,
+    f2Default: "Pick one to start, or press ⌘P",
+    f2Hover: (n) => `Start ${n}`,
+    motionOn: "Motion On",
+    motionOff: "Paused",
+  },
+};
+
+const UI_ICONS = {
+  magnifier: `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L13.5 13.5"/></svg>`,
+  plus: `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>`,
+  gear: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.1"/><path d="M6.8 2.2h2.4l.4 1.6c.4.1.8.3 1.1.5l1.5-.7 1.7 1.7-.7 1.5c.2.3.4.7.5 1.1l1.6.4v2.4l-1.6.4c-.1.4-.3.8-.5 1.1l.7 1.5-1.7 1.7-1.5-.7c-.3.2-.7.4-1.1.5l-.4 1.6H6.8l-.4-1.6c-.4-.1-.8-.3-1.1-.5l-1.5.7-1.7-1.7.7-1.5c-.2-.3-.4-.7-.5-1.1l-1.6-.4V6.8l1.6-.4c.1-.4.3-.8.5-1.1l-.7-1.5 1.7-1.7 1.5.7c.3-.2.7-.4 1.1-.5l.4-1.6z"/></svg>`,
+};
+
+// Exact Tint::new(rgb, dark) math from crates/winc-theme/src/tint.rs
+function hueOf(rgb) {
+  const r = ((rgb >> 16) & 0xFF) / 255;
+  const g = ((rgb >> 8) & 0xFF) / 255;
+  const b = (rgb & 0xFF) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  if (d < 0.06) return [0, true];
+  let sector;
+  if (max === r) sector = ((g - b) / d) % 6;
+  else if (max === g) sector = (b - r) / d + 2;
+  else sector = (r - g) / d + 4;
+  if (sector < 0) sector += 6;
+  return [sector / 6, false];
+}
+
+function hsl(h, s, l) {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const m = l - c / 2;
+  const ch = (offset) => {
+    const k = ((h * 6 + offset) % 6 + 6) % 6;
+    const v = Math.max(0, Math.min(1, 2 - Math.abs(k - 2)));
+    return m + c * (1 - v);
+  };
+  return [ch(5), ch(3), ch(1)];
+}
+
+function tintGradient(rgb, dark) {
+  const [hue, gray] = hueOf(rgb);
+  const sat = gray ? 0.0 : 0.36;
+  const strength = gray ? 0.12 : 0.36;
+  const alpha = strength * (dark ? 0.5 : 0.75);
+  const under = (dark ? 36.0 : 246.0) / 255.0;
+  const mixColor = (lightness) => {
+    const [r, g, b] = hsl(hue, sat, lightness);
+    const over = (c) => Math.round(Math.max(0, Math.min(1, under + (c - under) * alpha)) * 255);
+    return [over(r), over(g), over(b)];
+  };
+  const top = mixColor(0.527);
+  const bot = mixColor(0.527 + 0.25);
+  const stops = [];
+  for (let i = 0; i < 5; i++) {
+    const t = i / 4;
+    const r = Math.round(top[0] + (bot[0] - top[0]) * t);
+    const g = Math.round(top[1] + (bot[1] - top[1]) * t);
+    const b = Math.round(top[2] + (bot[2] - top[2]) * t);
+    stops.push(`rgb(${r},${g},${b}) ${i * 25}%`);
+  }
+  return `linear-gradient(180deg, ${stops.join(", ")})`;
+}
+
+// Re-scope SVG IDs per instance so duplicate mask/filter IDs never collide.
+let svgSeq = 0;
+function scopeSvg(raw, sizeW, sizeH) {
+  svgSeq += 1;
+  const suffix = `__i${svgSeq}`;
+  const ids = [];
+  raw.replace(/\bid="([^"]+)"/g, (_, id) => {
+    if (!ids.includes(id)) ids.push(id);
+    return _;
+  });
+  let out = raw;
+  for (const id of ids) {
+    const esc = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`\\bid="${esc}"`, "g"), `id="${id}${suffix}"`);
+    out = out.replace(new RegExp(`url\\(#${esc}\\)`, "g"), `url(#${id}${suffix})`);
+    out = out.replace(new RegExp(`(href="#)${esc}(")`, "g"), `$1${id}${suffix}$2`);
+  }
+  if (sizeW && sizeH) {
+    out = out.replace("<svg ", `<svg style="width:${sizeW}px;height:${sizeH}px;flex:none" `);
+  }
+  return out;
+}
+
+function hydrateIcons() {
+  document.querySelectorAll("[data-ui-icon]").forEach((el) => {
+    el.innerHTML = UI_ICONS[el.dataset.uiIcon] || "";
+  });
+  document.querySelectorAll("[data-brand]").forEach((el) => {
+    const kind = el.dataset.brand;
+    const sz = Number(el.dataset.size || 16);
+    el.innerHTML = scopeSvg(ASSETS[kind], sz, sz);
+  });
+  document.querySelectorAll("[data-footer]").forEach((el) => {
+    el.innerHTML = `
+      <button class="foot-ib" data-action="AgentTarget::Settings" aria-label="Settings">${UI_ICONS.gear}</button>
+      <div class="foot-dots" aria-hidden="true">
+        <div class="fdot all"><i></i></div>
+        <div class="fdot cur"><i></i></div>
+        <div class="fdot need"><i></i></div>
+        <div class="fdot"><i></i></div>
+      </div>
+      <button class="foot-ib" data-action="AgentTarget::OpenFolder" aria-label="Add workspace">${UI_ICONS.plus}</button>
+    `;
+  });
+
+  const stage = document.getElementById("orbitStage");
+  if (stage) {
+    const parts = [scopeSvg(ASSETS.orbit, 216, 164)];
+    const icons = [["claude", 27], ["codex", 34], ["antigravity", 27]];
+    const rad = (-14 * Math.PI) / 180;
+    const sinR = Math.sin(rad);
+    const cosR = Math.cos(rad);
+    icons.forEach(([kind, edge], i) => {
+      const turn = 0.54 + i / icons.length;
+      const depth = Math.sin(turn * Math.PI * 2);
+      const x0 = Math.cos(turn * Math.PI * 2);
+      const x = 74 * x0 * cosR - 45 * depth * sinR;
+      const y = 74 * x0 * sinR + 45 * depth * cosR;
+      const s = 1 + depth * 0.11;
+      const cx = 108 + x;
+      const cy = 82 + y;
+      const tileEdge = Math.round(64 * s);
+      const iconEdge = Math.round(edge * s);
+      parts.push(`
+        <div class="orbit-tile" style="left:${cx.toFixed(1)}px;top:${cy.toFixed(1)}px;width:${tileEdge}px;height:${tileEdge}px">
+          <div class="tile-bg">${scopeSvg(ASSETS.tile, tileEdge, tileEdge)}</div>
+          <div class="tile-ic">${scopeSvg(ASSETS[kind], iconEdge, iconEdge)}</div>
+        </div>
+      `);
+    });
+    stage.innerHTML = parts.join("");
+  }
+}
+
+const params = new URLSearchParams(location.search);
+const initHoverSlug = params.get("hover");
+const initHoverIdx = AGENT_SLUGS.indexOf(initHoverSlug);
+const initPhase = params.has("phase") ? Math.max(0, Math.min(1, Number(params.get("phase")))) : null;
+
+const state = {
+  theme: params.get("theme") === "light" ? "light" : "dark",
+  swatch: (() => {
+    const v = Number(params.get("swatch"));
+    return Number.isInteger(v) && v >= 0 && v < ALL_SWATCHES.length ? v : 4;
+  })(),
+  width: params.get("width") === "200" ? 200 : 264,
+  lang: params.get("lang") === "en" ? "en" : "zh",
+  motion: params.get("motion") === "0" ? false : initPhase === null,
+  compare: params.get("compare") === "1",
+};
+
+// Hover state shared with live animation engine
+let hoverF1 = initHoverIdx >= 0 ? AGENT_NAMES[initHoverIdx] : null;
+let hoverF2 = initHoverIdx >= 0 ? initHoverIdx : null;
+
+// Single-phase animation state (mirrors Rust empty_orbit)
+let phaseF1 = initPhase !== null ? initPhase : 0.18;
+let phaseF2 = initPhase !== null ? initPhase : 0.18;
+let spinTurn = initPhase !== null ? initPhase * 5.0 : 0.0;
+let cycleIdx = initHoverIdx >= 0 ? initHoverIdx : 0;
+let stemX = initHoverIdx >= 0 ? KEY_CENTERS[initHoverIdx] : KEY_CENTERS[0];
+let lastTick = performance.now();
+
+function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+function smooth(t) { t = clamp01(t); return t * t * (3 - 2 * t); }
+function bump(t, a, b, fade = 0.22) {
+  if (t <= a || t >= b) return 0;
+  const u = (t - a) / (b - a);
+  return smooth(Math.min(u / fade, 1, (1 - u) / fade));
+}
+
+function quarterArcPath(cx, cy, r, turn) {
+  const start = -Math.PI / 2 + turn * Math.PI * 2;
+  const end = start + Math.PI / 2;
+  const x1 = cx + r * Math.cos(start);
+  const y1 = cy + r * Math.sin(start);
+  const x2 = cx + r * Math.cos(end);
+  const y2 = cy + r * Math.sin(end);
+  return `M${x1.toFixed(2)} ${y1.toFixed(2)} A${r} ${r} 0 0 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+}
+
+// Evaluate polyline position along rounded-ish L-branches
+function pointOnBranch1(u) {
+  // u in [0, 1]: (14, 0) -> (14, 17) -> (23, 17)
+  if (u < 0.65) return [14, (u / 0.65) * 17];
+  return [14 + ((u - 0.65) / 0.35) * 9, 17];
+}
+function pointOnBranch2(u) {
+  // u in [0, 1]: (14, 0) -> (14, 41) -> (23, 41)
+  if (u < 0.82) return [14, (u / 0.82) * 41];
+  return [14 + ((u - 0.82) / 0.18) * 9, 41];
+}
+
+function buildBridgePath(ax) {
+  const bx = 71;
+  if (Math.abs(ax - bx) < 0.8) {
+    return `M${bx.toFixed(2)} 0 L${bx.toFixed(2)} 24`;
+  }
+  const dir = bx > ax ? 1 : -1;
+  const r = Math.min(5, Math.abs(bx - ax) / 2);
+  const midY = 11.5;
+  return [
+    `M${ax.toFixed(2)} 0`,
+    `L${ax.toFixed(2)} ${(midY - r).toFixed(2)}`,
+    `Q${ax.toFixed(2)} ${midY} ${(ax + dir * r).toFixed(2)} ${midY}`,
+    `L${(bx - dir * r).toFixed(2)} ${midY}`,
+    `Q${bx} ${midY} ${bx} ${(midY + r).toFixed(2)}`,
+    `L${bx} 24`,
+  ].join(" ");
+}
+
+function pointOnBridge(ax, u) {
+  const bx = 71;
+  const dx = Math.abs(bx - ax);
+  const midY = 11.5;
+  const len1 = midY;
+  const len2 = dx;
+  const len3 = 24 - midY;
+  const total = len1 + len2 + len3;
+  const d = clamp01(u) * total;
+  if (d <= len1) return [ax, d];
+  if (d <= len1 + len2) {
+    const f = len2 > 0 ? (d - len1) / len2 : 0;
+    return [ax + (bx - ax) * f, midY];
+  }
+  return [bx, midY + (d - len1 - len2)];
+}
+
+// Cached DOM refs for animation loop
+const dom = {
+  f1Card: document.getElementById("f1Card"),
+  f1LeadArc: document.getElementById("f1LeadArc"),
+  f1ChildArc: document.getElementById("f1ChildArc"),
+  f1Stem1: document.getElementById("f1Stem1"),
+  f1Stem2: document.getElementById("f1Stem2"),
+  f1PulseDot: document.getElementById("f1PulseDot"),
+  f1PulseHalo: document.getElementById("f1PulseHalo"),
+  f1Dot1: document.getElementById("f1Dot1"),
+  f1Bar1: document.getElementById("f1Bar1"),
+  f1Mark1: document.getElementById("f1Mark1"),
+  f1Dot2: document.getElementById("f1Dot2"),
+  f1Bar2: document.getElementById("f1Bar2"),
+  f1Mark2: document.getElementById("f1Mark2"),
+  f1Caption: document.getElementById("f1Caption"),
+  f1Keys: Array.from(document.querySelectorAll(".f1-key")),
+
+  f2Tree: document.getElementById("f2Tree"),
+  f2BridgePath: document.getElementById("f2BridgePath"),
+  f2BridgeDot: document.getElementById("f2BridgeDot"),
+  f2BridgeHalo: document.getElementById("f2BridgeHalo"),
+  f2LeadBar: document.getElementById("f2LeadBar"),
+  f2LeadArc: document.getElementById("f2LeadArc"),
+  f2ChildArc: document.getElementById("f2ChildArc"),
+  f2Stem1: document.getElementById("f2Stem1"),
+  f2Stem2: document.getElementById("f2Stem2"),
+  f2Dot1: document.getElementById("f2Dot1"),
+  f2Bar1: document.getElementById("f2Bar1"),
+  f2Mark1: document.getElementById("f2Mark1"),
+  f2Dot2: document.getElementById("f2Dot2"),
+  f2Bar2: document.getElementById("f2Bar2"),
+  f2Mark2: document.getElementById("f2Mark2"),
+  f2Caption: document.getElementById("f2Caption"),
+  f2Keys: Array.from(document.querySelectorAll(".f2-key")),
+  f2LeadIcons: Array.from(document.querySelectorAll("[data-lead-preview]")),
+};
+
+function renderFrame() {
+  // === Fusion 1: 7.2s calm dispatch cycle ===
+  const leadTurn = spinTurn % 1;
+  dom.f1LeadArc.setAttribute("d", quarterArcPath(6, 6, 4.5, leadTurn));
+  dom.f1ChildArc.setAttribute("d", quarterArcPath(6, 6, 4.3, (spinTurn * 1.15) % 1));
+
+  const p1 = phaseF1;
+  let pulseOp = 0;
+  let px = 14, py = 0;
+  if (p1 < 0.28) {
+    const u = smooth(p1 / 0.28);
+    [px, py] = pointOnBranch1(u);
+    pulseOp = bump(p1, 0.0, 0.28, 0.22);
+  } else if (p1 >= 0.30 && p1 < 0.62) {
+    const u = smooth((p1 - 0.30) / 0.32);
+    [px, py] = pointOnBranch2(u);
+    pulseOp = bump(p1, 0.30, 0.62, 0.22);
+  }
+
+  const c1Wake = bump(p1, 0.14, 0.60, 0.26);
+  const c2Wake = bump(p1, 0.44, 0.90, 0.24);
+  const stemAlpha1 = hoverF1 ? 0.28 : 0.14 + c1Wake * 0.14;
+  const stemAlpha2 = hoverF1 ? 0.28 : 0.14 + c2Wake * 0.14;
+
+  dom.f1Stem1.setAttribute("stroke", `rgba(var(--dot),${stemAlpha1.toFixed(3)})`);
+  dom.f1Stem2.setAttribute("stroke", `rgba(var(--dot),${stemAlpha2.toFixed(3)})`);
+  dom.f1PulseDot.setAttribute("cx", px.toFixed(2));
+  dom.f1PulseDot.setAttribute("cy", py.toFixed(2));
+  dom.f1PulseDot.setAttribute("opacity", (pulseOp * 0.9).toFixed(3));
+  dom.f1PulseHalo.setAttribute("cx", px.toFixed(2));
+  dom.f1PulseHalo.setAttribute("cy", py.toFixed(2));
+  dom.f1PulseHalo.setAttribute("opacity", (pulseOp * 0.85).toFixed(3));
+
+  dom.f1Dot1.style.background = `rgba(var(--dot),${(0.11 + c1Wake * 0.18).toFixed(3)})`;
+  dom.f1Bar1.style.background = `rgba(var(--dot),${(0.13 + c1Wake * 0.16).toFixed(3)})`;
+  dom.f1Mark1.style.opacity = (0.18 + c1Wake * 0.72).toFixed(3);
+
+  dom.f1Dot2.style.background = `rgba(var(--dot),${(0.085 + c2Wake * 0.16).toFixed(3)})`;
+  dom.f1Bar2.style.background = `rgba(var(--dot),${(0.10 + c2Wake * 0.15).toFixed(3)})`;
+  dom.f1Mark2.style.opacity = (0.16 + c2Wake * 0.66).toFixed(3);
+
+  // === Fusion 2: 3.6s per key driving the bridge & ghost tree ===
+  const activeIdx = hoverF2 !== null ? hoverF2 : cycleIdx;
+  const targetX = KEY_CENTERS[activeIdx];
+  // When motion is off, snap immediately for static preview; otherwise smooth exponential lerp
+  stemX = state.motion ? stemX + (targetX - stemX) * 0.16 : targetX;
+
+  dom.f2BridgePath.setAttribute("d", buildBridgePath(stemX));
+  dom.f2BridgePath.setAttribute("stroke", `rgba(var(--dot),${(hoverF2 !== null ? 0.34 : 0.20).toFixed(3)})`);
+
+  dom.f2LeadArc.setAttribute("d", quarterArcPath(6, 6, 4.5, (spinTurn * 0.92) % 1));
+  dom.f2ChildArc.setAttribute("d", quarterArcPath(6, 6, 4.3, (spinTurn * 1.1) % 1));
+
+  const p2 = phaseF2;
+  const bridgeOp = bump(p2, 0.04, 0.34, 0.24);
+  const [bx, by] = pointOnBridge(stemX, (p2 - 0.04) / 0.30);
+  dom.f2BridgeDot.setAttribute("cx", bx.toFixed(2));
+  dom.f2BridgeDot.setAttribute("cy", by.toFixed(2));
+  dom.f2BridgeDot.setAttribute("opacity", (bridgeOp * 0.92).toFixed(3));
+  dom.f2BridgeHalo.setAttribute("cx", bx.toFixed(2));
+  dom.f2BridgeHalo.setAttribute("cy", by.toFixed(2));
+  dom.f2BridgeHalo.setAttribute("opacity", (bridgeOp * 0.85).toFixed(3));
+
+  const leadPulse = bump(p2, 0.24, 0.62, 0.30);
+  const f2c1 = bump(p2, 0.34, 0.78, 0.28);
+  const f2c2 = bump(p2, 0.56, 0.96, 0.26);
+
+  dom.f2LeadBar.style.background = `rgba(var(--dot),${(0.20 + leadPulse * 0.14).toFixed(3)})`;
+  dom.f2Stem1.setAttribute("stroke", `rgba(var(--dot),${(hoverF2 !== null ? 0.26 : 0.14 + f2c1 * 0.14).toFixed(3)})`);
+  dom.f2Stem2.setAttribute("stroke", `rgba(var(--dot),${(hoverF2 !== null ? 0.26 : 0.14 + f2c2 * 0.14).toFixed(3)})`);
+  dom.f2Dot1.style.background = `rgba(var(--dot),${(0.11 + f2c1 * 0.17).toFixed(3)})`;
+  dom.f2Bar1.style.background = `rgba(var(--dot),${(0.13 + f2c1 * 0.15).toFixed(3)})`;
+  dom.f2Mark1.style.opacity = (0.16 + f2c1 * 0.70).toFixed(3);
+  dom.f2Dot2.style.background = `rgba(var(--dot),${(0.085 + f2c2 * 0.15).toFixed(3)})`;
+  dom.f2Bar2.style.background = `rgba(var(--dot),${(0.10 + f2c2 * 0.14).toFixed(3)})`;
+  dom.f2Mark2.style.opacity = (0.14 + f2c2 * 0.66).toFixed(3);
+
+  dom.f2Keys.forEach((btn, i) => {
+    btn.classList.toggle("is-hot", hoverF2 === i);
+    btn.classList.toggle("is-ambient", hoverF2 === null && cycleIdx === i);
+  });
+  dom.f2LeadIcons.forEach((el, i) => {
+    const targetOp = i === activeIdx ? (hoverF2 !== null ? 0.94 : 0.76) : 0;
+    const cur = Number(el.dataset.op || 0);
+    const next = state.motion ? cur + (targetOp - cur) * 0.20 : targetOp;
+    el.dataset.op = String(next);
+    el.style.opacity = next.toFixed(3);
+  });
+}
+
+function tick(now) {
+  const dt = Math.min(0.1, (now - lastTick) / 1000);
+  lastTick = now;
+  if (state.motion) {
+    // 7.2s cycle for Fusion 1
+    phaseF1 = (phaseF1 + dt / 7.2) % 1;
+    // 3.6s cycle per key for Fusion 2
+    const nextP2 = phaseF2 + dt / 3.6;
+    if (nextP2 >= 1) {
+      phaseF2 = nextP2 % 1;
+      if (hoverF2 === null) {
+        cycleIdx = (cycleIdx + 1) % 3;
+      }
+    } else {
+      phaseF2 = nextP2;
+    }
+    // Winc calm spinner (~1.4s / turn)
+    spinTurn = (spinTurn + dt / 1.4) % 1000;
+  }
+  renderFrame();
+  requestAnimationFrame(tick);
+}
+
+function updateCaptions() {
+  const dict = I18N[state.lang];
+  if (hoverF1) {
+    dom.f1Caption.textContent = dict.f1Hover(hoverF1);
+    dom.f1Caption.classList.add("preview");
+    dom.f1Card.classList.add("is-hover");
+  } else {
+    dom.f1Caption.textContent = dict.f1Default;
+    dom.f1Caption.classList.remove("preview");
+    dom.f1Card.classList.remove("is-hover");
+  }
+  dom.f1Keys.forEach((btn) => {
+    btn.classList.toggle("is-hot", hoverF1 === btn.dataset.agentKey);
+  });
+
+  if (hoverF2 !== null) {
+    dom.f2Caption.textContent = dict.f2Hover(AGENT_NAMES[hoverF2]);
+    dom.f2Caption.classList.add("preview");
+    dom.f2Tree.classList.add("is-hover");
+  } else {
+    dom.f2Caption.textContent = dict.f2Default;
+    dom.f2Caption.classList.remove("preview");
+    dom.f2Tree.classList.remove("is-hover");
+  }
+}
+
+function renderSwatches() {
+  const wrap = document.getElementById("swatches");
+  wrap.innerHTML = ALL_SWATCHES.map((hex, i) => {
+    const css = `#${hex.toString(16).padStart(6, "0")}`;
+    const label = i === SWATCHES.length ? "中性灰" : `色号 ${i + 1}`;
+    return `<button class="swatch" data-swatch="${i}" aria-pressed="${i === state.swatch}" title="${label}" aria-label="${label}" style="background:${css}"></button>`;
+  }).join("");
+  wrap.querySelectorAll(".swatch").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.swatch = Number(btn.dataset.swatch);
+      applyState();
+    });
+  });
+}
+
+function applyState() {
+  const dark = state.theme === "dark";
+  document.documentElement.dataset.theme = state.theme;
+  document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
+  document.documentElement.style.setProperty("--sb", `${state.width}px`);
+  document.documentElement.style.setProperty("--tint", tintGradient(ALL_SWATCHES[state.swatch], dark));
+
+  document.querySelectorAll("[data-theme-btn]").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.themeBtn === state.theme));
+  });
+  document.querySelectorAll("[data-width-btn]").forEach((b) => {
+    b.setAttribute("aria-pressed", String(Number(b.dataset.widthBtn) === state.width));
+  });
+  document.querySelectorAll("[data-lang-btn]").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.langBtn === state.lang));
+  });
+  document.querySelectorAll("[data-motion-btn]").forEach((b) => {
+    b.setAttribute("aria-pressed", String((b.dataset.motionBtn === "1") === state.motion));
+  });
+  document.querySelectorAll(".swatch").forEach((b) => {
+    b.setAttribute("aria-pressed", String(Number(b.dataset.swatch) === state.swatch));
+  });
+  document.querySelectorAll("[data-slice]").forEach((el) => {
+    el.classList.toggle("narrow", state.width < 230);
+  });
+
+  document.getElementById("currentCol").hidden = !state.compare;
+  document.getElementById("compareToggle").setAttribute("aria-pressed", String(state.compare));
+
+  const dict = I18N[state.lang];
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    el.textContent = dict[el.dataset.i18n];
+  });
+  document.querySelectorAll("[data-i18n-html]").forEach((el) => {
+    el.innerHTML = dict[el.dataset.i18nHtml];
+  });
+  document.querySelector('[data-motion-btn="1"]').textContent = dict.motionOn;
+  document.querySelector('[data-motion-btn="0"]').textContent = dict.motionOff;
+
+  updateCaptions();
+  renderFrame();
+}
+
+function wireEvents() {
+  document.querySelectorAll("[data-theme-btn]").forEach((b) => {
+    b.addEventListener("click", () => { state.theme = b.dataset.themeBtn; applyState(); });
+  });
+  document.querySelectorAll("[data-width-btn]").forEach((b) => {
+    b.addEventListener("click", () => { state.width = Number(b.dataset.widthBtn); applyState(); });
+  });
+  document.querySelectorAll("[data-lang-btn]").forEach((b) => {
+    b.addEventListener("click", () => { state.lang = b.dataset.langBtn; applyState(); });
+  });
+  document.querySelectorAll("[data-motion-btn]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.motion = b.dataset.motionBtn === "1";
+      lastTick = performance.now();
+      applyState();
+    });
+  });
+  document.getElementById("compareToggle").addEventListener("click", () => {
+    state.compare = !state.compare;
+    applyState();
+  });
+
+  const log = document.getElementById("actionLog");
+  let logTimer = null;
+  document.addEventListener("click", (e) => {
+    const target = e.target.closest("[data-action]");
+    if (!target) return;
+    log.textContent = `触发 ${target.dataset.action}`;
+    log.classList.add("flash");
+    clearTimeout(logTimer);
+    logTimer = setTimeout(() => log.classList.remove("flash"), 1100);
+  });
+
+  dom.f1Keys.forEach((btn) => {
+    const name = btn.dataset.agentKey;
+    btn.addEventListener("pointerenter", () => { hoverF1 = name; updateCaptions(); renderFrame(); });
+    btn.addEventListener("focus", () => { hoverF1 = name; updateCaptions(); renderFrame(); });
+    btn.addEventListener("pointerleave", () => { hoverF1 = null; updateCaptions(); renderFrame(); });
+    btn.addEventListener("blur", () => { hoverF1 = null; updateCaptions(); renderFrame(); });
+  });
+
+  dom.f2Keys.forEach((btn) => {
+    const idx = Number(btn.dataset.keyIdx);
+    btn.addEventListener("pointerenter", () => { hoverF2 = idx; updateCaptions(); renderFrame(); });
+    btn.addEventListener("focus", () => { hoverF2 = idx; updateCaptions(); renderFrame(); });
+    btn.addEventListener("pointerleave", () => { hoverF2 = null; updateCaptions(); renderFrame(); });
+    btn.addEventListener("blur", () => { hoverF2 = null; updateCaptions(); renderFrame(); });
+  });
+}
+
+hydrateIcons();
+renderSwatches();
+wireEvents();
+applyState();
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

@@ -198,7 +198,8 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
         });
     }
 
-    let show_launch_row = rendered_any && query_lower.is_empty();
+    // 仅有远端主机分组时仍在组头下方提供启动入口。
+    let show_launch_row = !lists.is_empty() && query_lower.is_empty();
     let launch_y = total_h;
     if show_launch_row {
         total_h += ROOT_H;
@@ -323,38 +324,18 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
 
     drop(hub);
 
-    if !rendered_any {
-        let msg = if !query_lower.is_empty() {
-            t!("agents-filter-empty")
-        } else {
-            t!("agents-lane-empty")
-        };
+    if lists.is_empty() && query_lower.is_empty() {
+        frame.with_opacity(opacity, |frame| super::empty::draw(app, frame, moved, list_area));
+    } else if !rendered_any && !query_lower.is_empty() {
+        let msg = t!("agents-filter-empty");
         let mw = frame.measure(ui_font, msg);
-        let my = list_area.y + 42.0;
         frame.text(
             ui_font,
-            (list_area.x + (list_area.w - mw) / 2.0, my),
+            (list_area.x + (list_area.w - mw) / 2.0, list_area.y + 42.0),
             msg,
             chrome.mute,
             list_area,
         );
-        if query_lower.is_empty() {
-            let label = t!("agents-launch");
-            let bw = frame.measure(small_font, label) + 24.0;
-            let btn = Rect::new((list_area.x + (list_area.w - bw) / 2.0).round(), my + 24.0, bw, 28.0);
-            let target = AgentTarget::LaunchMenu;
-            let hovered = app.pointer.hover == Hover::Agent(target.key());
-            frame.rect_clipped(btn, 8.0, if hovered { chrome.hover } else { chrome.sel }, list_area);
-            draw_rounded_border(frame, btn, 8.0, chrome.sel_border, list_area);
-            frame.text(
-                small_font,
-                (btn.x + 12.0, btn.y + (btn.h + s_ascent * 0.72) / 2.0),
-                label,
-                chrome.ink,
-                list_area,
-            );
-            app.hits.agents.push((btn.intersect(list_area), target));
-        }
     }
 
     if let Some(thumb) = scrollbar_thumb(list_area, app.agents.sidebar_scroll, app.agents.sidebar_content_h) {

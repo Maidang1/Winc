@@ -107,6 +107,13 @@ pub(crate) enum AgentTarget {
     ToggleSplit,
     /// 打开「启动 agent」菜单。
     LaunchMenu,
+    /// 点击空态键帽直接启动指定 agent 命令；`command` 为空时退回打开启动菜单。
+    LaunchCommand {
+        /// 界面显示名称（用于悬停提示与状态文案）。
+        label: String,
+        /// 传给 [`App::launch_agent`] 的命令；未探测到可用命令时为空串。
+        command: String,
+    },
     /// 重新检查 `hc` 可执行文件或立即重连。
     Recheck,
     /// 点击代表某个本机工作区的圆点。
@@ -186,6 +193,12 @@ impl AgentTarget {
             Self::ChangesTab => mix(&mut h, b"chg-tab"),
             Self::ToggleSplit => mix(&mut h, b"split"),
             Self::LaunchMenu => mix(&mut h, b"lmenu"),
+            Self::LaunchCommand { label, command } => {
+                mix(&mut h, b"lcmd:");
+                mix(&mut h, label.as_bytes());
+                mix(&mut h, b"|");
+                mix(&mut h, command.as_bytes());
+            }
             Self::Recheck => mix(&mut h, b"recheck"),
             Self::Workspace(p) => {
                 mix(&mut h, b"ws:");
@@ -213,6 +226,36 @@ impl AgentTarget {
             }
         }
         h
+    }
+}
+
+/// Agent 列表空态的动画状态，暂停或隐藏时保留当前相位与连接桥位置。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct EmptyArt {
+    /// 当前键位周期内的进度（`0.0..1.0`）。
+    pub(crate) phase: f32,
+    /// 自动轮播当前指向的键位序号。
+    pub(crate) cycle: usize,
+    /// 微型旋转弧的圈数进度（`0.0..1.0`）。
+    pub(crate) spin: f32,
+    /// 连接桥顶部锚点的水平偏移（相对于舞台左沿，平滑追踪当前或悬停键位）。
+    pub(crate) stem_x: Option<f32>,
+    /// 幽灵主行里各槽位图标的当前不透明度（最多 3 个键位，用于交叉淡入）。
+    pub(crate) icon_alpha: [f32; 3],
+    /// 上一帧推进动画的时间；暂停时为 `None`。
+    pub(crate) previous: Option<Instant>,
+}
+
+impl Default for EmptyArt {
+    fn default() -> Self {
+        Self {
+            phase: 0.18,
+            cycle: 0,
+            spin: 0.0,
+            stem_x: None,
+            icon_alpha: [0.76, 0.0, 0.0],
+            previous: None,
+        }
     }
 }
 
@@ -248,6 +291,8 @@ pub(crate) struct AgentState {
     pub(crate) next_elapsed_tick: Option<Instant>,
     /// 上一个完整帧里用时文字按哪个时刻写（毫秒）。
     pub(crate) painted_ms: u64,
+    /// Agent 列表空态的动画状态，暂停时保留相位和连接桥位置。
+    pub(crate) empty_art: EmptyArt,
     /// 下一次为正在运行的 agent 刷新改动行数的时刻，见 [`App::agent_changes_tick`]。
     pub(crate) next_changes_tick: Option<Instant>,
     /// 底栏工作区列表的缓存。
@@ -332,6 +377,7 @@ impl Default for AgentState {
             next_elapsed_tick: None,
             next_changes_tick: None,
             painted_ms: 0,
+            empty_art: EmptyArt::default(),
             spaces_cache: derived::Cache::default(),
             groups_cache: derived::Cache::default(),
             seen: SeenMap::new(),

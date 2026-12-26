@@ -1243,6 +1243,13 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 T::Settings => winc_keymap::Action::Settings.title().to_owned(),
                 T::OpenFolder => t!("agents-add-space").to_owned(),
                 T::LaunchMenu => t!("agents-launch").to_owned(),
+                T::LaunchCommand { label, command } => {
+                    if command.is_empty() {
+                        t!("agents-launch").to_owned()
+                    } else {
+                        t!("agents-launch-kind", name = label.as_str())
+                    }
+                }
                 T::Chat { address, part } => {
                     use crate::app::agents::chat::ChatPart as P;
                     match part {

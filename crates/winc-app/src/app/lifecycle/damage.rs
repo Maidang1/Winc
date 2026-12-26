@@ -288,6 +288,11 @@ impl App {
         None
     }
 
+    /// 装饰动画只在前台且可以局部重绘时运行，避免弹窗打开后持续重画整窗。
+    pub(crate) fn can_animate_agent_art(&self) -> bool {
+        self.window.focused && !self.unseen() && self.animations_on() && self.can_partial_parts()
+    }
+
     /// 当前能否只重画图标和终端的一部分：没有动画，也没有可能盖住它们的浮层。
     fn can_partial_parts(&self) -> bool {
         !self.animating()

@@ -84,6 +84,15 @@ impl App {
                 let pos = self.pointer.mouse;
                 self.open_agent_launch_menu(pos);
             }
+            AgentTarget::LaunchCommand { command, .. } => {
+                if command.is_empty() {
+                    self.ensure_agent_commands_probed();
+                    let pos = self.pointer.mouse;
+                    self.open_agent_launch_menu(pos);
+                } else {
+                    self.launch_agent(&command);
+                }
+            }
             AgentTarget::Recheck => {
                 self.agents_hub().borrow_mut().recheck();
                 self.request_redraw();

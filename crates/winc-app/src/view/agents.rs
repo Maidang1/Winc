@@ -2,6 +2,7 @@
 
 pub(crate) mod card;
 pub(in crate::view) mod chat;
+mod empty;
 pub(crate) mod shell;
 pub(crate) mod sidebar;
 

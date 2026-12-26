@@ -104,6 +104,111 @@ fn hit_center(app: &App, pred: impl Fn(&AgentTarget) -> bool) -> (f32, f32) {
 }
 
 #[test]
+fn empty_sidebar_keeps_launch_hit_and_respects_motion_settings() {
+    for (dark, name) in [(true, "agents-empty-dark"), (false, "agents-empty-light")] {
+        let mut app = blank_app(dark);
+        enable_agents(&mut app);
+        let root = sample_folder(name);
+        app.open_folder_now(&root);
+        app.panels.sidebar.width = if dark { 238.0 } else { 200.0 };
+        app.show_agents_sidebar();
+        app.agents.scope = AgentScope::CurrentWorkspace;
+        app.agents_hub().borrow_mut().replace_for_test(Vec::new(), 1);
+        app.agents_hub()
+            .borrow_mut()
+            .set_state_for_test(ConnectionState::Ready);
+        app.window.focused = true;
+        app.config.ui_animations = Some(true);
+        shoot_if_asked(&mut app, name);
+
+        let launch = |app: &App| hit_center(app, |t| matches!(t, AgentTarget::LaunchMenu));
+        let button = launch(&app);
+        let area = app.agents.sidebar_area;
+        assert!((area.x + area.w / 2.0 - button.0).abs() <= 1.0);
+        let hits = app.hits.agents.len();
+        app.frame.dirty = false;
+        let rects = app.spin_for_test();
+        assert_eq!(rects.len(), 1);
+        assert!(rects[0].w <= area.w && rects[0].bottom() < button.1);
+        // 推进相位，验证局部重绘不会挪动或重复登记启动按钮。
+        app.agents.empty_art.phase = 0.42;
+        app.agents.empty_art.previous = None;
+        app.paint_now();
+        assert!(app.last_frame_was_partial());
+        assert_eq!(launch(&app), button);
+        assert_eq!(app.hits.agents.len(), hits);
+
+        let mut frozen = app.agents.empty_art;
+        frozen.previous = None;
+        for (focused, animations) in [(false, true), (true, false)] {
+            app.window.focused = focused;
+            app.config.ui_animations = Some(animations);
+            app.request_redraw();
+            app.paint_now();
+            assert!(app.spin_for_test().is_empty());
+            assert_eq!(app.agents.empty_art, frozen);
+            assert_eq!(launch(&app), button);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[test]
+fn empty_sidebar_dock_keys_hover_without_shifting_launch_button() {
+    let mut app = blank_app(true);
+    enable_agents(&mut app);
+    let root = sample_folder("agents-empty-dock");
+    app.open_folder_now(&root);
+    app.panels.sidebar.width = 264.0;
+    app.show_agents_sidebar();
+    app.agents.scope = AgentScope::CurrentWorkspace;
+    app.agents.launch_probed = true;
+    app.agents.launch_commands = vec![
+        crate::app::agents::open::AgentLaunchItem {
+            label: "claude-code".to_owned(),
+            command: "claude".to_owned(),
+            icon: Some("claude"),
+        },
+        crate::app::agents::open::AgentLaunchItem {
+            label: "codex".to_owned(),
+            command: "codex".to_owned(),
+            icon: Some("codex"),
+        },
+        crate::app::agents::open::AgentLaunchItem {
+            label: "antigravity".to_owned(),
+            command: "antigravity".to_owned(),
+            icon: Some("antigravity"),
+        },
+    ];
+    app.agents_hub().borrow_mut().replace_for_test(Vec::new(), 1);
+    app.agents_hub()
+        .borrow_mut()
+        .set_state_for_test(ConnectionState::Ready);
+    app.window.focused = true;
+    app.config.ui_animations = Some(true);
+    paint(&mut app);
+
+    let launch = |app: &App| hit_center(app, |t| matches!(t, AgentTarget::LaunchMenu));
+    let button = launch(&app);
+    let dock_hits: Vec<(cpui_render::Rect, AgentTarget)> = app
+        .hits
+        .agents
+        .iter()
+        .filter(|(_, t)| matches!(t, AgentTarget::LaunchCommand { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(dock_hits.len(), 3);
+    assert!(dock_hits.iter().all(|(r, _)| r.bottom() < button.1));
+
+    let codex_key = dock_hits[1].1.key();
+    app.pointer.hover = Hover::Agent(codex_key);
+    app.request_redraw();
+    paint(&mut app);
+    assert_eq!(launch(&app), button);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn spinner_redraws_only_its_own_area_and_keeps_hits() {
     let mut app = setup_active_dispatch_app(false);
     app.show_agents_sidebar();
