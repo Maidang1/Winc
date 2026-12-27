@@ -40,7 +40,6 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release-tag }}
           REQUESTED_TARGETS: ${{ inputs.targets }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           node --input-type=module <<'JS'
           import { appendFileSync } from 'node:fs';
@@ -51,9 +50,7 @@ jobs:
           const version = workspaceVersion();
           if (tag && tag !== `v${version}`) throw new Error(`Tag ${tag} does not match the VERSION file ${version}`);
           const channel = channelOf(version);
-          const rawTargets = (process.env.REQUESTED_TARGETS ?? '').trim();
-          const isFork = (process.env.GITHUB_REPOSITORY ?? '').toLowerCase() === 'maidang1/winc';
-          const targets = rawTargets || (isFork ? 'macos' : 'all');
+          const targets = tag ? 'all' : (process.env.REQUESTED_TARGETS ?? '').trim() || 'all';
           if (!['all', 'macos', 'linux', 'windows'].includes(targets)) {
             throw new Error(`Unsupported release targets: ${targets}`);
           }
