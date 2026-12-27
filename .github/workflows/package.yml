@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: package-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -23,8 +23,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Cross-compile on Intel to avoid the hosted ARM queue.
           - platform: macos-arm64
-            runner: macos-26
+            runner: macos-26-intel
             target: aarch64-apple-darwin
           - platform: macos-x64
             runner: macos-26-intel
@@ -69,7 +70,9 @@ jobs:
           prefix=()
           if [[ "$RUNNER_OS" == Linux ]]; then prefix=(bash release/linux/baseline.sh); fi
           "${prefix[@]}" cargo build --release --locked --target "$TARGET" -p winc -p winc-pty
-          "${prefix[@]}" cargo xtask icons "$BUNDLE/icons"
+          if [[ "$RUNNER_OS" != macOS ]]; then
+            "${prefix[@]}" cargo xtask icons "$BUNDLE/icons"
+          fi
           mkdir -p dist
           echo "STEM=Plyra-$(node release/common/version.mjs)-$PLATFORM" >> "$GITHUB_ENV"
 
@@ -78,6 +81,11 @@ jobs:
         run: |
           bash release/macos/package.sh app "$TARGET"
           app="$BUNDLE/macos/Plyra.app"
+          arch=x86_64
+          if [[ "$PLATFORM" == macos-arm64 ]]; then arch=arm64; fi
+          for exe in plyra plyra-pty; do
+            [[ "$(lipo -archs "$app/Contents/MacOS/$exe")" == "$arch" ]]
+          done
           codesign --verify --deep --strict "$app"
           ditto -c -k --sequesterRsrc --keepParent "$app" "dist/$STEM.app.zip"
           bash release/macos/package.sh dmg "$TARGET"
