@@ -116,9 +116,14 @@ impl App {
             .map(|(doc_id, _)| *doc_id)
     }
 
-    /// 在会话标签里打开指定地址的 agent：会话标签只有一个，换 agent 时藏起上一个（保持连接，
+    /// 在会话标签里打开指定地址的 agent：换 agent 时只藏起目标窗格的上一个（保持连接，
     /// 切回来时不重新连接，见 [`App::retire_other_sessions`]）。已结束的读取最后输出，以只读标签显示。
     pub(crate) fn open_agent(&mut self, address: &str) {
+        self.open_agent_in(address, None, false);
+    }
+
+    /// 新会话和停放的会话都按指定位置拆分，已有的会话只在拖放时移动。
+    pub(super) fn open_agent_in(&mut self, address: &str, split: Option<TabDrop>, moving: bool) {
         if !self.agents_enabled() {
             return;
         }
@@ -154,9 +159,12 @@ impl App {
         let live = info.as_ref().is_none_or(|info| info.3);
         let shown = self.find_agent_document(address).is_some_and(|doc_id| {
             if self.editor.is_detached(doc_id) {
-                return self.unpark_session(doc_id, live);
+                return self.unpark_session(doc_id, live, split);
             }
             self.focus_editor_terminal_document(doc_id);
+            if moving && let Some(drop) = split {
+                self.drop_tabs(&[doc_id], doc_id, drop, false);
+            }
             true
         });
         if shown {
@@ -166,7 +174,9 @@ impl App {
             return;
         }
 
-        if let Some(doc_id) = self.find_agent_output_document(address) {
+        if split.is_none()
+            && let Some(doc_id) = self.find_agent_output_document(address)
+        {
             if let Some(idx) = self.editor.index_of(doc_id) {
                 if idx < self.editor.tab_count() {
                     self.activate_tab(idx);
@@ -190,7 +200,7 @@ impl App {
             return;
         }
 
-        // 会话标签放在会话所在的窗格（并排时的左边），排在标签栏最前。
+        // 普通切换把会话排到当前会话窗格的最前。
         let target_pane = self.session_pane();
         let drop = TabDrop::Into {
             pane: target_pane,
@@ -225,7 +235,7 @@ impl App {
 
         // 原来的会话留到新标签放好以后再收起（`App::move_terminal_tab_to_editor`），中间不露出
         // 其他标签。
-        self.open_agent_at(address, drop);
+        self.open_agent_at(address, split.unwrap_or(drop));
         self.refresh_visible_agent_changes();
     }
 
@@ -395,7 +405,9 @@ impl App {
     pub(crate) fn receive_agents_responses(&mut self) {
         let replies = self.agents_hub().borrow_mut().take_responses(self.link.key);
         for (id, result) in replies {
-            if self.receive_machine_response(id, &result) || self.receive_chat_response(id, &result)
+            if self.receive_machine_response(id, &result)
+                || self.receive_chat_response(id, &result)
+                || self.receive_board_response(id, &result)
             {
                 continue;
             }
@@ -454,7 +466,7 @@ impl App {
 /// 返回启动命令的参数：`command` 按命令行拆开，`task` 整段作为最后一个参数。
 ///
 /// 任务以 `-` 开头时前面加 `--`，不会被当成选项。
-fn launch_argv(command: &str, task: Option<&str>) -> Result<Vec<String>, String> {
+pub(super) fn launch_argv(command: &str, task: Option<&str>) -> Result<Vec<String>, String> {
     if command.is_empty() {
         return Ok(Vec::new());
     }

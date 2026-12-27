@@ -503,6 +503,7 @@ impl Action {
             ToggleReadOnly => "qiehuanzhidu qhzd",
             ToggleReadOnlyAll => "qiehuanquanbuzhidu qhqbzd",
             ShowAgents => "xianshiagentkanban xsagentkb kanban kb",
+            OpenAgentBoards => "dakaiagentrenwukanban dkagrwkb renwukanban rwkb boards",
             ShowAllWorkspaces => "xianshisuoyougongzuoqu xssygzq",
             ToggleAgentChat => "qiehuanduihuahezhongduan qhdhhzd",
             NextWaitingAgent => "tiaodaoxiayigedengnichulideagent tdxygdncldeagent",

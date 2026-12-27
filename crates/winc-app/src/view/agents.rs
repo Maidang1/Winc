@@ -1,5 +1,6 @@
 //! 工作台外壳、侧栏列表、路径行与内置 SVG 图标绘制。
 
+pub(in crate::view) mod board;
 pub(crate) mod card;
 pub(in crate::view) mod chat;
 mod empty;
@@ -342,8 +343,12 @@ pub(crate) fn draw_rounded_border(
     );
 }
 
-/// 绘制编辑区中的终端标签（会话居中、限制宽度）；已处理时返回 `true`。
+/// 绘制编辑区中的任务看板或终端标签（会话居中、限制宽度）；已处理时返回 `true`。
 pub(in crate::view) fn draw_editor_agent(app: &mut crate::app::App, frame: &mut Frame<'_>) -> bool {
+    if app.editor.active().is_some_and(|doc| doc.agents) {
+        board::draw(app, frame);
+        return true;
+    }
     if !app.editor.active().is_some_and(|doc| doc.terminal) {
         return false;
     }

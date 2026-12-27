@@ -26,6 +26,14 @@ pub(crate) fn weight(term: &Terminal, seen: bool) -> Weight {
 }
 
 impl App {
+    /// 延后只改变待处理和未读列表，后台终端继续运行。
+    pub(crate) fn agent_snoozed(&self, term: &Terminal) -> bool {
+        self.state
+            .agents
+            .session_entry(&term.address, term.created_ms)
+            .is_some_and(|entry| entry.wake_ms > super::board::now_ms())
+    }
+
     /// 返回等用户处理的 agent，等待最久的在前。
     pub(crate) fn waiting_agents(&self) -> Vec<Terminal> {
         let hub = self.agents_hub();
@@ -33,7 +41,9 @@ impl App {
         let reg = hub.registry();
         let mut out: Vec<Terminal> = (reg.iter())
             .filter(|t| {
-                winc_agent::tree::is_candidate(t, reg.terminals()) && t.state().needs_attention()
+                winc_agent::tree::is_candidate(t, reg.terminals())
+                    && t.state().needs_attention()
+                    && !self.agent_snoozed(t)
             })
             .cloned()
             .collect();
@@ -193,7 +203,99 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::agents::AgentTarget;
+    use crate::app::input::context_menu::MenuCommand;
     use crate::app::snapshot;
+    use crate::app::snapshot::agents::mk_term;
+
+    fn with_terms(terms: Vec<Terminal>) -> App {
+        let mut app = snapshot::blank_app(false);
+        app.config.terminal_enabled = Some(true);
+        app.config.agents_enabled = Some(true);
+        app.agents.connected = true;
+        app.agents.launch_probed = true;
+        app.agents_hub().borrow_mut().replace_for_test(terms, 1);
+        app.agents_hub()
+            .borrow_mut()
+            .set_state_for_test(winc_agent::ConnectionState::Ready);
+        app.show_agents_sidebar();
+        app
+    }
+
+    fn visible(app: &mut App) -> Vec<String> {
+        snapshot::paint(app);
+        app.hits
+            .agents
+            .iter()
+            .filter_map(|(_, target)| match target {
+                AgentTarget::OpenAgent { address, .. } => Some(address.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn history_accessible_without_session() {
+        let mut app = with_terms(vec![]);
+        assert!(visible(&mut app).is_empty());
+        assert!(
+            app.hits
+                .agents
+                .iter()
+                .any(|(r, t)| r.w > 0.0 && matches!(t, AgentTarget::OpenHistory))
+        );
+    }
+
+    #[test]
+    fn organized_sidebar_and_snooze_restore_order() {
+        let mut app = with_terms(vec![
+            mk_term("t1", None, "/repo", "blocked", 10, true),
+            mk_term("t2", None, "/repo", "done", 20, true),
+            mk_term("t3", None, "/repo", "done", 30, true),
+        ]);
+        assert_eq!(visible(&mut app), ["t3", "t2", "t1"]);
+        app.run_agent_list_command("t1", MenuCommand::AgentPin);
+        app.run_agent_list_command("t2", MenuCommand::AgentSetGroup);
+        app.agents.query.set_text("项目");
+        snapshot::paint(&mut app);
+        assert!(app.agents.query_rect.w > 0.0);
+        app.finish_agent_group(true);
+        assert_eq!(visible(&mut app), ["t1", "t2", "t3"]);
+        app.run_agent_list_command("t1", MenuCommand::AgentSnooze);
+        assert!(app.waiting_agents().is_empty());
+        assert_eq!(visible(&mut app), ["t2", "t3", "t1"]);
+        app.run_agent_list_command("t1", MenuCommand::AgentWake);
+        assert_eq!(app.waiting_agents().len(), 1);
+        assert_eq!(visible(&mut app), ["t1", "t2", "t3"]);
+        app.run_agent_list_command("t1", MenuCommand::AgentUnpin);
+        app.run_agent_list_command("t2", MenuCommand::AgentClearGroup);
+        assert_eq!(visible(&mut app), ["t3", "t2", "t1"]);
+    }
+
+    #[test]
+    fn unread_includes_folded_child_and_skips_seen_or_snoozed_turns() {
+        let mut app = with_terms(vec![
+            mk_term("t1", None, "/repo", "working", 10, true),
+            mk_term("t2", Some("t1"), "/repo", "done", 20, true),
+            mk_term("t3", None, "/repo", "done", 30, true),
+        ]);
+        app.agents.seen.insert(("t3".into(), 30), 1);
+        assert_eq!(visible(&mut app), ["t3", "t1"]);
+        assert_eq!(
+            app.unread_target(),
+            Some((1, AgentTarget::OpenUnread("t2".into(), 20)))
+        );
+        app.run_agent_list_command("t2", MenuCommand::AgentSnooze);
+        assert_eq!(app.unread_target(), None);
+        app.state
+            .agents
+            .update_session_entry("t2", 20, |entry| entry.wake_ms = 1);
+        assert_eq!(app.unread_target().unwrap().0, 1);
+        app.run_agent_list_command("t1", MenuCommand::AgentNextUnread);
+        assert_eq!(app.agents.current_address.as_deref(), Some("t2"));
+        assert_eq!(app.unread_target(), None);
+        assert!(visible(&mut app).contains(&"t2".to_owned()));
+    }
 
     #[test]
     fn list_choice_is_remembered_and_pages_return_to_it() {

@@ -51,6 +51,8 @@ pub(crate) enum ScrollTarget {
     AgentsSidebar,
     /// 会话的聊天视图；`true` 表示其中的输入框。
     AgentChat(bool),
+    /// 任务看板标签。
+    AgentBoard,
     /// 问题面板的列表。
     Problems,
     /// 全局搜索的结果列表。
@@ -265,6 +267,8 @@ impl App {
             ScrollTarget::TerminalStrip
         } else if self.over_chat(x, y) {
             ScrollTarget::AgentChat(self.field_at(x, y) == Some(Focus::AgentChat))
+        } else if self.board_active() && l.editor.contains(x, y) {
+            ScrollTarget::AgentBoard
         } else if self.terminal_contains(x, y) {
             ScrollTarget::Terminal
         } else if let Some(id) = self.page_at(x, y) {
@@ -430,6 +434,7 @@ impl App {
             | ScrollTarget::LogFiles => self.scroll_pane_by(target, dy),
             ScrollTarget::AgentsSidebar => self.agents_scroll_sidebar(-dy),
             ScrollTarget::AgentChat(field) => self.scroll_chat(field, -dy),
+            ScrollTarget::AgentBoard => self.scroll_board(dx, dy, origin),
         }
         if target.moves_rows() {
             self.set_hover(self.hover_at(self.pointer.mouse.0, self.pointer.mouse.1));

@@ -52,7 +52,9 @@ pub(super) fn draw_composer(
         && view.picker.is_none()
         && view.permissions.dialog.is_none();
     let (pad_x, pad_top) = (14.0, 11.0);
-    let shown_cites = view.cites.len().min(VISIBLE_CITES);
+    view.cite_area = Rect::default();
+    let visible = if column.h < 430. { 1 } else { VISIBLE_CITES };
+    let shown_cites = view.cites.len().min(visible);
     let cites_h = if shown_cites == 0 {
         0.0
     } else {
@@ -221,12 +223,61 @@ fn draw_cites(
     let chrome = &paint.chrome;
     let small = Font::ui(app.fonts.ui_small);
     let total = view.cites.len();
-    let skip = total.saturating_sub(VISIBLE_CITES);
+    let visible = (area.h / (CITE_ROW_H + CITE_GAP)).floor() as usize;
+    let skip = view.cite_start.min(total.saturating_sub(visible));
+    view.cite_start = skip;
+    let mut area = area;
+    if total > visible {
+        view.cite_area = area;
+        let nav = 58.;
+        area.w = (area.w - nav).max(1.);
+        let controls = Rect::new(area.right(), area.y, nav, CITE_ROW_H);
+        let label = if visible == 1 {
+            format!("{}/{total}", skip + 1)
+        } else {
+            format!("{}–{}/{total}", skip + 1, skip + visible)
+        };
+        ui_text_small(
+            frame,
+            app,
+            controls.x + 6.,
+            Rect::new(controls.x, controls.y, nav, 20.),
+            &label,
+            p.text_muted,
+            clip,
+        );
+        for (offset, enabled, start, dir) in [
+            (4., skip > 0, skip.saturating_sub(visible), Direction::Left),
+            (
+                31.,
+                skip + visible < total,
+                skip + visible,
+                Direction::Right,
+            ),
+        ] {
+            let r = Rect::new(controls.x + offset, controls.y + 21., 25., 25.);
+            if enabled && button(app, r, paint.target(ChatPart::ShowCites(start))) {
+                frame.rect_clipped(r, 6., chrome.wash2, clip);
+            }
+            icons::chevron(
+                frame,
+                center(r),
+                8.,
+                dir,
+                if enabled {
+                    p.text
+                } else {
+                    p.text_dim.alpha(0.4)
+                },
+                clip,
+            );
+        }
+    }
     let mut y = area.y;
     let active_note = view.active_cite_note;
     let note_placeholder = t!("agents-chat-cite-note-placeholder");
 
-    for cite in view.cites.iter_mut().skip(skip) {
+    for cite in view.cites.iter_mut().skip(skip).take(visible) {
         let card = Rect::new(area.x, y, area.w, CITE_ROW_H);
         let note_focused = composer_focused && active_note == Some(cite.id);
         let border = if note_focused {
@@ -388,6 +439,9 @@ fn draw_attachments(
         ) {
             draw_rounded_border(frame, tile, 9.0, p.accent, clip);
         }
+        if att.is_image {
+            super::media::annotate_button(app, frame, tile, clip, paint, index);
+        }
         // 右上角 × 移除按钮。
         let rm = Rect::new(tile.right() - 9.0, tile.y - 4.0, 16.0, 16.0);
         let hovered = button(
@@ -444,7 +498,11 @@ fn draw_toolbar(
     // ---- 右侧一组 ----
     let empty = !view.has_sendable_draft();
     let stop = paint.working && empty;
-    let ready = !empty && !blocked && view.saving_images == 0 && view.attached();
+    let ready = !empty
+        && !blocked
+        && view.saving_images == 0
+        && !view.media.annotating()
+        && view.attached();
     let send = Rect::new(
         bar.right() - 36.0,
         bar.y + (bar.h - 28.0) / 2.0 - 1.0,
@@ -478,6 +536,7 @@ fn draw_toolbar(
     }
 
     let mut right = send.x - 6.0;
+    right = super::schedule::toolbar(app, frame, paint, view, right, bar);
     // ✨ 快捷建议开关。
     let spark = Rect::new(right - CTRL_H, cy, CTRL_H, CTRL_H);
     let spark_hovered = button(app, spark, paint.target(ChatPart::QuickActions));
@@ -494,7 +553,7 @@ fn draw_toolbar(
     icons::sparkle(frame, center(spark), spark_color, card);
     right = spark.x - 4.0;
 
-    if !view.tasks.rows.is_empty() && right > bar.x + 72. {
+    if (!view.tasks.rows.is_empty() || !view.tasks.background.is_empty()) && right > bar.x + 72. {
         let r = Rect::new(right - CTRL_H, cy, CTRL_H, CTRL_H);
         let hover = button(app, r, paint.target(ChatPart::ToggleTasks));
         if hover || !view.tasks.hidden {
@@ -503,7 +562,7 @@ fn draw_toolbar(
         icons::list_view(
             frame,
             center(r),
-            if view.tasks.hidden {
+            if view.tasks.hidden && !view.has_running_background() {
                 p.text_muted
             } else {
                 p.accent
@@ -571,6 +630,9 @@ fn draw_toolbar(
         (ChatPart::OpenRewind(None), 3u8),
     ];
     for (part, kind) in icon_buttons {
+        if kind == 3 && !winc_agent::tree::is_local(paint.address) {
+            continue;
+        }
         if x + CTRL_H > right {
             break;
         }
@@ -692,7 +754,9 @@ fn draw_toolbar(
     }
 
     // 授权模式（Claude / Codex 显示）。
-    if matches!(agent, ChatAgent::Claude | ChatAgent::Codex) {
+    if winc_agent::tree::is_local(paint.address)
+        && matches!(agent, ChatAgent::Claude | ChatAgent::Codex)
+    {
         let perm = view
             .permissions
             .current

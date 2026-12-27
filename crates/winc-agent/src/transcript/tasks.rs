@@ -15,6 +15,41 @@ pub enum TaskStatus {
     Done,
 }
 
+/// 后台任务的运行状态。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackgroundTaskState {
+    /// 正在后台运行。
+    #[default]
+    Running,
+    /// 已正常结束。
+    Done,
+    /// 运行失败或退出码非零。
+    Failed,
+    /// 已被取消。
+    Canceled,
+}
+
+/// 在对话中发起并持续跟踪的后台任务。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BackgroundTask {
+    /// 任务唯一编号（例如 `conv-id/task-296` 或 Claude 的 `tool_use_id` / `backgroundTaskId`）。
+    pub id: String,
+    /// 工具种类（例如 `Bash`、`Agent`）。
+    pub kind: String,
+    /// 简短标题。
+    pub title: String,
+    /// 命令描述或补充说明。
+    pub detail: String,
+    /// 当前状态。
+    pub state: BackgroundTaskState,
+    /// 运行耗时（若消息中提供，例如 `59s`、`1m 35s`）。
+    pub duration: Option<String>,
+    /// 退出码（若已结束且已知）。
+    pub exit_code: Option<i64>,
+    /// 对应 `Transcript::items` 中的工具调用下标。
+    pub item_index: Option<usize>,
+}
+
 /// 从会话文件读取的任务，顺序与 agent 给出的清单一致。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Task {
@@ -43,9 +78,9 @@ fn value<'a>(data: &'a Json, keys: &[&str]) -> Option<&'a str> {
 
 fn status(data: &Json) -> Option<TaskStatus> {
     match value(data, &["status", "state"])? {
-        "completed" | "done" | "complete" => Some(TaskStatus::Done),
+        "completed" | "done" | "complete" | "skipped" => Some(TaskStatus::Done),
         "in_progress" | "inProgress" | "running" | "active" => Some(TaskStatus::Active),
-        "pending" | "todo" | "not_started" => Some(TaskStatus::Pending),
+        "pending" | "todo" | "not_started" | "failed" => Some(TaskStatus::Pending),
         _ => None,
     }
 }
@@ -53,14 +88,23 @@ fn status(data: &Json) -> Option<TaskStatus> {
 impl Tasks {
     pub(super) fn tool(&mut self, name: &str, id: &str, data: &Json) {
         match name.rsplit('.').next().unwrap_or(name) {
-            "TodoWrite" | "todowrite" | "todo_write" | "todo" | "update_plan" => {
-                let Some(rows) = data
+            "TodoWrite" | "todowrite" | "todo_write" | "todo" | "update_plan" | "update_steps" => {
+                let parsed_owned;
+                let rows = match data
                     .get("plan")
                     .or_else(|| data.get("todos"))
                     .or_else(|| data.get("items"))
-                    .and_then(Json::as_array)
-                else {
-                    return;
+                    .or_else(|| data.get("steps"))
+                {
+                    Some(Json::Array(arr)) => arr.as_slice(),
+                    Some(Json::String(raw)) => {
+                        parsed_owned = Json::parse(raw);
+                        match parsed_owned.as_ref().and_then(Json::as_array) {
+                            Some(arr) => arr,
+                            None => return,
+                        }
+                    }
+                    _ => return,
                 };
                 let tasks: Vec<_> = rows
                     .iter()
@@ -182,5 +226,20 @@ mod tests {
         );
         t.result(&json(r#"{"tool_use_id":"c"}"#), &Json::Null);
         assert!(t.rows.is_empty());
+    }
+
+    #[test]
+    fn parses_antigravity_update_steps_json_string() {
+        let mut t = Tasks::default();
+        t.tool(
+            "update_steps",
+            "",
+            &json(r#"{"steps":"[{\"status\":\"done\",\"title\":\"Inspect\"},{\"status\":\"in_progress\",\"title\":\"Fix\"},{\"status\":\"skipped\",\"title\":\"Skip\"}]"}"#),
+        );
+        assert_eq!(t.rows.len(), 3);
+        assert_eq!(t.rows[0].title, "Inspect");
+        assert_eq!(t.rows[0].status, TaskStatus::Done);
+        assert_eq!(t.rows[1].status, TaskStatus::Active);
+        assert_eq!(t.rows[2].status, TaskStatus::Done);
     }
 }

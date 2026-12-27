@@ -145,6 +145,21 @@ pub enum MenuCommand {
     AgentChanges,
     /// 复制选中的 agent 的终端地址。
     AgentCopyAddress,
+    AgentPin,
+    AgentUnpin,
+    AgentSetGroup,
+    AgentClearGroup,
+    AgentSnooze,
+    AgentWake,
+    AgentNextUnread,
+    AgentHistory,
+    AgentArchive,
+    AgentSplit,
+    ChatBranch,
+    ChatSpeak,
+    ChatRetry,
+    AgentTimeline,
+
     /// 中断选中的 agent 当前任务。
     AgentInterrupt,
     /// 结束选中的 agent 进程（先确认）。

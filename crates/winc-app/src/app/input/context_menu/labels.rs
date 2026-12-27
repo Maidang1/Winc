@@ -90,6 +90,7 @@ impl App {
                     .unwrap_or_default();
                 MenuLabel::plain(&label)
             }
+            MenuCommand::ChatSpeak => MenuLabel::plain(self.chat_speech_menu_label()),
             MenuCommand::ChatContextInfo => {
                 let label = self.chat_context_menu_label();
                 MenuLabel::plain(&label)

@@ -97,10 +97,6 @@ impl App {
             self.tabs.anchor = Some(id);
         }
         self.activate_tab(index);
-        // 会话标签固定在最前，不能拖动。
-        if self.is_session_doc(id) {
-            return;
-        }
         let Some(hit) = self.hits.tabs.iter().find(|h| h.index == index) else {
             return;
         };
@@ -149,11 +145,13 @@ impl App {
             self.tabs.save_into = self.tab_save_dir_at(&docs, (x, y));
             self.reveal_terminal_drag_panel(&docs);
             let copy = self.pointer.modifiers.alt_key()
-                && docs
-                    .iter()
-                    .any(|id| self.editor.document(*id).is_some_and(|doc| !doc.is_surface()));
+                && docs.iter().any(|id| {
+                    self.editor
+                        .document(*id)
+                        .is_some_and(|doc| !doc.is_surface())
+                });
             self.panes.drop = self.tab_drop_at(&docs, (x, y), copy);
-        } else {
+        } else if !self.is_session_doc(drag.id) {
             self.reorder_dragged_tab();
         }
         self.request_redraw();
@@ -171,7 +169,7 @@ impl App {
 
     /// 是否正在拖动标签（已超过 [`THRESHOLD`]）。
     pub(in crate::app) fn tab_dragging(&self) -> bool {
-        self.tabs.drag.is_some_and(|d| d.moving)
+        self.agents.dragged_agent.is_some() || self.tabs.drag.is_some_and(|d| d.moving)
     }
 
     /// 拖出了标签栏的标签，按标签顺序；没有时为空。
@@ -202,6 +200,8 @@ impl App {
         self.panes.drop = None;
         self.tabs.save_into = None;
         self.tabs.drag = None;
+        self.agents.dragged_agent = None;
+        self.agents.pressed = None;
         self.finish_terminal_drag_panel();
         self.request_redraw();
     }
@@ -228,9 +228,11 @@ impl App {
             // 松开前才按下或放开 `⌥` 时，放置目标按松开时的重新计算。
             let docs = self.dragged_block(drag);
             let copy = self.pointer.modifiers.alt_key()
-                && docs
-                    .iter()
-                    .any(|id| self.editor.document(*id).is_some_and(|doc| !doc.is_surface()));
+                && docs.iter().any(|id| {
+                    self.editor
+                        .document(*id)
+                        .is_some_and(|doc| !doc.is_surface())
+                });
             self.panes.drop = None;
             self.tabs.save_into = None;
             if let Some(dir) = self.tab_save_dir_at(&docs, self.pointer.mouse) {
@@ -245,6 +247,10 @@ impl App {
                 }
             } else if let Some((drop, _)) = self.tab_drop_at(&docs, self.pointer.mouse, copy) {
                 self.drop_tabs(&docs, drag.id, drop, copy);
+                if let Some(address) = self.session_address(drag.id) {
+                    self.retire_other_sessions(&address);
+                    self.keep_session_first();
+                }
             }
             self.finish_terminal_drag_panel();
             self.request_redraw();

@@ -3,6 +3,7 @@
 //! 进程内只有一份 [`Hub`]（由 `crate::winc::Shared::agents` 持有），各窗口只在界面上读取
 //! 其中的快照和连接状态，不各自保存 agent 状态。
 
+pub(crate) mod board;
 pub(crate) mod changes;
 pub(crate) mod chat;
 pub(crate) mod derived;
@@ -14,6 +15,7 @@ pub(crate) mod open;
 pub(crate) mod ownership;
 pub(crate) mod session;
 pub(crate) mod spaces;
+mod split;
 pub(crate) mod swipe;
 pub(crate) mod tint;
 pub(crate) mod work;
@@ -92,6 +94,19 @@ pub(crate) enum AgentTarget {
         /// 是否切到对话。
         chat: bool,
     },
+    /// 点击侧栏顶部的「任务看板」入口。
+    OpenBoards,
+    /// 搜索会话与归档，即使没有打开中的会话也可用。
+    OpenHistory,
+    /// 定位未读结果，按下到松开期间不跟随列表重排。
+    OpenUnread(String, u64),
+    /// 点击会话面包屑中的看板名称跳回任务看板。
+    OpenBoardCard {
+        board_id: String,
+        card_id: Option<String>,
+    },
+    /// 点击任务看板内部控件。
+    Board(board::BoardPart),
     /// 点击聊天视图中的按钮。
     Chat {
         /// 会话的终端地址。
@@ -178,6 +193,28 @@ impl AgentTarget {
                 mix(&mut h, &[u8::from(*chat)]);
                 mix(&mut h, address.as_bytes());
             }
+            Self::OpenBoards => mix(&mut h, b"boards"),
+            Self::OpenHistory => mix(&mut h, b"agent-history"),
+            Self::OpenUnread(address, created_ms) => {
+                mix(&mut h, b"agent-unread:");
+                mix(&mut h, address.as_bytes());
+                mix(&mut h, &created_ms.to_le_bytes());
+            }
+            Self::OpenBoardCard { board_id, card_id } => {
+                mix(&mut h, b"board-card:");
+                mix(&mut h, board_id.as_bytes());
+                mix(&mut h, b"|");
+                if let Some(cid) = card_id {
+                    mix(&mut h, cid.as_bytes());
+                }
+            }
+            Self::Board(part) => {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut hasher = DefaultHasher::new();
+                part.hash(&mut hasher);
+                mix(&mut h, b"board:");
+                mix(&mut h, &hasher.finish().to_le_bytes());
+            }
             Self::Chat { address, part } => {
                 use std::hash::{DefaultHasher, Hash, Hasher};
                 let mut hasher = DefaultHasher::new();
@@ -263,6 +300,8 @@ impl Default for EmptyArt {
 pub(crate) struct AgentState {
     /// 各会话的聊天视图。
     pub(crate) chat: chat::ChatState,
+    /// 任务看板（Boards）界面状态。
+    pub(crate) board: board::BoardUiState,
     /// 侧栏 Agent 列表当前的范围。
     pub(crate) scope: AgentScope,
     /// 本槽位绑定的远端范围（`RemoteWorkspace` 或 `Machine`）；本机工作区槽位为 `None`。
@@ -280,6 +319,7 @@ pub(crate) struct AgentState {
     /// 最近一帧绘制的侧栏筛选输入框矩形。
     pub(crate) query_rect: cpui_render::Rect,
     /// 侧栏筛选输入框内容。
+    pub(crate) group_edit: Option<(String, u64, String)>,
     pub(crate) query: TextField,
     /// 新打开窗口后待打开的 agent 地址。
     pub(crate) pending_open: Option<String>,
@@ -303,6 +343,8 @@ pub(crate) struct AgentState {
     pub(crate) seen: SeenMap,
     /// 鼠标按下时捕获的地址绑定目标与起始坐标。
     pub(crate) pressed: Option<(AgentTarget, (f32, f32))>,
+    /// 从侧栏拖出、已越过单击容差的会话。
+    pub(crate) dragged_agent: Option<String>,
     /// 手动折叠（`true`）或展开过的任务；没有记录时按自动规则，见
     /// [`winc_layout::agents::list::flatten`]。
     pub(crate) fold: HashMap<SeenKey, bool>,
@@ -362,6 +404,7 @@ impl Default for AgentState {
     fn default() -> Self {
         Self {
             chat: chat::ChatState::default(),
+            board: board::BoardUiState::default(),
             scope: AgentScope::CurrentWorkspace,
             slot_scope: None,
             current_address: None,
@@ -370,6 +413,7 @@ impl Default for AgentState {
             sidebar_area: cpui_render::Rect::default(),
             sidebar_content_h: 0.0,
             query_rect: cpui_render::Rect::default(),
+            group_edit: None,
             query: TextField::default(),
             pending_open: None,
             pending_restore: Vec::new(),
@@ -382,6 +426,7 @@ impl Default for AgentState {
             groups_cache: derived::Cache::default(),
             seen: SeenMap::new(),
             pressed: None,
+            dragged_agent: None,
             fold: HashMap::new(),
             held: HashSet::new(),
             list_view: SidebarView::Agents,
@@ -442,7 +487,9 @@ impl App {
         let reg = hub.registry();
         reg.iter()
             .filter(|t| {
-                winc_agent::tree::is_candidate(t, reg.terminals()) && t.state().needs_attention()
+                winc_agent::tree::is_candidate(t, reg.terminals())
+                    && t.state().needs_attention()
+                    && !self.agent_snoozed(t)
             })
             .count()
     }
@@ -940,6 +987,7 @@ impl App {
         let changed = self.agents_hub().borrow_mut().drain();
         self.receive_agents_responses();
         self.receive_chat();
+        self.reconcile_boards();
         if changed {
             self.sync_terminal_editor_titles();
             if self.overlays.picker.open && self.overlays.picker.hc_machines().is_some() {
@@ -959,7 +1007,11 @@ mod tests {
     use winc_agent::Terminal;
     use winc_layout::Setting;
 
-    fn sample_terminal(address: &str, parent: Option<&str>, created_ms: u64) -> Terminal {
+    pub(super) fn sample_terminal(
+        address: &str,
+        parent: Option<&str>,
+        created_ms: u64,
+    ) -> Terminal {
         Terminal {
             address: address.into(),
             parent: parent.map(str::to_owned),

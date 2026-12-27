@@ -17,10 +17,13 @@ impl App {
         let (x, y) = self.pointer.mouse;
         if button == MouseButton::Left
             && self
-                .shown_chat_view()
+                .chat_view_at(x, y)
                 .and_then(|v| v.picker.as_ref())
                 .is_some_and(|p| p.field.view.area.contains(x, y))
         {
+            if let Some(pane) = self.pane_to_press(x, y) {
+                self.press_pane(pane, button);
+            }
             self.set_focus(Focus::AgentChat);
             self.click_field(x, y);
             return;
@@ -329,9 +332,12 @@ impl App {
                 self.press_pane(pane, button);
             }
             // 点在终端不在用的一栏上：先改用那一栏；按在分栏的分隔线上是调整大小，不换。
-            self.focus_terminal_group_at(x, y);
-            // 点在终端标签里不在前台的终端上：同样先换到前台。
-            self.focus_terminal_pane_at(x, y);
+            if let Some((_, address)) = self.chat_at(x, y) {
+                self.agents.current_address = Some(address);
+            } else {
+                self.focus_terminal_group_at(x, y);
+                self.focus_terminal_pane_at(x, y);
+            }
         }
         let l = self.layout;
 
@@ -714,6 +720,15 @@ impl App {
             Target::AgentQuery => {
                 self.set_focus(Focus::AgentQuery);
                 self.click_field(x, y);
+            }
+            Target::AgentBoard => {
+                self.agents.board.switcher_open = false;
+                self.set_focus(Focus::AgentBoard);
+                if self.field_at(x, y) == Some(Focus::AgentBoard) {
+                    self.click_field(x, y);
+                }
+                self.reset_blink();
+                self.request_redraw();
             }
             Target::Search => self.click_search(x, y),
             // 双击分隔条恢复默认宽度。

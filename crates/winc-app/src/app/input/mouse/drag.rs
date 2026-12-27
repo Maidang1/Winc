@@ -92,6 +92,11 @@ impl App {
             }
         }
         self.pointer.mouse = (x, y);
+        if self.drag_sidebar_agent(x, y) {
+            self.set_hover(Hover::None);
+            self.set_cursor_icon(CursorIcon::Grabbing);
+            return;
+        }
         self.update_scrollbar_hover(x, y);
         self.track_pdf_tools(x, y);
         // 在语言提示卡片中拖动选择文字：悬停的目标不变，卡片保持显示。
@@ -709,6 +714,7 @@ impl App {
             Drag::Hex => self.drag_hex(x, y),
             Drag::MarkdownText => self.drag_markdown(x, y),
             Drag::AgentChatText => self.drag_chat_text(x, y),
+            Drag::BoardCard { .. } => self.board_drag_move(x, y),
             Drag::MarkdownBlock => self.drag_markdown_block(x, y),
             Drag::ImageResize => self.drag_image_resize(x),
             Drag::PageSlider { doc, rect, high } => self.drag_page_slider(doc, rect, high, false),

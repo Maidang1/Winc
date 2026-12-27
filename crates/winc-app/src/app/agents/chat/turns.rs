@@ -68,7 +68,16 @@ pub(crate) fn blocks(rows: &[Row], working: bool, open: impl Fn(usize) -> bool) 
         let end = (body..rows.len()).find(user).unwrap_or(rows.len());
         out.extend((start..body).map(Block::Row));
         let owner = body.checked_sub(1).map_or(0, |i| address(&rows[i]));
-        let done = end < rows.len() || !working;
+        let has_running = (body..end).any(|i| {
+            matches!(
+                &*rows[i].item,
+                ChatItem::Tool {
+                    state: ToolState::Running,
+                    ..
+                }
+            )
+        });
+        let done = (end < rows.len() || !working) && !has_running;
         match final_reply(rows, body..end).filter(|_| done) {
             None => push_steps(&mut out, rows, body..end),
             Some(reply) => {
@@ -327,7 +336,9 @@ impl ChatView {
                 self.open.insert(address(new) + TOOL);
             }
         }
+        self.geometry = None;
         self.rows = rows;
+        self.update_timeline();
     }
 
     /// 正在进行的一轮已经用了多少秒。
@@ -356,18 +367,41 @@ pub(crate) fn duration(ms: i64) -> String {
 }
 
 impl App {
-    /// 记下鼠标所在的消息，消息的操作按钮只在这时显示。
+    /// 记下鼠标所在的消息及悬停链接；消息操作按钮只在该行悬停时显示，链接悬停时加亮下划线。
     pub(in crate::app) fn track_chat_row(&mut self) {
         let (x, y) = self.pointer.mouse;
-        let inside = self.pointer.cursor_inside && self.over_chat(x, y);
-        let Some(view) = self.shown_chat_view_mut() else {
-            return;
-        };
-        let row = (view.hover_rows.iter())
-            .find(|(_, rect)| inside && rect.contains(x, y))
-            .map(|&(key, _)| key);
-        if view.hover_row != row {
-            view.hover_row = row;
+        let target = self
+            .pointer
+            .cursor_inside
+            .then(|| self.chat_at(x, y))
+            .flatten();
+        let mut redraw = false;
+        // 指针可从一个后台窗格直接移到另一个，旧窗格的操作条也要消失。
+        for (address, view) in &mut self.agents.chat.views {
+            if target.as_ref().is_none_or(|(_, addr)| addr != address) {
+                redraw |= view.hover_row.take().is_some();
+                redraw |= view.hover_link.take().is_some();
+            }
+        }
+        if let Some((_, address)) = target {
+            let link = match self.background_pane_at(x, y) {
+                Some(pane) => self.with_pane(pane, |app| app.chat_link_at(x, y)),
+                None => self.chat_link_at(x, y),
+            };
+            if let Some(view) = self.agents.chat.views.get_mut(&address) {
+                let row = view
+                    .hover_rows
+                    .iter()
+                    .find(|(_, rect)| rect.contains(x, y))
+                    .map(|&(key, _)| key);
+                if view.hover_row != row || view.hover_link != link {
+                    view.hover_row = row;
+                    view.hover_link = link;
+                    redraw = true;
+                }
+            }
+        }
+        if redraw {
             self.request_redraw();
         }
     }

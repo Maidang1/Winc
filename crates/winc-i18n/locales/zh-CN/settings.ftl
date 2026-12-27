@@ -670,6 +670,8 @@ settings-theme-used-when-light = 系统使用浅色外观时采用此主题
 
 settings-theme-name-winc-day = Noel 晴昼
 settings-theme-name-winc-paper = Noel 宣纸
+settings-theme-name-winc-silk = Noel 素绸
+settings-theme-name-winc-shoal = Noel 浅滩
 settings-theme-name-sky = 晴空
 settings-theme-name-paper = 素纸
 settings-theme-name-vermilion = 朱砂
@@ -678,6 +680,8 @@ settings-theme-name-veil-snow = 雪幕
 settings-theme-name-veil-linen = 纱幕
 settings-theme-name-winc-night = Noel 夜航
 settings-theme-name-winc-slate = Noel 远山
+settings-theme-name-winc-onyx = Noel 玄绸
+settings-theme-name-winc-undertow = Noel 潜流
 settings-theme-name-ink = 墨蓝
 settings-theme-name-ember = 炭火
 settings-theme-name-midnight = 深夜

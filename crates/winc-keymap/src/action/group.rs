@@ -345,6 +345,7 @@ impl Action {
             | ToggleBreakpoint
             | ShowDebugPanel
             | ShowAgents
+            | OpenAgentBoards
             | ShowAllWorkspaces
             | NextWaitingAgent
             | ToggleAgentChat
@@ -511,6 +512,7 @@ impl Action {
             | Action::ToggleBreakpoint
             | Action::ShowDebugPanel => Some(Module::Debug),
             Action::ShowAgents
+            | Action::OpenAgentBoards
             | Action::ShowAllWorkspaces
             | Action::NextWaitingAgent
             | Action::ToggleAgentChat

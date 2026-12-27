@@ -21,6 +21,9 @@ pub(super) fn draw_dialog(app: &mut App, frame: &mut Frame<'_>, area: Rect, pain
     let Some(dialog) = app.agents.chat.rewind_dialog.clone() else {
         return;
     };
+    if dialog.address != paint.address {
+        return;
+    }
     let p = &*paint.palette;
     let chrome = &paint.chrome;
     let backdrop = Color::hex(0x00_0000).alpha(if p.dark { 0.45 } else { 0.25 });

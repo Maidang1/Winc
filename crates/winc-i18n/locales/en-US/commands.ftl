@@ -361,6 +361,7 @@ cmd-step-out = Step Out
 cmd-toggle-breakpoint = Toggle Breakpoint
 cmd-show-debug-panel = Show Debug Panel
 cmd-show-agents = Show Agent Board
+cmd-open-agent-boards = Open Agent Boards
 cmd-show-all-workspaces = Show All Workspaces
 cmd-next-waiting-agent = Next Waiting Agent
 cmd-toggle-agent-chat = Toggle Agent Chat and Terminal

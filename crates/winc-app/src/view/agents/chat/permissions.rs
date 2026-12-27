@@ -115,7 +115,7 @@ pub(super) fn draw(
     let clip = Rect::new(x + 6., head.bottom(), w - 12., visible);
     dialog.max_scroll = (y - visible).max(0.);
     if dialog.reveal
-        && let Some(index) = dialog.selected
+        && let Some(index) = dialog.focus.or(dialog.selected)
         && let Some((_, top, h, _, _)) = rows.get(index)
     {
         dialog.scroll = dialog.scroll.max(top + h - visible).min(*top);
@@ -170,17 +170,27 @@ pub(super) fn draw(
         if hit.h <= 0. {
             continue;
         }
-        let hover = !busy && button(app, hit, paint.target(ChatPart::PermissionOption(i)));
-        let raw = &screen.unwrap().options[i];
-        let selected = dialog.selected == Some(i);
+        let s = screen.unwrap();
+        let raw = &s.options[i];
+        let multi = s.multi;
+        let toggleable = s.checked.get(i).is_some_and(Option::is_some);
+        let interactive = !busy && (!multi || toggleable);
+        let hover = interactive && button(app, hit, paint.target(ChatPart::PermissionOption(i)));
+        let checked = multi && toggleable && dialog.checked.get(i).copied().unwrap_or(false);
+        let focused = multi && toggleable && dialog.focus == Some(i);
+        let selected = if multi {
+            checked
+        } else {
+            dialog.selected == Some(i)
+        };
         let current = modes && raw.contains("(current)");
         let dangerous = modes && mode(raw) == Some("bypassPermissions");
-        if selected || hover {
+        if selected || hover || focused {
             frame.rect_clipped(
                 row,
                 8.,
                 if selected {
-                    p.accent.alpha(0.12)
+                    p.accent.alpha(if multi { 0.10 } else { 0.12 })
                 } else {
                     chrome.wash2
                 },
@@ -189,7 +199,17 @@ pub(super) fn draw(
         }
         let cx = row.x + 16.;
         let cy = row.y + 18.;
-        if selected || (dialog.selected.is_none() && current) {
+        if multi {
+            if toggleable {
+                let box_rect = Rect::new(cx - 6., cy - 6., 12., 12.);
+                if checked {
+                    frame.rect_clipped(box_rect, 3.5, p.accent_fill, clip);
+                    icons::check(frame, (cx, cy), 9., p.text_on_accent, clip);
+                } else {
+                    draw_rounded_border(frame, box_rect, 3.5, p.text_dim, clip);
+                }
+            }
+        } else if selected || (dialog.selected.is_none() && current) {
             icons::check(frame, (cx, cy), 11., p.accent, clip);
         } else {
             draw_rounded_border(
@@ -200,6 +220,13 @@ pub(super) fn draw(
                 clip,
             );
         }
+        let text_color = if multi && !toggleable {
+            p.text_muted
+        } else if dangerous {
+            chrome.need
+        } else {
+            p.text
+        };
         let mut y = row.y + 8.;
         for text in labels {
             let r = Rect::new(row.x + 32., y, content_w, 20.);
@@ -207,7 +234,7 @@ pub(super) fn draw(
                 medium,
                 (r.x, ui_baseline(app, r, medium.size)),
                 text,
-                if dangerous { chrome.need } else { p.text },
+                text_color,
                 clip,
             );
             y += 20.;
@@ -254,7 +281,7 @@ pub(super) fn draw(
     let ok = Rect::new(card.right() - 12. - width, foot, width, 29.);
     let cancel = Rect::new(ok.x - 74., foot, 68., 29.);
     let terminal = Rect::new(x + 12., foot, (cancel.x - x - 18.).max(0.), 29.);
-    let enabled = !busy && (dialog.selected.is_some() || dialog.error.is_some());
+    let enabled = !busy && (dialog.can_submit() || dialog.error.is_some());
     let primary = if dialog.error.is_some() {
         ChatPart::PermissionRetry
     } else {

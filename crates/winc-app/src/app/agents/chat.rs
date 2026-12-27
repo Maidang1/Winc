@@ -1,16 +1,24 @@
 //! 会话的聊天视图：读取 agent 自己的会话文件，把同一个终端显示成对话，并把消息发回终端。
 //!
-//! agent 一直在 `hc` 的终端里运行，这里只换一种显示方式，切换不影响它。只支持本机的会话，支持的
+//! agent 一直在 `hc` 的终端里运行，这里只换一种显示方式，切换不影响它。远端由 remote 模块读取，支持的
 //! agent 见 [`ChatAgent`]。读取和解析在后台线程进行，见 [`winc_agent::transcript`]。
 
+pub(crate) mod children;
 pub(crate) mod cite;
+mod commands;
 pub(crate) mod composer;
 pub(crate) mod controls;
+mod draft;
 pub(crate) mod find;
+pub(crate) mod history;
+pub(crate) mod media;
 pub(crate) mod permissions;
 pub(crate) mod picker;
+pub(crate) mod remote;
 pub(crate) mod rewind;
+pub(crate) mod schedule;
 pub(crate) mod turns;
+mod watch;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -68,6 +76,9 @@ pub(crate) struct Row {
 /// 聊天视图中的按钮。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ChatPart {
+    Media(media::MediaPart),
+    Child(children::Action),
+    Schedule(schedule::Action),
     /// 复制第几行的回复。
     Copy(usize),
     /// 复制第几行回复中的第几个代码块。
@@ -80,6 +91,7 @@ pub(crate) enum ChatPart {
     CopySelection,
     /// 移除输入框上方指定编号的引用卡片。
     RemoveCite(u64),
+    ShowCites(usize),
     /// 聚焦指定引用卡片的批注输入框。
     FocusCiteNote(u64),
     /// 点击用户气泡内的第几张引用卡片并跳回原消息。
@@ -108,11 +120,15 @@ pub(crate) enum ChatPart {
     Send,
     /// 停止 agent 当前的工作。
     Stop,
+    Timeline,
+    Turn(usize),
     Earlier,
     ToggleTasks,
     HideTasks,
     FoldTasks,
     TasksSurface,
+    /// 点击后台任务卡片中的某一行，展开并跳转到对应工具步骤。
+    JumpBackgroundTask(usize),
     /// 回到最新的内容。
     Latest,
     /// 展开或收起输入框高度。
@@ -194,7 +210,8 @@ impl ToolKind {
             "Grep" | "Glob" | "LS" | "ToolSearch" => Self::Search,
             "WebFetch" | "WebSearch" => Self::Web,
             "Task" | "Agent" => Self::Agent,
-            "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "ExitPlanMode" => Self::Plan,
+            "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "ExitPlanMode"
+            | "update_steps" => Self::Plan,
             _ => Self::Other,
         }
     }
@@ -281,6 +298,7 @@ pub(crate) enum Phase {
 #[derive(Default)]
 pub(crate) struct TaskPanel {
     pub(crate) rows: Vec<winc_agent::transcript::Task>,
+    pub(crate) background: Vec<winc_agent::transcript::BackgroundTask>,
     pub(crate) hidden: bool,
     pub(crate) folded: bool,
     pub(crate) bounds: Rect,
@@ -289,8 +307,26 @@ pub(crate) struct TaskPanel {
     pub(crate) reveal: bool,
 }
 
+/// 同一批消息在滚动、悬停、发送状态动画中复用布局。消息替换时直接作废。
+pub(crate) struct ChatGeometry {
+    pub(crate) width: f32,
+    pub(crate) font: f32,
+    pub(crate) working: bool,
+    pub(crate) local: bool,
+    pub(crate) truncated: bool,
+    pub(crate) open: HashSet<usize>,
+    pub(crate) blocks: Vec<Block>,
+    pub(crate) places: Vec<(f32, f32)>,
+    pub(crate) turns: Vec<(usize, f32)>,
+    pub(crate) bottom: f32,
+}
+
 /// 一个 agent 的聊天视图。
 pub(crate) struct ChatView {
+    pub(crate) children: children::Preview,
+    /// 只允许本轮文件选择和粘贴的异步结果进入当前输入框。
+    pub(in crate::app) composer_token: Arc<()>,
+    pub(crate) media: media::ChatMedia,
     pub(crate) phase: Phase,
     pub(crate) rows: Vec<Row>,
     /// 更早的内容没有显示。
@@ -314,6 +350,8 @@ pub(crate) struct ChatView {
     pub(crate) cites: Vec<ChatCite>,
     /// 下一条引用卡片的递增编号。
     pub(crate) next_cite_id: u64,
+    pub(crate) cite_start: usize,
+    pub(crate) cite_area: Rect,
     /// 当前获得键盘焦点的引用卡片批注编号；`None` 时焦点在主输入框。
     pub(crate) active_cite_note: Option<u64>,
     /// 消息列表中的当前划词选区。
@@ -324,6 +362,7 @@ pub(crate) struct ChatView {
     pub(crate) painted_rows: Vec<PaintedRow>,
     /// 所有行的 `(内容顶部偏移 y, 行高)`，供跳转到屏幕外历史消息。
     pub(crate) row_tops: HashMap<usize, (f32, f32)>,
+    pub(crate) geometry: Option<ChatGeometry>,
     /// 已发送引用的消歧提示：`quote_text -> (prefix, suffix, occ)`。
     cite_hints: HashMap<String, (String, String, usize)>,
     /// 当前是否处于历史用户消息「编辑重发」模式。
@@ -363,17 +402,29 @@ pub(crate) struct ChatView {
     pub(crate) hover_rows: Vec<(usize, Rect)>,
     /// 鼠标所在的消息。
     pub(crate) hover_row: Option<usize>,
+    /// 鼠标悬停的行内链接：`(row_key, url)`。
+    pub(crate) hover_link: Option<(usize, String)>,
+    /// 鼠标左键按下时命中的行内链接：`(url, 按下位置)`，松开时未拖动且无选区才打开。
+    pub(crate) pending_link: Option<(String, (f32, f32))>,
     /// 引用的原文收在一轮的过程里：展开并画完一帧后滚动到它，值为消息的地址和其中的位置。
     pub(crate) pending_jump: Option<(usize, f32)>,
     /// 刚点过的复制按钮和时刻。
     copied: Option<(ChatPart, Instant)>,
     /// 正在读取的会话文件；后台读取期间为 `None`。
     source: Option<Source>,
+    draft: draft::Draft,
+    relocate: bool,
+    // 读取任务随视图释放。别的会话读盘、定位进程时不阻塞当前会话。
+    job: Option<Receiver<Loaded>>,
+    next: Option<Instant>,
 }
 
 impl Default for ChatView {
     fn default() -> Self {
         Self {
+            media: Default::default(),
+            children: Default::default(),
+            composer_token: Arc::new(()),
             phase: Phase::Loading,
             rows: Vec::new(),
             truncated: false,
@@ -389,12 +440,15 @@ impl Default for ChatView {
             attachments: Vec::new(),
             cites: Vec::new(),
             next_cite_id: 1,
+            cite_start: 0,
+            cite_area: Rect::default(),
             active_cite_note: None,
             selection: None,
             find: None,
             cite_flash: None,
             painted_rows: Vec::new(),
             row_tops: HashMap::new(),
+            geometry: None,
             cite_hints: HashMap::new(),
             editing_rewind: None,
             saving_images: 0,
@@ -418,9 +472,15 @@ impl Default for ChatView {
             was_working: false,
             hover_rows: Vec::new(),
             hover_row: None,
+            hover_link: None,
+            pending_link: None,
             pending_jump: None,
             copied: None,
             source: None,
+            draft: draft::Draft::default(),
+            relocate: false,
+            job: None,
+            next: None,
         }
     }
 }
@@ -454,18 +514,35 @@ impl ChatView {
         }
     }
 
-    /// 最近一轮里有还没结束的工具调用。
+    /// 是否有正在后台运行的任务。
+    pub(crate) fn has_running_background(&self) -> bool {
+        self.tasks
+            .background
+            .iter()
+            .any(|t| t.state == winc_agent::transcript::BackgroundTaskState::Running)
+    }
+
+    /// 第 `index` 行是否是一个正在后台运行的任务工具调用。
+    pub(crate) fn is_running_background_item(&self, index: usize) -> bool {
+        self.tasks.background.iter().any(|t| {
+            t.state == winc_agent::transcript::BackgroundTaskState::Running
+                && t.item_index == Some(index)
+        })
+    }
+
+    /// 最近一轮里有还没结束的前台工具调用（后台任务不阻塞继续发送消息）。
     fn tool_pending(&self) -> bool {
-        (self.rows.iter().rev())
-            .take_while(|row| !matches!(&*row.item, ChatItem::User(_) | ChatItem::Interrupted))
-            .any(|row| {
-                matches!(
-                    &*row.item,
-                    ChatItem::Tool {
-                        state: ToolState::Running,
-                        ..
-                    }
-                )
+        (self.rows.iter().enumerate().rev())
+            .take_while(|(_, row)| !matches!(&*row.item, ChatItem::User(_) | ChatItem::Interrupted))
+            .any(|(i, row)| {
+                !self.is_running_background_item(i)
+                    && matches!(
+                        &*row.item,
+                        ChatItem::Tool {
+                            state: ToolState::Running,
+                            ..
+                        }
+                    )
             })
     }
 
@@ -579,6 +656,7 @@ impl ChatView {
         }
         let id = cite.id;
         self.cites.push(cite);
+        self.cite_start = usize::MAX;
         self.active_cite_note = Some(id);
         true
     }
@@ -724,6 +802,8 @@ struct Source {
     title: String,
     located: Instant,
     transcript: Transcript,
+    subscription: Option<watch::Subscription>,
+    subscribed: bool,
     row_limit: usize,
     rows: Vec<Row>,
 }
@@ -731,6 +811,7 @@ struct Source {
 /// 一次后台读取的结果。
 struct Loaded {
     address: String,
+    remote_id: Option<String>,
     source: Option<Source>,
     phase: Phase,
     process: ChatProcess,
@@ -743,6 +824,10 @@ struct Loaded {
 /// 每个窗口的聊天视图状态。
 #[derive(Default)]
 pub(crate) struct ChatState {
+    pub(crate) history: history::HistoryState,
+    pub(crate) speech: media::Speech,
+    pub(crate) schedule: schedule::Scheduler,
+    remote: remote::Transfers,
     /// 当前会话的显式选择。自动进入 CLI 菜单时不改全局偏好。
     pub(crate) modes: HashMap<String, bool>,
     pub(crate) views: HashMap<String, ChatView>,
@@ -754,8 +839,7 @@ pub(crate) struct ChatState {
     pub(crate) next_rewind_seq: u64,
     /// 一个窗口一次只执行一个回退，后台任务和 RPC 都由该对象持有。
     pub(super) active_job: Option<rewind::ActiveRewindJob>,
-    job: Option<Receiver<Loaded>>,
-    next: Option<Instant>,
+    visible: HashSet<String>,
 }
 
 /// 在后台读取一次：先确定终端里的 agent 在哪个会话，再读新增的内容。
@@ -782,6 +866,7 @@ fn load(
     let located = recent.map_or_else(Instant::now, |s| s.located);
     let attached = matches!(found, Found::Session(_) | Found::Fresh);
     let empty = |phase| Loaded {
+        remote_id: None,
         address: address.clone(),
         source: None,
         process,
@@ -806,6 +891,8 @@ fn load(
                 title: front.title.clone(),
                 located,
                 transcript: Transcript::new(session),
+                subscription: None,
+                subscribed: false,
                 row_limit: MAX_ROWS,
                 rows: Vec::new(),
             }),
@@ -855,6 +942,7 @@ fn load(
     });
     let meta = source.transcript.meta().clone();
     Loaded {
+        remote_id: None,
         address,
         source: Some(source),
         process,
@@ -865,9 +953,12 @@ fn load(
     }
 }
 
-/// 该终端能显示成对话时返回其中的 agent：只限本机上还在运行的。
+/// 只允许可识别的活动终端；远端还要求明确的前台进程。
 fn supported(term: &Terminal) -> Option<ChatAgent> {
-    (term.live && winc_agent::tree::is_local(&term.address))
+    if !winc_agent::tree::is_local(&term.address) {
+        return remote::supported(term);
+    }
+    term.live
         .then(|| winc_agent::describe::chat_agent(term))
         .flatten()
 }
@@ -918,31 +1009,33 @@ impl App {
         self.set_agent_chat(address, chat);
     }
 
-    /// 各窗格中显示着的聊天视图：文档和 agent 地址。会话标签只有一个，最多有一个聊天视图。
+    /// 键盘输入只属于前台窗格。前台为代码或终端时，不借用其他窗格的聊天。
     pub(crate) fn shown_chat(&self) -> Option<(DocumentId, String)> {
-        let front = self.editor.active().map(|doc| doc.id);
-        let others = self
-            .editor
-            .panes
-            .others
-            .iter()
-            .filter_map(|pane| pane.active);
-        (front.into_iter().chain(others)).find_map(|id| Some((id, self.chat_address(id)?)))
+        let id = self.editor.active()?.id;
+        Some((id, self.chat_address(id)?))
     }
 
-    /// 聊天视图所在的区域；没有显示时为 `None`。
-    fn chat_area(&self) -> Option<Rect> {
-        let (id, _) = self.shown_chat()?;
-        let front = self.editor.active().is_some_and(|doc| doc.id == id);
-        if front {
-            return Some(self.layout.editor);
+    /// 指针按实际位置命中，可在不改变键盘焦点的情况下滚动或拖入附件。
+    pub(crate) fn chat_at(&self, x: f32, y: f32) -> Option<(DocumentId, String)> {
+        if self.overlay_covers(x, y) || self.panel_covers(x, y) {
+            return None;
         }
-        self.editor_terminal_pane(id).map(|pane| pane.editor)
+        if self.layout.editor.contains(x, y) {
+            return self.shown_chat();
+        }
+        let pane = self.pane_at(x, y).filter(|p| p.editor.contains(x, y))?;
+        let id = self.editor.panes.other(pane.id)?.active?;
+        Some((id, self.chat_address(id)?))
+    }
+
+    pub(in crate::app) fn chat_view_at(&self, x: f32, y: f32) -> Option<&ChatView> {
+        let (_, address) = self.chat_at(x, y)?;
+        self.agents.chat.views.get(&address)
     }
 
     /// 鼠标是否在聊天视图上，上面没有浮层。
     pub(in crate::app) fn over_chat(&self, x: f32, y: f32) -> bool {
-        self.chat_area().is_some_and(|area| area.contains(x, y)) && !self.overlay_covers(x, y)
+        self.chat_at(x, y).is_some()
     }
 
     /// 显示着的聊天视图的内容。
@@ -967,8 +1060,8 @@ impl App {
                 .chat
                 .views
                 .entry(address.to_owned())
-                .or_default();
-            self.agents.chat.next = None;
+                .or_default()
+                .next = None;
         } else if let Some(view) = self.agents.chat.views.get_mut(address) {
             view.picker = None;
             view.find = None;
@@ -1021,10 +1114,16 @@ impl App {
 
     /// 定时读取显示着的对话，返回下一次要醒来的时刻。
     pub(crate) fn agent_chat_tick(&mut self, now: Instant) -> Option<Instant> {
+        self.poll_remote_uploads();
+        self.poll_agent_history();
         let mut wake = None;
         let mut redraw = false;
+        let mut refresh_commands = false;
         if let Some(view) = self.shown_chat_view_mut() {
             redraw |= view.receive_catalog();
+            refresh_commands =
+                redraw && view.field.text().starts_with('/') && view.picker.is_none();
+
             redraw |= view.catalog.expire(now);
             if let Some((_, at)) = view.copied {
                 if now >= at + COPIED_KEEP {
@@ -1045,6 +1144,9 @@ impl App {
                 }
             }
         }
+        if refresh_commands {
+            self.refresh_chat_popup();
+        }
         if redraw {
             self.request_redraw();
         }
@@ -1064,6 +1166,11 @@ impl App {
         for address in due {
             self.pump_chat(&address);
         }
+        for view in self.agents.chat.views.values_mut() {
+            if let Some(due) = view.save_draft(now, false) {
+                wake = Some(wake.map_or(due, |old| old.min(due)));
+            }
+        }
         let rewind_wake = self.drive_active_rewind(now);
         let poll = self.poll_chat(now);
         let permissions = self.permission_tick(now);
@@ -1071,23 +1178,64 @@ impl App {
             .chain(rewind_wake)
             .chain(poll)
             .chain(permissions)
+            .chain(self.chat_schedule_tick(now))
+            .chain(self.chat_media_tick(now))
             .min()
     }
 
     fn poll_chat(&mut self, now: Instant) -> Option<Instant> {
         self.receive_chat();
-        let Some((_, address)) = self.shown_chat() else {
-            self.agents.chat.next = None;
-            return None;
-        };
         if self.unseen() || self.presence().is_parked() {
-            self.agents.chat.next = None;
+            self.agents.chat.visible.clear();
             return None;
         }
-        if self.agents.chat.job.is_some() {
+        let visible: HashSet<_> = self
+            .editor
+            .active()
+            .map(|d| d.id)
+            .into_iter()
+            .chain(
+                self.editor
+                    .panes
+                    .others
+                    .iter()
+                    .filter_map(|pane| pane.active),
+            )
+            .filter_map(|id| self.chat_address(id))
+            .collect();
+        let mut next = None;
+        for address in &visible {
+            let entered = !self.agents.chat.visible.contains(address);
+            if let Some(due) = self.poll_child(address, now) {
+                next = Some(next.map_or(due, |old: Instant| old.min(due)));
+            }
+            if let Some(due) = self.poll_chat_view(address.clone(), entered, now) {
+                next = Some(next.map_or(due, |old: Instant| old.min(due)));
+            }
+        }
+        self.agents.chat.visible = visible;
+        next
+    }
+
+    fn poll_chat_view(&mut self, address: String, entered: bool, now: Instant) -> Option<Instant> {
+        let view = self.agents.chat.views.entry(address.clone()).or_default();
+        if entered {
+            view.relocate = true;
+            view.next = None;
+        }
+        if view.job.is_some() {
             return Some(now + POLL_BUSY);
         }
-        if let Some(due) = self.agents.chat.next
+        if view
+            .source
+            .as_ref()
+            .and_then(|s| s.subscription.as_ref())
+            .is_some_and(watch::Subscription::take)
+        {
+            let due = now + Duration::from_millis(65);
+            view.next = Some(view.next.map_or(due, |old| old.min(due)));
+        }
+        if let Some(due) = view.next
             && now < due
         {
             return Some(due);
@@ -1108,32 +1256,47 @@ impl App {
                 term.state() == State::Working,
             )
         };
+        let hc = self.agents_hub().borrow().hc_path().map(PathBuf::from);
         let view = self.agents.chat.views.entry(address.clone()).or_default();
         if !view.outgoing.is_empty() {
             view.settle_outgoing(now, working);
             self.request_redraw();
         }
         let view = self.agents.chat.views.entry(address.clone()).or_default();
-        let source = view.source.take();
+        let mut source = view.source.take();
+        if std::mem::take(&mut view.relocate)
+            && let Some(previous) = &mut source
+        {
+            previous.located = Instant::now() - LOCATE;
+        }
         let earlier = std::mem::take(&mut view.request_earlier);
-        let busy = working || !view.outgoing.is_empty();
+        let busy = working || !view.outgoing.is_empty() || view.has_running_background();
         let (tx, rx) = mpsc::channel();
         let proxy = self.link.proxy.clone();
-        let spawned = std::thread::Builder::new()
-            .name("winc-agents-chat".into())
-            .spawn(move || {
-                if let Some(places) = Places::current() {
-                    let _ = tx.send(load(address, source, process, &front, &places, earlier));
+        winc_editor::background::spawn_blocking(move || {
+            if !winc_agent::tree::is_local(&address) {
+                let _ = tx.send(remote::load(hc.as_deref(), address, process, &front));
+            } else if let Some(places) = Places::current() {
+                let mut result = load(address, source, process, &front, &places, earlier);
+                if let Some(source) = &mut result.source
+                    && !source.subscribed
+                    && let Some(events) = proxy.clone()
+                {
+                    source.subscribed = true;
+                    source.subscription =
+                        watch::Subscription::start(&source.transcript.session().path, move || {
+                            let _ = events.send_event(UserEvent::Agents);
+                        });
                 }
-                if let Some(proxy) = &proxy {
-                    let _ = proxy.send_event(UserEvent::Agents);
-                }
-            });
-        if spawned.is_ok() {
-            self.agents.chat.job = Some(rx);
-        }
+                let _ = tx.send(result);
+            }
+            if let Some(proxy) = &proxy {
+                let _ = proxy.send_event(UserEvent::Agents);
+            }
+        });
+        view.job = Some(rx);
         let next = now + if busy { POLL_BUSY } else { POLL_IDLE };
-        self.agents.chat.next = Some(next);
+        view.next = Some(next);
         Some(next)
     }
 
@@ -1148,9 +1311,11 @@ impl App {
             return;
         };
         if view.editing_rewind.is_some() {
+            view.save_draft(Instant::now(), true);
             return;
         }
         view.restore_unsent(false);
+        view.save_draft(Instant::now(), true);
         view.outgoing
             .retain(|out| matches!(out.stage, Stage::Sending(_)));
         if view.field.text().is_empty()
@@ -1167,6 +1332,9 @@ impl App {
                 attachments: std::mem::take(&mut view.attachments),
                 cites: std::mem::take(&mut view.cites),
                 next_cite_id: view.next_cite_id,
+                draft: std::mem::take(&mut view.draft),
+                composer_token: view.composer_token.clone(),
+                expanded: view.expanded,
                 saving_images: view.saving_images,
                 outgoing: std::mem::take(&mut view.outgoing),
                 ..ChatView::default()
@@ -1176,28 +1344,50 @@ impl App {
 
     /// 取回后台读取的结果。
     pub(crate) fn receive_chat(&mut self) {
-        let Some(job) = &self.agents.chat.job else {
-            return;
-        };
-        let loaded = match job.try_recv() {
-            Ok(loaded) => loaded,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                self.agents.chat.job = None;
-                return;
+        let mut ready = Vec::new();
+        for view in self.agents.chat.views.values_mut() {
+            let Some(job) = &view.job else { continue };
+            match job.try_recv() {
+                Ok(loaded) => ready.push(loaded),
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => {}
             }
-        };
-        self.agents.chat.job = None;
-        self.apply_chat(loaded);
+            view.job = None;
+        }
+        for loaded in ready {
+            self.apply_chat(loaded);
+        }
     }
 
-    fn apply_chat(&mut self, loaded: Loaded) {
+    fn apply_chat(&mut self, mut loaded: Loaded) {
         if self.find_agent_document(&loaded.address).is_none()
             || self.chat_process(&loaded.address) != Some(loaded.process)
         {
-            self.agents.chat.next = None;
+            if let Some(view) = self.agents.chat.views.get_mut(&loaded.address) {
+                view.next = None;
+            }
             return;
         }
+        let binding = loaded
+            .source
+            .as_ref()
+            .filter(|_| loaded.attached)
+            .and_then(|source| {
+                let root = self.store.state_path.as_ref()?.parent()?.to_owned();
+                let session = source.transcript.session();
+                let cwd = self.chat_cwd(&loaded.address)?;
+                let host = loaded
+                    .address
+                    .rsplit_once('/')
+                    .map_or("local", |(host, _)| host);
+                Some((
+                    root,
+                    format!(
+                        "{:?}::{:?}::{:?}::{:?}::{:?}",
+                        host, cwd, session.agent, session.path, session.id
+                    ),
+                ))
+            });
         let changed = {
             let Some(view) = self.agents.chat.views.get_mut(&loaded.address) else {
                 return;
@@ -1206,11 +1396,41 @@ impl App {
             let session_id = loaded
                 .source
                 .as_ref()
-                .map(|s| s.transcript.session().id.clone());
+                .map(|s| s.transcript.session().id.clone())
+                .or(loaded.remote_id);
             let same_session = view.target == target && view.session_id == session_id;
-            if view.target != target || (view.session_id.is_some() && view.session_id != session_id)
+            if same_session
+                && !winc_agent::tree::is_local(&loaded.address)
+                && let Some(rows) = loaded.rows.as_mut()
             {
-                view.restore_unsent(false);
+                for (new, old) in rows.iter_mut().zip(&view.rows) {
+                    if new.item == old.item {
+                        *new = old.clone();
+                    }
+                }
+                if rows.len() == view.rows.len()
+                    && rows
+                        .iter()
+                        .zip(&view.rows)
+                        .all(|(a, b)| Arc::ptr_eq(&a.item, &b.item))
+                {
+                    loaded.rows = None;
+                }
+            }
+            let changed_session = view.session_id.is_some()
+                && (view.session_id != session_id
+                    || view.session_path.as_ref()
+                        != loaded.source.as_ref().map(|s| &s.transcript.session().path));
+            let changed_process = view.target.is_some() && view.target != target;
+            if view.target != target || changed_session {
+                // 旧会话尚未收到回执的消息只能还给旧草稿，不能因迟到的错误污染新输入框。
+                let rotating = loaded.attached
+                    && (changed_session
+                        || changed_process
+                        || binding.as_ref().is_some_and(|(_, key)| {
+                            !view.draft.key.is_empty() && key != &view.draft.key
+                        }));
+                view.restore_unsent(rotating);
                 view.outgoing
                     .retain(|out| !matches!(out.stage, Stage::Sent(_)));
                 view.picker = None;
@@ -1220,6 +1440,19 @@ impl App {
                 view.permissions = Default::default();
                 view.request_earlier = false;
                 view.tasks = TaskPanel::default();
+                view.children = Default::default();
+            }
+            // 先把旧队列还给原草稿，再切换草稿归属。暂时定位失败时仍保留原身份，禁止发送。
+            if let Some((root, key)) = binding {
+                view.bind_draft(
+                    &root,
+                    key,
+                    !view.draft.key.is_empty() || changed_session || changed_process,
+                );
+            } else if loaded.attached
+                && (changed_session || changed_process || !view.draft.key.is_empty())
+            {
+                view.unbind_draft();
             }
             view.session_path = loaded
                 .source
@@ -1234,11 +1467,42 @@ impl App {
                 .source
                 .as_ref()
                 .map_or(&[][..], |s| s.transcript.tasks());
-            let tasks_changed = tasks != view.tasks.rows;
+            let bg_tasks: Vec<_> = loaded
+                .source
+                .as_ref()
+                .map(|s| {
+                    let total = s.transcript.items().len();
+                    let start = total.saturating_sub(s.row_limit);
+                    s.transcript
+                        .background_tasks()
+                        .iter()
+                        .map(|t| {
+                            let mut t = t.clone();
+                            t.item_index = t.item_index.and_then(|i| i.checked_sub(start));
+                            t
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let prev_running = view
+                .tasks
+                .background
+                .iter()
+                .filter(|t| t.state == winc_agent::transcript::BackgroundTaskState::Running)
+                .count();
+            let next_running = bg_tasks
+                .iter()
+                .filter(|t| t.state == winc_agent::transcript::BackgroundTaskState::Running)
+                .count();
+            let tasks_changed = tasks != view.tasks.rows || bg_tasks != view.tasks.background;
             if tasks_changed {
                 view.tasks.rows = tasks.to_vec();
+                view.tasks.background = bg_tasks;
+                if next_running > prev_running {
+                    view.tasks.hidden = false;
+                }
                 view.tasks.reveal = true;
-                if tasks.is_empty() {
+                if tasks.is_empty() && view.tasks.background.is_empty() {
                     view.tasks = TaskPanel::default();
                 }
             }
@@ -1313,7 +1577,7 @@ impl App {
     }
 
     /// 每次交给 hc 之前重新校验，排队期间终端可能已退出、重启或正在询问用户。
-    fn chat_can_send(&mut self, address: &str) -> bool {
+    pub(in crate::app) fn chat_can_send(&mut self, address: &str) -> bool {
         let Some(view) = self.agents.chat.views.get(address) else {
             return false;
         };
@@ -1362,7 +1626,7 @@ impl App {
         let Some(view) = self.agents.chat.views.get_mut(&address) else {
             return;
         };
-        if view.saving_images > 0 {
+        if view.saving_images > 0 || view.media.annotating() {
             self.request_redraw();
             return;
         }
@@ -1386,7 +1650,11 @@ impl App {
         if !view.has_sendable_draft() {
             return;
         }
-        if view.attachments.is_empty() && view.cites.is_empty() && text == "/rewind" {
+        if winc_agent::tree::is_local(&address)
+            && view.attachments.is_empty()
+            && view.cites.is_empty()
+            && text == "/rewind"
+        {
             view.field.set_text("");
             view.popup.close();
             self.open_chat_rewind(&address, None);
@@ -1516,6 +1784,9 @@ impl App {
     }
 
     fn send_chat_action(&mut self, address: &str, request: RpcRequest) -> Option<RequestId> {
+        if !winc_agent::tree::is_local(address) && !remote::safe_action(address, &request) {
+            return None;
+        }
         if !self.chat_can_send(address) {
             return None;
         }
@@ -1531,7 +1802,7 @@ impl App {
                 .insert(id, address.to_owned());
             view.note = None;
             view.stick = true;
-            self.agents.chat.next = None;
+            view.next = None;
         } else {
             view.note = Some(t!("agents-chat-disconnected").to_owned());
         }
@@ -1540,6 +1811,9 @@ impl App {
     }
 
     fn chat_cwd(&self, address: &str) -> Option<std::path::PathBuf> {
+        if !winc_agent::tree::is_local(address) {
+            return None;
+        }
         let hub = self.agents_hub();
         let hub = hub.borrow();
         let term = hub.registry().get(address)?;
@@ -1612,6 +1886,10 @@ impl App {
                     Stage::Waiting;
                 self.pump_chat(address);
             }
+            return;
+        }
+        if !winc_agent::tree::is_local(address) {
+            self.send_remote_chat(address, at);
             return;
         }
         // 异步等待发送前快照，避免 agent 已经改写文件才开始拍摄。快照失败不阻止普通发送。
@@ -1712,7 +1990,9 @@ impl App {
                     view.catalog.failed(id);
                     view.note = Some(send_error(error, name));
                 }
-                self.agents.chat.next = None;
+                if let Some(view) = self.agents.chat.views.get_mut(&address) {
+                    view.next = None;
+                }
                 self.request_redraw();
                 return true;
             }
@@ -1725,7 +2005,7 @@ impl App {
                 view.note = Some(send_error(error, name));
             }
         }
-        self.agents.chat.next = None;
+        view.next = None;
         self.pump_chat(&address);
         self.request_redraw();
         true
@@ -1886,7 +2166,10 @@ impl App {
         if self.agents.chat.rewind_dialog.is_some() {
             return;
         }
-        if let Some(view) = self.shown_chat_view_mut() {
+        let Some((_, target)) = self.chat_at(x, y).or_else(|| self.shown_chat()) else {
+            return;
+        };
+        if let Some(view) = self.agents.chat.views.get_mut(&target) {
             if let Some(d) = &mut view.permissions.dialog {
                 d.scroll = (d.scroll + dy).clamp(0., d.max_scroll);
                 self.request_redraw();
@@ -1900,8 +2183,23 @@ impl App {
                 self.request_redraw();
                 return;
             }
+            if view.children.bounds.contains(x, y) && view.children.open() {
+                let p = &mut view.children;
+                p.scroll = (p.scroll + dy).clamp(0., p.max_scroll);
+                self.request_redraw();
+                return;
+            }
             if view.tasks.bounds.contains(x, y) && !view.tasks.folded && !view.tasks.hidden {
                 view.tasks.scroll = (view.tasks.scroll + dy).clamp(0., view.tasks.max_scroll);
+                self.request_redraw();
+                return;
+            }
+            if view.cite_area.contains(x, y) && dy != 0.0 {
+                let start = view
+                    .cite_start
+                    .saturating_add_signed(if dy > 0. { 1 } else { -1 });
+                view.cite_start = start.min(view.cites.len().saturating_sub(1));
+                view.active_cite_note = None;
                 self.request_redraw();
                 return;
             }
@@ -1942,7 +2240,22 @@ impl App {
             v.find = None;
         }
         use picker::Kind;
+        if !winc_agent::tree::is_local(address)
+            && matches!(
+                part,
+                ChatPart::OpenChange(..)
+                    | ChatPart::OpenRewind(_)
+                    | ChatPart::EditResend(_)
+                    | ChatPart::PermissionMenu
+                    | ChatPart::ReviewPrompt
+            )
+        {
+            return;
+        }
         match part {
+            ChatPart::Child(action) => self.press_child(address, action),
+            ChatPart::Media(action) => self.press_chat_media(address, action),
+            ChatPart::Schedule(action) => self.press_chat_schedule(address, action),
             ChatPart::PickerRow(index) => self.choose_chat_entry(address, index),
             ChatPart::PickerSurface | ChatPart::FindClose => {}
             ChatPart::FindStep(previous) => self.find_in_chat(Some(previous)),
@@ -1980,6 +2293,34 @@ impl App {
             | ChatPart::PermissionTerminal
             | ChatPart::ReviewPrompt => {}
             ChatPart::TasksSurface => {}
+            ChatPart::JumpBackgroundTask(bg_idx) => {
+                if let Some(view) = self.agents.chat.views.get_mut(address)
+                    && let Some(task) = view.tasks.background.get(bg_idx)
+                {
+                    view.children.open_task(task);
+                }
+                if let Some(view) = self.agents.chat.views.get_mut(address)
+                    && let Some(index) =
+                        view.tasks.background.get(bg_idx).and_then(|t| t.item_index)
+                    && index < view.rows.len()
+                {
+                    let all = blocks(&view.rows, false, |_| true);
+                    for block in &all {
+                        match block {
+                            Block::Worked { range, key, .. } | Block::Tools { range, key }
+                                if range.contains(&index) =>
+                            {
+                                view.open.insert(*key);
+                            }
+                            _ => {}
+                        }
+                    }
+                    view.open.insert(view.tool_key(index));
+                    view.stick = false;
+                    let key = Arc::as_ptr(&view.rows[index].item) as usize;
+                    view.pending_jump = Some((key, 0.0));
+                }
+            }
             ChatPart::ToggleTasks | ChatPart::HideTasks | ChatPart::FoldTasks => {
                 if let Some(view) = self.agents.chat.views.get_mut(address) {
                     let tasks = &mut view.tasks;
@@ -1994,6 +2335,15 @@ impl App {
                     tasks.reveal = true;
                 }
             }
+            ChatPart::Timeline => self.toggle_chat_picker(address, Kind::Timeline),
+            ChatPart::Turn(key) => {
+                if let Some(view) = self.agents.chat.views.get_mut(address)
+                    && view.row_tops.contains_key(&key)
+                {
+                    view.pending_jump = Some((key, 0.));
+                    view.stick = false;
+                }
+            }
             ChatPart::Earlier => {
                 if let Some(view) = self.agents.chat.views.get_mut(address)
                     && view.truncated
@@ -2001,7 +2351,7 @@ impl App {
                 {
                     view.stick = false;
                     view.request_earlier = true;
-                    self.agents.chat.next = None;
+                    view.next = None;
                 }
             }
             ChatPart::Latest => {
@@ -2039,6 +2389,12 @@ impl App {
                 });
                 if let Some(text) = text {
                     self.set_clipboard(text, false);
+                }
+            }
+            ChatPart::ShowCites(start) => {
+                if let Some(view) = self.agents.chat.views.get_mut(address) {
+                    view.cite_start = start;
+                    view.active_cite_note = None;
                 }
             }
             ChatPart::RemoveCite(id) => {
@@ -2310,6 +2666,7 @@ impl App {
             view.selection = None;
             return;
         }
+        view.pending_link = None;
         let hit = view.painted_rows.iter().rev().find_map(|painted| {
             if !painted.clip.contains(x, y) {
                 return None;
@@ -2321,9 +2678,7 @@ impl App {
                 return None;
             }
             let byte = layout.hit_test(lx, ly)?;
-            Some((*painted, byte, layout))
-        });
-        if let Some((painted, byte, layout)) = hit {
+            let link = layout.link_at(lx, ly).map(str::to_owned);
             let (anchor, head, mode) = match count {
                 2 => {
                     let range = layout.word_range(byte);
@@ -2335,6 +2690,12 @@ impl App {
                 }
                 _ => (byte, byte, SelectMode::Char),
             };
+            Some((*painted, anchor, head, mode, link))
+        });
+        if let Some((painted, anchor, head, mode, link)) = hit {
+            if count == 1 {
+                view.pending_link = link.map(|url| (url, (x, y)));
+            }
             view.selection = Some(ChatSelection {
                 row_key: painted.row_key,
                 row_index: painted.index,
@@ -2347,6 +2708,103 @@ impl App {
             self.pointer.drag = crate::app::Drag::AgentChatText;
         } else {
             view.selection = None;
+        }
+    }
+
+    /// 拖动划词结束后收口：清空空选区；若按下在链接上且未移动/未产生选区，则打开链接。
+    pub(in crate::app) fn finish_chat_text_press(&mut self) {
+        let (x, y) = self.pointer.mouse;
+        let open = {
+            let Some((_, address)) = self.shown_chat() else {
+                return;
+            };
+            let Some(view) = self.agents.chat.views.get_mut(&address) else {
+                return;
+            };
+            let empty_sel = view.selection.as_ref().is_none_or(|s| s.is_empty());
+            if empty_sel {
+                view.selection = None;
+            }
+            let pending = view.pending_link.take();
+            pending.and_then(|(url, (sx, sy))| {
+                let dx = x - sx;
+                let dy = y - sy;
+                (empty_sel && dx * dx + dy * dy <= 64.0).then_some((address, url))
+            })
+        };
+        if let Some((address, url)) = open {
+            self.open_chat_link(&address, &url);
+        }
+        self.request_redraw();
+    }
+
+    /// 指针 `(x, y)` 处命中的聊天行内链接：`(row_key, url)`。
+    pub(in crate::app) fn chat_link_at(&self, x: f32, y: f32) -> Option<(usize, String)> {
+        let view = self.shown_chat_view()?;
+        if !view.list.contains(x, y) {
+            return None;
+        }
+        view.painted_rows.iter().rev().find_map(|painted| {
+            if !painted.clip.contains(x, y) {
+                return None;
+            }
+            let layout = view.layout_for_row(painted.row_key, painted.is_body_layout)?;
+            let url = layout.link_at(x - painted.origin.0, y - painted.origin.1)?;
+            Some((painted.row_key, url.to_owned()))
+        })
+    }
+
+    /// 指针是否悬停在聊天视图的可点击链接上（用于切换手型指针）。
+    pub(in crate::app) fn over_chat_link(&self, x: f32, y: f32) -> bool {
+        self.chat_link_at(x, y).is_some()
+    }
+
+    /// 打开聊天回复中的链接：外部网址交给系统，本地文件（可选行号/列号）在编辑器中打开。
+    pub(in crate::app) fn open_chat_link(&mut self, address: &str, url: &str) {
+        let url = url.trim();
+        if !winc_agent::tree::is_local(address)
+            && !(url.starts_with("https://") || url.starts_with("http://"))
+        {
+            return;
+        }
+        if url.is_empty() {
+            return;
+        }
+        if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
+            if let Err(e) = crate::system::open_url(url) {
+                self.notify(
+                    crate::app::NoticeKind::Error,
+                    t!("preview-markdown-link-open-failed", error = e.to_string()),
+                );
+            }
+            return;
+        }
+        let Some((raw_path, location)) = parse_local_chat_link(url) else {
+            return;
+        };
+        let path = PathBuf::from(&raw_path);
+        let path = if path.is_absolute() {
+            path
+        } else if let Some(cwd) = self.chat_cwd(address) {
+            cwd.join(path)
+        } else if let Some(root) = self.editor.root() {
+            root.join(path)
+        } else {
+            path
+        };
+        if !winc_backend::fs::is_file(&path) {
+            self.flash(t!("preview-markdown-link-file-not-found"));
+            return;
+        }
+        match location {
+            Some((line, col)) => {
+                self.open_path_then(&path, move |app| {
+                    app.jump_to(line.saturating_sub(1), col.saturating_sub(1), 0);
+                });
+            }
+            None => {
+                self.open_path(&path);
+            }
         }
     }
 
@@ -2432,12 +2890,15 @@ impl App {
 
     /// 断开连接后旧请求不会再有应答，重连也可能从同一个请求号重新计数。
     pub(super) fn disconnect_chat(&mut self) {
+        self.agents.chat.remote = Default::default();
         self.disconnect_rewind();
         let chat = &mut self.agents.chat;
-        chat.job = None;
+        chat.visible.clear();
         chat.pending_actions.clear();
         chat.rewind_dialog = None;
         for view in chat.views.values_mut() {
+            view.job = None;
+            view.next = None;
             if view
                 .outgoing
                 .iter()
@@ -2446,6 +2907,7 @@ impl App {
                 view.note = Some(t!("agents-chat-send-unsure").to_owned());
             }
             view.restore_unsent(true);
+            view.save_draft(Instant::now(), true);
             view.catalog = Default::default();
             view.picker = None;
             view.permissions = Default::default();
@@ -2496,6 +2958,67 @@ fn send_error(error: &str, name: &str) -> String {
     }
 }
 
+/// 解析聊天消息里的本地文件链接：`file:///...#L10-L20`、`/abs/path:42`、`src/foo.rs:42:5`、`src/foo.rs#L10`。
+fn parse_local_chat_link(url: &str) -> Option<(String, Option<(usize, usize)>)> {
+    let url = url.trim();
+    if url.is_empty() || url.starts_with('#') || url.starts_with("data:") {
+        return None;
+    }
+    let body = if let Some(rest) = url.strip_prefix("file://") {
+        let slash = rest.find('/')?;
+        &rest[slash..]
+    } else if url.contains("://") {
+        return None;
+    } else {
+        url
+    };
+    let (without_frag, frag) = match body.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (body, None),
+    };
+    let without_query = without_frag.split('?').next().unwrap_or(without_frag);
+    let mut loc = frag.and_then(|f| {
+        let f = f
+            .strip_prefix('L')
+            .or_else(|| f.strip_prefix('l'))
+            .unwrap_or(f);
+        let first = f.split(['-', ',']).next()?;
+        let line = first.parse::<usize>().ok().filter(|&n| n > 0)?;
+        Some((line, 1))
+    });
+    let mut path_str = without_query;
+    if loc.is_none()
+        && let Some((head, tail)) = path_str.rsplit_once(':')
+        && let Ok(num) = tail.parse::<usize>()
+        && num > 0
+        && head.len() > 1
+    {
+        if let Some((head2, line_str)) = head.rsplit_once(':')
+            && let Ok(line) = line_str.parse::<usize>()
+            && line > 0
+            && head2.len() > 1
+        {
+            loc = Some((line, num));
+            path_str = head2;
+        } else {
+            loc = Some((num, 1));
+            path_str = head;
+        }
+    }
+    if path_str.is_empty() {
+        return None;
+    }
+    let decoded = crate::app::preview::markdown::percent_decode(path_str);
+    let decoded = if cfg!(windows)
+        && matches!(decoded.as_bytes(), [b'/', drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+    {
+        decoded[1..].to_owned()
+    } else {
+        decoded
+    };
+    (!decoded.is_empty()).then_some((decoded, loc))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2524,6 +3047,80 @@ mod tests {
         app.agent_chat_tick(Instant::now() + Duration::from_secs(1));
         assert_eq!(app.shown_chat_view().unwrap().field.text(), "下一条");
         assert_eq!(hub.borrow().sent_requests_for_test().len() as RequestId, id);
+    }
+
+    #[test]
+    fn reentry_refreshes_immediately_while_another_reader_is_blocked() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = crate::app::snapshot::agents::chat_app(false, temp.path());
+        let now = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        app.agents.chat.views.entry("other".into()).or_default().job = Some(rx);
+        let v = app.shown_chat_view_mut().unwrap();
+        let n = v.rows.len();
+        v.next = Some(now + POLL_IDLE);
+        app.poll_chat_view("t66".into(), false, now);
+        assert!(app.shown_chat_view().unwrap().job.is_none());
+        app.poll_chat_view("t66".into(), true, now);
+        let view = app.shown_chat_view().unwrap();
+        assert!(view.job.is_some());
+        assert_eq!(view.rows.len(), n);
+        assert!(app.agents.chat.views["other"].job.is_some());
+        drop(tx);
+    }
+
+    #[test]
+    fn retry_restores_prompt_only_when_empty_and_never_sends() {
+        use crate::app::input::context_menu::MenuCommand;
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = crate::app::snapshot::agents::chat_app(false, temp.path());
+        let hub = app.agents_hub();
+        let before = hub.borrow().sent_requests_for_test().len();
+        let key = Arc::as_ptr(&app.shown_chat_view().unwrap().rows[1].item) as usize;
+        app.run_chat_message_menu("t66", key, MenuCommand::ChatRetry);
+        assert!(
+            app.shown_chat_view()
+                .unwrap()
+                .field
+                .text()
+                .contains("启动时")
+        );
+        app.shown_chat_view_mut()
+            .unwrap()
+            .field
+            .set_text("新的草稿");
+        app.run_chat_message_menu("t66", key, MenuCommand::ChatRetry);
+        assert_eq!(app.shown_chat_view().unwrap().field.text(), "新的草稿");
+        assert_eq!(hub.borrow().sent_requests_for_test().len(), before);
+    }
+
+    #[test]
+    fn fresh_session_parks_old_draft_and_invalidates_pending_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = crate::app::snapshot::agents::chat_app(false, temp.path());
+        app.store.state_path = Some(temp.path().join("state.json"));
+        app.load_chat_for_test("t66", 4242, &[temp.path().into()]);
+        app.edit_field(|f| f.insert("旧会话草稿"));
+        let view = app.shown_chat_view().unwrap();
+        let token = view.composer_token.clone();
+        let process = view.target.unwrap();
+        app.apply_chat(Loaded {
+            remote_id: None,
+            address: "t66".into(),
+            source: None,
+            process,
+            phase: Phase::Empty,
+            attached: true,
+            meta: Default::default(),
+            rows: Some(vec![]),
+        });
+        let view = app.shown_chat_view().unwrap();
+        assert!(view.field.text().is_empty());
+        assert!(!Arc::ptr_eq(&view.composer_token, &token));
+        app.chat_files_picked("t66", &token, Ok(vec![temp.path().join("state.json")]));
+        assert!(app.shown_chat_view().unwrap().attachments.is_empty());
+        app.load_chat_for_test("t66", 4242, &[temp.path().into()]);
+        assert_eq!(app.shown_chat_view().unwrap().field.text(), "旧会话草稿");
     }
 
     fn said(text: &str) -> Row {
@@ -2715,5 +3312,32 @@ mod tests {
         assert_eq!(view.cites.len(), 1);
         assert_eq!(view.cites[0].text, "原始段落");
         assert_eq!(view.cites[0].note.text(), "这里改下");
+    }
+
+    #[test]
+    fn parse_local_chat_link_handles_file_urls_and_line_numbers() {
+        assert_eq!(
+            parse_local_chat_link("file:///tmp/hello%20world.rs#L12-L20"),
+            Some(("/tmp/hello world.rs".into(), Some((12, 1))))
+        );
+        assert_eq!(
+            parse_local_chat_link("src/main.rs:42:5"),
+            Some(("src/main.rs".into(), Some((42, 5))))
+        );
+        assert_eq!(
+            parse_local_chat_link("/abs/path.rs:9"),
+            Some(("/abs/path.rs".into(), Some((9, 1))))
+        );
+        assert_eq!(
+            parse_local_chat_link("docs/notes.md#L7"),
+            Some(("docs/notes.md".into(), Some((7, 1))))
+        );
+        assert_eq!(
+            parse_local_chat_link("README.md"),
+            Some(("README.md".into(), None))
+        );
+        assert_eq!(parse_local_chat_link("#heading"), None);
+        assert_eq!(parse_local_chat_link("https://example.com"), None);
+        assert_eq!(parse_local_chat_link("data:text/plain,hi"), None);
     }
 }

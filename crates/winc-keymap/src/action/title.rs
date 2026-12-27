@@ -375,6 +375,7 @@ impl Action {
             ToggleBreakpoint => t!("cmd-toggle-breakpoint"),
             ShowDebugPanel => t!("cmd-show-debug-panel"),
             ShowAgents => t!("cmd-show-agents"),
+            OpenAgentBoards => t!("cmd-open-agent-boards"),
             ShowAllWorkspaces => t!("cmd-show-all-workspaces"),
             ToggleAgentChat => t!("cmd-toggle-agent-chat"),
             NextWaitingAgent => t!("cmd-next-waiting-agent"),

@@ -172,6 +172,8 @@ fn draw_picker_card(app: &mut App, frame: &mut Frame<'_>) {
         } else if app_mut.overlays.picker.remote().is_some() {
             // 目录阶段在右端显示正在浏览的主机。
             app_mut.remote_picker_host().unwrap_or_default().to_owned()
+        } else if app_mut.global_history_open() {
+            String::new()
         } else if app_mut.overlays.picker.hc_machines().is_some() {
             app_mut.hc_machines_picker_hint()
         } else if app_mut.overlays.picker.vim_list().is_some()
@@ -265,6 +267,8 @@ fn draw_picker_card(app: &mut App, frame: &mut Frame<'_>) {
         } else {
             t!("workspace-picker-remote-hosts-placeholder")
         }
+    } else if app.global_history_open() {
+        t!("agents-history-search")
     } else if let Some(list) = app.overlays.picker.hc_machines() {
         match list.stage {
             crate::app::agents::machines::HcMachineStage::Machines => {
@@ -327,7 +331,10 @@ fn draw_picker_card(app: &mut App, frame: &mut Frame<'_>) {
         draw_hc_machine_rows(app, frame, &parts);
         return;
     }
-    if app.overlays.picker.vim_list().is_some() || app.overlays.picker.tab_windows.is_some() {
+    if app.global_history_open()
+        || app.overlays.picker.vim_list().is_some()
+        || app.overlays.picker.tab_windows.is_some()
+    {
         draw_name_rows(app, frame, &parts);
         return;
     }
@@ -499,7 +506,15 @@ fn draw_work_row(
     let p = &*app.palette;
     let (title, note) = item.labels();
     if *item == WorkItem::NoMatch {
-        ui_text(frame, app, row.x + PICKER_TEXT_X, row, &title, p.text_dim, clip);
+        ui_text(
+            frame,
+            app,
+            row.x + PICKER_TEXT_X,
+            row,
+            &title,
+            p.text_dim,
+            clip,
+        );
         return;
     }
     draw_pick_row(app, frame, row, i, clip);
@@ -511,7 +526,14 @@ fn draw_work_row(
             let scale = app.metrics.scale;
             crate::view::agents::draw_icon(frame, *icon, rect, scale, p.text_muted, clip);
         }
-        _ => icons::chevron(frame, middle, 7.0, icons::Direction::Right, p.text_muted, clip),
+        _ => icons::chevron(
+            frame,
+            middle,
+            7.0,
+            icons::Direction::Right,
+            p.text_muted,
+            clip,
+        ),
     }
     let small = app.fonts.ui_small;
     let mut right = row.right() - 14.0;
@@ -635,6 +657,9 @@ fn draw_name_rows(app: &App, frame: &mut Frame<'_>, parts: &PickerParts) {
     let list = parts.list;
     let picker = &app.overlays.picker;
     let item = |index: usize| {
+        if app.global_history_open() {
+            return app.global_history_row(index);
+        }
         if let Some(windows) = &picker.tab_windows {
             let (_, label) = windows.rows.get(index)?;
             return Some((label.as_str(), ""));
@@ -711,7 +736,10 @@ fn draw_hc_machine_rows(app: &App, frame: &mut Frame<'_>, parts: &PickerParts) {
         let row = parts.row(i, scroll);
         let clip = row.intersect(list);
         draw_pick_row(app, frame, row, i, clip);
-        let icon_center = (row.x + PICKER_ICON_X + icons::FILE_WIDTH / 2.0, row.y + row.h / 2.0);
+        let icon_center = (
+            row.x + PICKER_ICON_X + icons::FILE_WIDTH / 2.0,
+            row.y + row.h / 2.0,
+        );
         match (&item.kind, &item.status) {
             (HcMachineRowKind::Machine(_), Some((_, tone))) => {
                 frame.rect_clipped(
@@ -721,16 +749,13 @@ fn draw_hc_machine_rows(app: &App, frame: &mut Frame<'_>, parts: &PickerParts) {
                     clip,
                 );
             }
-            (HcMachineRowKind::AddMachine(_), _)
-            | (HcMachineRowKind::SelectFolder { .. }, _) => {
+            (HcMachineRowKind::AddMachine(_), _) | (HcMachineRowKind::SelectFolder { .. }, _) => {
                 icons::plus(frame, icon_center, 10.0, p.text_muted, clip);
             }
-            (HcMachineRowKind::RefreshMachines, _)
-            | (HcMachineRowKind::RetryBrowse { .. }, _) => {
+            (HcMachineRowKind::RefreshMachines, _) | (HcMachineRowKind::RetryBrowse { .. }, _) => {
                 icons::refresh(frame, icon_center, p.text_muted, clip);
             }
-            (HcMachineRowKind::EnterFolder { .. }, _)
-            | (HcMachineRowKind::BrowseFolders(_), _) => {
+            (HcMachineRowKind::EnterFolder { .. }, _) | (HcMachineRowKind::BrowseFolders(_), _) => {
                 icons::folder(frame, icon_center, false, p.text_muted, clip);
             }
             (HcMachineRowKind::Terminal(_), _)

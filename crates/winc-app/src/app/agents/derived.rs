@@ -1,6 +1,7 @@
 //! 由注册表算出的列表的缓存：侧栏分组和底栏工作区每帧都要用，内容没变时不重算。
 
 use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -20,6 +21,7 @@ const MAX_AGE: Duration = Duration::from_secs(2);
 pub(crate) struct Key {
     revision: u64,
     changes: u64,
+    organization: u64,
     scope: AgentScope,
     root: Option<PathBuf>,
     workspaces: Vec<PathBuf>,
@@ -32,6 +34,7 @@ impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
         self.revision == other.revision
             && self.changes == other.changes
+            && self.organization == other.organization
             && self.scope == other.scope
             && self.root == other.root
             && self.workspaces == other.workspaces
@@ -70,8 +73,17 @@ impl App {
     pub(crate) fn agent_lists_key(&self) -> Key {
         let hub = self.agents_hub();
         let hub = hub.borrow();
+        // 只在偏好变更或跨过唤醒时刻时失效，不把每帧的时间戳放进缓存键。
+        let mut organization = DefaultHasher::new();
+        let now = super::board::now_ms();
+        for (address, entry) in &self.state.agents.session_list {
+            address.hash(&mut organization);
+            entry.hash(&mut organization);
+            (entry.wake_ms > now).hash(&mut organization);
+        }
         Key {
             revision: hub.revision(),
+            organization: organization.finish(),
             changes: hub.changes.generation(),
             scope: self.agents.scope.clone(),
             root: self.editor.root().map(std::path::Path::to_path_buf),

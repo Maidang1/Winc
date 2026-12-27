@@ -4,6 +4,7 @@ use winc_editor::DocumentId;
 use winc_editor::panes::{Axis, PaneId};
 
 use crate::app::App;
+use crate::app::workspace::panes::TabDrop;
 
 /// 并排时会话所占比例的范围。
 const RATIO: std::ops::RangeInclusive<f32> = 0.25..=0.75;
@@ -35,21 +36,46 @@ impl App {
         self.editor.tabs().iter().position(id)
     }
 
-    /// 新的会话放进哪个窗格：并排时是会话所在的一边，否则是第一个窗格。
+    /// 同窗格切换会话。焦点在代码时仍沿用已经打开会话的窗格。
     pub(super) fn session_pane(&self) -> PaneId {
-        (self.agents.session_split.filter(|_| self.session_split_active()))
-            .or_else(|| self.editor.panes.tree.panes().first().copied())
+        if self.session_tab_index().is_some() {
+            return self.editor.panes.focused;
+        }
+        self.agents
+            .session_split
+            .filter(|_| self.session_split_active())
+            .or_else(|| {
+                self.editor
+                    .panes
+                    .others
+                    .iter()
+                    .find(|p| p.tabs.iter().any(|&id| self.is_session_doc(id)))
+                    .map(|p| p.id)
+            })
             .unwrap_or(self.editor.panes.focused)
     }
 
-    /// 收起 `address` 以外的会话标签：还连着的只是藏起来，切回来时直接显示原来的画面，不重新
+    /// 只收起目标窗格中 `address` 以外的会话标签：还连着的只是藏起来，切回来时直接显示原来的画面，不重新
     /// 连接；已断开的和最后输出直接关闭。
     ///
     /// 在 `address` 的标签放好以后调用，会话所在的窗格不会因为一时没有标签而去掉。
     pub(in crate::app) fn retire_other_sessions(&mut self, address: &str) {
-        let others: Vec<DocumentId> = (self.editor.documents.iter())
+        if self.editor.panes.is_split() {
+            let default = !self.state.agents.prefer_terminal;
+            for id in self
+                .editor
+                .active()
+                .map(|d| d.id)
+                .into_iter()
+                .chain(self.editor.panes.others.iter().filter_map(|p| p.active))
+            {
+                if let Some(addr) = self.agent_address_for_doc(id).map(str::to_owned) {
+                    self.agents.chat.modes.entry(addr).or_insert(default);
+                }
+            }
+        }
+        let others: Vec<DocumentId> = (self.editor.tabs().iter())
             .map(|d| d.id)
-            .filter(|&id| !self.editor.is_detached(id))
             .filter(|&id| self.session_address(id).is_some_and(|addr| addr != address))
             .collect();
         if others.is_empty() {
@@ -101,13 +127,21 @@ impl App {
 
     /// 重新显示藏着的会话 `id`；连接已断开或 agent 已结束（`live` 为 `false`）时去掉它，返回
     /// `false`，由调用方重新打开。
-    pub(super) fn unpark_session(&mut self, id: DocumentId, live: bool) -> bool {
+    pub(super) fn unpark_session(
+        &mut self,
+        id: DocumentId,
+        live: bool,
+        split: Option<TabDrop>,
+    ) -> bool {
         self.agents.parked.retain(|&other| other != id);
         if !live || !self.session_attached(id) {
             self.discard_parked_session(id);
             return false;
         }
-        let pane = self.session_pane();
+        let pane = match split {
+            Some(TabDrop::Split { pane, .. }) => pane,
+            _ => self.session_pane(),
+        };
         if self.editor.panes.focused != pane {
             self.focus_pane(pane);
         }
@@ -115,6 +149,10 @@ impl App {
             return false;
         };
         let index = self.editor.bring(index);
+        if let Some(split) = split {
+            self.drop_tabs(&[id], id, split, false);
+            return true;
+        }
         self.editor.move_document(index, 0);
         if let Some(index) = self.editor.index_of(id) {
             self.activate_tab(index);
@@ -141,10 +179,18 @@ impl App {
         }
     }
 
-    /// 是否正在并排显示会话和代码；会话所在的窗格关掉后不算。
+    /// 「会话 + 代码」按钮只合并它拆出的两栏，不能把后来添加的会话一起收掉。
     pub(crate) fn session_split_active(&self) -> bool {
-        (self.agents.session_split)
-            .is_some_and(|pane| self.editor.panes.is_split() && self.editor.panes.tree.contains(pane))
+        let Some(session) = self.agents.session_split else {
+            return false;
+        };
+        let [other] = self.editor.panes.others.as_slice() else {
+            return false;
+        };
+        let front_session = self.session_tab_index().is_some();
+        let other_session = other.tabs.iter().any(|&id| self.is_session_doc(id));
+        (session == self.editor.panes.focused && front_session && !other_session)
+            || (session == other.id && other_session && !front_session)
     }
 
     /// 是否可以并排：打开着会话，而且还没有用别的方式拆分。
@@ -256,19 +302,42 @@ impl App {
         }
     }
 
-    /// `⌘W` 落在会话标签上时改为切到最近的其他标签：agent 仍在运行，会话不关闭。
+    /// `⌘W` 收起并排会话，最后一个会话切到最近的其他标签。agent 仍在运行。
     ///
     /// 当前标签不是会话时返回 `false`。
     pub(in crate::app) fn leave_session_tab(&mut self) -> bool {
-        let Some(session) = (self.editor.active().map(|d| d.id)).filter(|&id| self.is_session_doc(id))
+        let Some(session) =
+            (self.editor.active().map(|d| d.id)).filter(|&id| self.is_session_doc(id))
         else {
             return false;
         };
+        // 多会话时只撤下当前会话。最后一个会话沿用切回最近文件的行为。
+        if self
+            .editor
+            .panes
+            .others
+            .iter()
+            .any(|p| p.tabs.iter().any(|&id| self.is_session_doc(id)))
+        {
+            if self.session_attached(session) {
+                self.park_session(session);
+                self.set_focus(crate::app::Focus::Editor);
+                self.activate_editor_terminal();
+                self.relayout();
+                self.sync_terminal();
+            } else {
+                self.close_tabs(vec![session]);
+            }
+            self.agents.current_address = self.visible_agent_address();
+            self.request_redraw();
+            return true;
+        }
         let others: Vec<DocumentId> = (self.editor.tabs().iter())
             .map(|d| d.id)
             .filter(|&id| id != session)
             .collect();
-        if let Some(index) = (self.recent_tab_among(&others)).and_then(|id| self.editor.index_of(id))
+        if let Some(index) =
+            (self.recent_tab_among(&others)).and_then(|id| self.editor.index_of(id))
         {
             self.activate_tab(index);
             self.request_redraw();

@@ -146,6 +146,9 @@ fn remove_local_fork(path: &std::path::Path) {
 impl App {
     /// 打开回退弹窗；`focus_row` 为用户气泡行号，工具栏打开时为 `None`（默认选中最后一条用户消息）。
     pub(crate) fn open_chat_rewind(&mut self, address: &str, focus_row: Option<usize>) {
+        if !winc_agent::tree::is_local(address) {
+            return;
+        }
         if self.agents.chat.active_job.is_some() {
             return;
         }

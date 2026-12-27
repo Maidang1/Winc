@@ -130,6 +130,15 @@ pub fn fork_claude(path: &Path, byte_offset: u64) -> Result<ForkedSession, Strin
 ///
 /// 文件缺少 `session_meta` 头或读写失败时返回错误描述。
 pub fn fork_codex(path: &Path, byte_offset: u64) -> Result<ForkedSession, String> {
+    fork_codex_prefix(path, byte_offset, true)
+}
+
+// 回退时丢弃尚未完成的轮次。从指定消息开分支时保留该消息，包括刚开始的用户轮次。
+pub(crate) fn fork_codex_prefix(
+    path: &Path,
+    byte_offset: u64,
+    rewind: bool,
+) -> Result<ForkedSession, String> {
     let new_id = new_uuid_v4();
     let prefix = read_prefix(path, byte_offset)?;
     let lines = split_non_empty_lines(&prefix);
@@ -137,7 +146,7 @@ pub fn fork_codex(path: &Path, byte_offset: u64) -> Result<ForkedSession, String
         return Err("the session has no header".to_owned());
     }
     let mut keep = lines.len();
-    for idx in (1..lines.len()).rev() {
+    for idx in (1..lines.len()).rev().take_while(|_| rewind) {
         let line = std::str::from_utf8(lines[idx]).unwrap_or_default();
         if is_codex_assistant_or_tool(line) {
             break;
@@ -189,6 +198,14 @@ pub fn fork_codex(path: &Path, byte_offset: u64) -> Result<ForkedSession, String
 ///
 /// 找不到 session 头、找不到目标消息或文件读写失败时返回错误描述。
 pub fn fork_pi(path: &Path, target_msg_id: &str) -> Result<ForkedSession, String> {
+    fork_pi_chain(path, target_msg_id, false)
+}
+
+pub(crate) fn fork_pi_chain(
+    path: &Path,
+    target_msg_id: &str,
+    include_target: bool,
+) -> Result<ForkedSession, String> {
     let raw = fs::read_to_string(path).map_err(|e| format!("read pi transcript: {e}"))?;
     let lines: Vec<&str> = raw.split('\n').collect();
     let mut header_idx: Option<usize> = None;
@@ -217,6 +234,9 @@ pub fn fork_pi(path: &Path, target_msg_id: &str) -> Result<ForkedSession, String
         .ok_or_else(|| "the message is not in the session".to_owned())?;
 
     let mut ancestors = Vec::new();
+    if include_target {
+        ancestors.push(target.0);
+    }
     let mut visited = HashSet::new();
     visited.insert(target_msg_id.to_owned());
     let mut cursor = target.1.clone();

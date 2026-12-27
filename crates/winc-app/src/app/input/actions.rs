@@ -825,6 +825,7 @@ impl App {
             ToggleBreakpoint => self.toggle_breakpoint(None),
             ShowDebugPanel => self.show_debug_tab(),
             ShowAgents => self.show_agents_sidebar(),
+            OpenAgentBoards => self.open_agent_boards(),
             ShowAllWorkspaces => self.show_all_workspaces_sidebar(),
             NextWaitingAgent => self.next_waiting_agent(),
             ToggleAgentChat => self.toggle_agent_chat(),

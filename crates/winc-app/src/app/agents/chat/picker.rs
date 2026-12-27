@@ -15,6 +15,8 @@ pub(crate) enum Kind {
     Model,
     Effort,
     History,
+    Archive,
+    Timeline,
     Commands,
 }
 
@@ -24,12 +26,15 @@ impl Kind {
             Self::Model => ChatPart::ModelMenu,
             Self::Effort => ChatPart::EffortMenu,
             Self::Commands => ChatPart::Commands,
-            Self::History => ChatPart::History,
+            Self::History | Self::Timeline | Self::Archive => ChatPart::History,
         }
     }
 }
 
 pub(crate) enum Action {
+    Archive(super::history::HistoryAction),
+    Jump(std::sync::Arc<winc_agent::transcript::ChatItem>),
+    Earlier,
     Command(String),
     Current,
     Rewind,
@@ -73,7 +78,7 @@ pub(crate) struct Picker {
 }
 
 impl Picker {
-    fn new(agent: ChatAgent, kind: Kind, rows: Vec<Entry>) -> Self {
+    pub(super) fn new(agent: ChatAgent, kind: Kind, rows: Vec<Entry>) -> Self {
         let selected = rows.iter().position(|r| r.checked).unwrap_or(0);
         Self {
             agent,
@@ -91,6 +96,14 @@ impl Picker {
     }
 
     pub(crate) fn filter(&mut self) {
+        if self.kind == Kind::Archive {
+            self.matches.clear();
+            self.loading = true;
+            self.selected = 0;
+            self.scroll = 0.;
+            self.reveal = true;
+            return;
+        }
         let q = self.field.text().trim().to_lowercase();
         self.matches = self
             .rows
@@ -102,6 +115,7 @@ impl Picker {
                         .iter()
                         .any(|s| s.to_lowercase().contains(&q))
                     || matches!(&r.action,Action::Draft(text) if text.to_lowercase().contains(&q))
+                    || matches!(&r.action,Action::Jump(item) if matches!(item.as_ref(),winc_agent::transcript::ChatItem::User(text) if text.to_lowercase().contains(&q)))
             })
             .map(|(i, _)| i)
             .collect();
@@ -111,11 +125,14 @@ impl Picker {
     }
 }
 
+type CatalogData = (Vec<Model>, Vec<String>, super::commands::Commands);
+
 #[derive(Default)]
 pub(crate) struct Catalog {
     pub(crate) models: Vec<Model>,
     pub(super) mentions: Vec<String>,
-    pending: Option<Receiver<(Vec<Model>, Vec<String>)>>,
+    pub(super) commands: super::commands::Commands,
+    pending: Option<Receiver<CatalogData>>,
     loaded_at: Option<std::time::Instant>,
     agent: Option<ChatAgent>,
     requested_at: Option<std::time::Instant>,
@@ -180,7 +197,62 @@ impl Catalog {
     }
 }
 
+fn timeline_rows(view: &ChatView) -> Vec<Entry> {
+    let mut rows = Vec::new();
+    if view.truncated {
+        rows.push(Entry::new(
+            winc_i18n::t!("agents-chat-earlier"),
+            Action::Earlier,
+        ));
+    }
+    for row in &view.rows {
+        let winc_agent::transcript::ChatItem::User(text) = row.item.as_ref() else {
+            continue;
+        };
+        let mut entry = Entry::new(
+            &composer::one_line_preview(text),
+            Action::Jump(row.item.clone()),
+        );
+        entry.id = row.meta.timestamp_ms.map_or_else(String::new, |ms| {
+            let (_, m, d, h, min, _) = crate::system::local_time_at(ms / 1000);
+            format!("{m:02}/{d:02} {h:02}:{min:02}")
+        });
+
+        rows.push(entry);
+    }
+    rows
+}
+
 impl ChatView {
+    pub(super) fn update_timeline(&mut self) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.kind == Kind::Timeline)
+        {
+            let rows = timeline_rows(self);
+            if let Some(picker) = &mut self.picker {
+                let selected = picker
+                    .matches
+                    .get(picker.selected)
+                    .and_then(|i| picker.rows.get(*i))
+                    .and_then(|entry| match &entry.action {
+                        Action::Jump(item) => Some(item.clone()),
+                        _ => None,
+                    });
+                let scroll = picker.scroll;
+                picker.rows = rows;
+                picker.loading = false;
+                picker.filter();
+                if let Some(item)=selected && let Some(i)=picker.matches.iter().position(|i|matches!(&picker.rows[*i].action,Action::Jump(current) if std::sync::Arc::ptr_eq(current,&item))) {
+                    picker.selected=i;
+                    picker.scroll=scroll;
+                    picker.reveal=false;
+                }
+            }
+        }
+    }
+
     pub(crate) fn selected_model(&self) -> Option<&str> {
         self.catalog
             .requested_model
@@ -330,16 +402,30 @@ impl ChatView {
         let Some(rx) = &self.catalog.pending else {
             return false;
         };
-        let (models, mentions) = match rx.try_recv() {
+        let (models, mentions, commands) = match rx.try_recv() {
             Ok(list) => list,
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => Default::default(),
         };
+        let updated = self.catalog.commands != commands || self.catalog.mentions != mentions;
+        self.catalog.commands = commands;
+        if updated
+            && let Some(picker) = &mut self.picker
+            && picker.kind == Kind::Commands
+        {
+            picker.rows = composer::commands(picker.agent, &self.catalog.commands);
+            picker.filter();
+        }
         self.catalog.mentions = mentions;
         self.catalog.pending = None;
         self.catalog.loaded_at = Some(std::time::Instant::now());
-        if !models.is_empty() && self.catalog.models == models {
-            return false;
+        if self.catalog.models == models
+            && !self
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.loading && matches!(p.kind, Kind::Model | Kind::Effort))
+        {
+            return updated;
         }
         self.catalog.models = models;
         if let Some(kind) = self.picker.as_ref().map(|p| p.kind)
@@ -363,13 +449,16 @@ impl ChatView {
 
 impl App {
     pub(super) fn load_chat_catalog(&mut self, address: &str, refresh: bool) {
+        if !winc_agent::tree::is_local(address) {
+            return;
+        }
         let Some(view) = self.agents.chat.views.get(address) else {
             return;
         };
         let Some(agent) = self.chat_agent(address) else {
             return;
         };
-        if agent == ChatAgent::OpenCode || (agent == ChatAgent::Antigravity && !refresh) {
+        if agent == ChatAgent::Antigravity && !refresh {
             return;
         }
         if view.catalog.pending.is_some()
@@ -394,12 +483,17 @@ impl App {
             let _ = tx.send((
                 catalog::models(agent, session.as_deref(), pid, cwd.as_deref()),
                 mentions,
+                super::commands::discover(agent, cwd.as_deref(), session.as_deref()),
             ));
             let _ = proxy.send_event(UserEvent::Agents);
         });
     }
 
-    pub(super) fn toggle_chat_picker(&mut self, address: &str, kind: Kind) {
+    pub(in crate::app) fn toggle_chat_picker(&mut self, address: &str, kind: Kind) {
+        if kind == Kind::Archive {
+            self.open_agent_history(address);
+            return;
+        }
         let Some(agent) = self.chat_agent(address) else {
             return;
         };
@@ -425,10 +519,12 @@ impl App {
                     Entry::new(&title, Action::Draft(prompt))
                 })
                 .collect(),
-            Kind::Commands => composer::commands(agent),
+            Kind::Archive => Vec::new(),
+            Kind::Commands => composer::commands(agent, &view.catalog.commands),
+            Kind::Timeline => timeline_rows(view),
         };
         let mut picker = Picker::new(agent, kind, rows);
-        if matches!(kind, Kind::Model | Kind::Effort) {
+        if matches!(kind, Kind::Model | Kind::Effort | Kind::Commands) {
             self.load_chat_catalog(address, true);
         }
         let view = self.agents.chat.views.get_mut(address).unwrap();
@@ -458,8 +554,29 @@ impl App {
             return;
         }
         match row.action {
+            Action::Archive(action) => self.choose_agent_history(address, action),
             Action::Command(cmd) => {
                 self.send_chat_command(address, &cmd);
+            }
+            Action::Jump(item) => {
+                if let Some(index) = view
+                    .rows
+                    .iter()
+                    .position(|r| std::sync::Arc::ptr_eq(&item, &r.item))
+                {
+                    view.reveal_row(index);
+                    view.pending_jump = Some((std::sync::Arc::as_ptr(&item) as usize, 0.));
+                    view.stick = false;
+                }
+            }
+            Action::Earlier => {
+                view.request_earlier = true;
+                view.next = None;
+                view.stick = false;
+                picker.rows.clear();
+                picker.matches.clear();
+                picker.loading = true;
+                view.picker = Some(picker);
             }
             Action::Current => {}
             Action::Prefix(prefix) => {

@@ -51,9 +51,7 @@ impl App {
         if let Some((doc, id)) = self.page_drop_at(x, y) {
             return DropZone::Page(doc, id);
         }
-        if self.over_chat(x, y)
-            && let Some((_, address)) = self.shown_chat()
-        {
+        if let Some((_, address)) = self.chat_at(x, y) {
             return DropZone::AgentChat(address);
         }
         if self.terminal_dock_at(x, y).is_some()

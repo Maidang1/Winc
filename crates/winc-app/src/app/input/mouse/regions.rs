@@ -661,11 +661,7 @@ impl App {
                 && self.agents.query_rect.w > 0.0,
             &self.agents.query,
         );
-        let agent_chat = (self
-            .over_chat(x, y)
-            .then(|| self.shown_chat_view())
-            .flatten())
-        .map(|view| {
+        let agent_chat = self.chat_view_at(x, y).map(|view| {
             (
                 Focus::AgentChat,
                 true,
@@ -676,6 +672,11 @@ impl App {
                     .unwrap_or(&view.field),
             )
         });
+        let agent_board = self
+            .board_active()
+            .then(|| self.agents.board.active_field())
+            .flatten()
+            .map(|f| (Focus::AgentBoard, true, f));
         let shown = self.panel_shown();
         let g = &self.panels.global;
         let panel = [
@@ -699,6 +700,7 @@ impl App {
             .chain(tree_filter)
             .chain(std::iter::once(agent_query))
             .chain(agent_chat)
+            .chain(agent_board)
             .chain(panel)
             .find(|(_, shown, f)| *shown && f.view.area.contains(x, y))
             .map(|(focus, ..)| focus)

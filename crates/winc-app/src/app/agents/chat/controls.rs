@@ -296,9 +296,32 @@ impl App {
         Some((i, user, selected))
     }
 
+    // 回填上一条用户请求，用户可检查并修改后发送。不要把附件、已有草稿或隐藏的任务上下文拼进去。
+    fn retry_prompt(&self, address: &str, i: usize) -> Option<&str> {
+        let view = self.agents.chat.views.get(address)?;
+        if !view.field.text().is_empty()
+            || !view.attachments.is_empty()
+            || !view.cites.is_empty()
+            || view.saving_images != 0
+            || view.editing_rewind.is_some()
+            || view.media.annotating()
+        {
+            return None;
+        }
+        view.rows
+            .get(..i)?
+            .iter()
+            .rev()
+            .find_map(|r| match r.item.as_ref() {
+                super::ChatItem::User(raw) => Some(winc_agent::board::split_board_context(raw).0),
+                _ => None,
+            })
+            .filter(|s| !s.trim().is_empty())
+    }
+
     pub(in crate::app) fn chat_message_entries(&self, address: &str, key: usize) -> Vec<MenuEntry> {
         use MenuCommand::*;
-        let Some((_, user, selected)) = self.message_target(address, key) else {
+        let Some((i, user, selected)) = self.message_target(address, key) else {
             return vec![];
         };
         let mut items = vec![];
@@ -314,7 +337,16 @@ impl App {
             MenuEntry::Item(ChatCopyPlain, true),
             MenuEntry::Item(ChatReply, true),
         ]);
-        if user {
+        if !user && self.retry_prompt(address, i).is_some() {
+            items.push(MenuEntry::Item(ChatRetry, true));
+        }
+        if self.can_branch_chat(address, i) {
+            items.push(MenuEntry::Item(ChatBranch, true));
+        }
+        if cfg!(target_os = "macos") {
+            items.push(MenuEntry::Item(ChatSpeak, true));
+        }
+        if user && winc_agent::tree::is_local(address) {
             items.extend([
                 MenuEntry::Separator,
                 MenuEntry::Item(ChatEdit, true),
@@ -346,12 +378,49 @@ impl App {
                 }
                 return;
             }
+            MenuCommand::ChatRetry if !user => {
+                if let Some(prompt) = self.retry_prompt(address, i).map(str::to_owned)
+                    && let Some(view) = self.agents.chat.views.get_mut(address)
+                {
+                    view.field.set_text(&prompt);
+                    view.field.set_caret(prompt.len(), false);
+                    view.popup.close();
+                    self.set_focus(crate::app::Focus::AgentChat);
+                    self.reset_blink();
+                    self.request_redraw();
+                }
+                return;
+            }
+            MenuCommand::ChatSpeak => ChatPart::Media(super::media::MediaPart::Speak(i)),
             MenuCommand::ChatCopyMessage => ChatPart::Copy(i),
             MenuCommand::ChatReply => ChatPart::Reply(i),
+            MenuCommand::ChatBranch => {
+                self.branch_chat(address, i);
+                return;
+            }
             MenuCommand::ChatEdit if user => ChatPart::EditResend(i),
             MenuCommand::ChatRewind if user => ChatPart::OpenRewind(Some(i)),
             _ => return,
         };
         self.press_chat(address, part);
+    }
+}
+
+impl App {
+    pub(in crate::app) fn extend_chat_actions(&self, addr: &str, entries: &mut Vec<MenuEntry>) {
+        use MenuCommand::*;
+        let visible = self
+            .find_agent_document(addr)
+            .and_then(|id| self.chat_address(id))
+            .is_some();
+        entries.push(MenuEntry::Separator);
+        if visible {
+            entries.push(MenuEntry::Item(AgentTimeline, true));
+        }
+        entries.push(MenuEntry::Item(AgentSplit, self.can_split_agent(addr)));
+        if winc_agent::tree::is_local(addr) {
+            entries.push(MenuEntry::Item(AgentArchive, true));
+        }
+        entries.push(MenuEntry::Item(AgentHistory, true));
     }
 }

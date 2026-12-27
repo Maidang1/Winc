@@ -159,12 +159,18 @@ impl BuiltIn {
     }
 }
 
-static BUILT_INS: [BuiltIn; 16] = [
+static BUILT_INS: [BuiltIn; 20] = [
     BuiltIn::new("winc-day", WINC_DAY_TOKENS, None, &WINC_DAY, || {
         t!("settings-theme-name-winc-day")
     }),
     BuiltIn::new("winc-paper", WINC_PAPER_TOKENS, None, &WINC_PAPER, || {
         t!("settings-theme-name-winc-paper")
+    }),
+    BuiltIn::new("winc-silk", WINC_SILK_TOKENS, None, &WINC_SILK, || {
+        t!("settings-theme-name-winc-silk")
+    }),
+    BuiltIn::new("winc-shoal", WINC_SHOAL_TOKENS, None, &WINC_SHOAL, || {
+        t!("settings-theme-name-winc-shoal")
     }),
     BuiltIn::new("sky", LIGHT_TOKENS, Some(adjust_light), &LIGHT, || {
         t!("settings-theme-name-sky")
@@ -190,6 +196,16 @@ static BUILT_INS: [BuiltIn; 16] = [
     BuiltIn::new("winc-slate", WINC_SLATE_TOKENS, None, &WINC_SLATE, || {
         t!("settings-theme-name-winc-slate")
     }),
+    BuiltIn::new("winc-onyx", WINC_ONYX_TOKENS, None, &WINC_ONYX, || {
+        t!("settings-theme-name-winc-onyx")
+    }),
+    BuiltIn::new(
+        "winc-undertow",
+        WINC_UNDERTOW_TOKENS,
+        None,
+        &WINC_UNDERTOW,
+        || t!("settings-theme-name-winc-undertow"),
+    ),
     BuiltIn::new("ink", DARK_TOKENS, None, &DARK, || {
         t!("settings-theme-name-ink")
     }),

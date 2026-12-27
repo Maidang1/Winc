@@ -288,6 +288,7 @@ impl App {
             Focus::TreeFilter => self.on_key_tree_filter(event, &base, cmd),
             Focus::AgentQuery => self.on_key_agent_query(event, &base, cmd),
             Focus::AgentChat => self.on_key_agent_chat(event, &base, cmd),
+            Focus::AgentBoard => self.on_key_agent_board(event, &base, cmd),
             Focus::GlobalQuery
             | Focus::GlobalReplace
             | Focus::GlobalInclude

@@ -187,7 +187,11 @@ impl App {
             return None;
         }
         let header = shell.header.contains(x, y);
-        if !header && ![shell.command, shell.segment, shell.changed, shell.footer].iter().any(|r| r.contains(x, y)) {
+        if !header
+            && ![shell.command, shell.segment, shell.changed, shell.footer]
+                .iter()
+                .any(|r| r.contains(x, y))
+        {
             return None;
         }
         if self.layout.splitter.contains(x, y) {
@@ -196,7 +200,10 @@ impl App {
         if self.layout.sidebar_button.contains(x, y) {
             return Some(Target::SidebarButton);
         }
-        if self.window_control_areas().any(|(rect, _)| rect.contains(x, y)) {
+        if self
+            .window_control_areas()
+            .any(|(rect, _)| rect.contains(x, y))
+        {
             return None;
         }
         let agent = (self.hits.agents.iter()).rposition(|(rect, _)| rect.contains(x, y));
@@ -461,6 +468,7 @@ impl App {
             | Target::TreeFilter
             | Target::AgentQuery
             | Target::AgentChat
+            | Target::AgentBoard
             | Target::TitleBar
             | Target::LogText
             | Target::Editor
@@ -830,20 +838,20 @@ impl App {
         // 插件面板在顶栏所在的一行里也不拖动窗口；顶栏中的 Agent 按钮（改动、并排）同样优先于拖动窗口。
         let title_end = l.top_bar.bottom().max(TOP_BAR_END);
         if y < title_end && !l.plugin_panel.contains(x, y) {
-            if let Some((idx, _)) = self
-                .hits
-                .agents
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, (rect, target))| {
-                    rect.contains(x, y)
-                        && matches!(
-                            target,
-                            crate::app::agents::AgentTarget::ChangesTab
-                                | crate::app::agents::AgentTarget::ToggleSplit
-                        )
-                })
+            if let Some((idx, _)) =
+                self.hits
+                    .agents
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, (rect, target))| {
+                        rect.contains(x, y)
+                            && matches!(
+                                target,
+                                crate::app::agents::AgentTarget::ChangesTab
+                                    | crate::app::agents::AgentTarget::ToggleSplit
+                            )
+                    })
             {
                 return Target::Agent(idx);
             }
@@ -910,6 +918,9 @@ impl App {
         }
         if self.over_chat(x, y) {
             return Target::AgentChat;
+        }
+        if self.board_active() && l.editor.contains(x, y) {
+            return Target::AgentBoard;
         }
         if l.crumb.contains(x, y) {
             return Target::Blocked;
@@ -1169,9 +1180,7 @@ impl App {
         }
 
         // 会话聊天视图的竖直滚动条。
-        if self.over_chat(x, y)
-            && let Some(view) = self.shown_chat_view()
-        {
+        if let Some(view) = self.chat_view_at(x, y) {
             let list = view.list;
             if list.contains(x, y)
                 && x >= list.right() - SCROLLBAR_HIT
@@ -1185,8 +1194,11 @@ impl App {
         if self.agents_list_shown() {
             let area = self.agents.sidebar_area;
             if area.contains(x, y) && x >= area.right() - SCROLLBAR_HIT {
-                let thumb =
-                    scrollbar_thumb(area, self.agents.sidebar_scroll, self.agents.sidebar_content_h)?;
+                let thumb = scrollbar_thumb(
+                    area,
+                    self.agents.sidebar_scroll,
+                    self.agents.sidebar_content_h,
+                )?;
                 return Some((Scrollbar::AgentsSidebar, grab(y, thumb.y, thumb.h)));
             }
         }
@@ -1419,6 +1431,7 @@ impl App {
                 | Target::TreeFilter
                 | Target::AgentQuery
                 | Target::AgentChat
+                | Target::AgentBoard
                 | Target::Search
         )
     }
@@ -1507,6 +1520,8 @@ pub(in crate::app) enum Target {
     AgentQuery,
     /// 会话聊天视图中按钮以外的位置。
     AgentChat,
+    /// 任务看板标签中按钮以外的位置。
+    AgentBoard,
     /// 标签，参数为标签下标与是否位于关闭按钮上。
     Tab(usize, bool),
     /// 概览标尺上的改动，参数为改动块的序号。

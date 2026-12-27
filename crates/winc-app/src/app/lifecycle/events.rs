@@ -761,6 +761,14 @@ impl App {
             UserEvent::Agents => self.poll_agents(),
             UserEvent::AgentCommandsProbed(items) => self.agent_commands_probed(items),
             UserEvent::AgentKillConfirmed(ok) => self.kill_agent_confirmed(ok),
+            UserEvent::BoardIssuesSynced {
+                board_id,
+                repo,
+                result,
+            } => self.board_issues_synced(board_id, repo, result),
+            UserEvent::BoardIssueClosed { card_id, result } => {
+                self.board_issue_closed(card_id, result);
+            }
             UserEvent::HcMachineRemoveConfirmed(ok) => self.remove_hc_machine_confirmed(ok),
             UserEvent::LspTask(task) => self.lsp_task(*task),
             UserEvent::LspInstallChecked(result) => self.lsp_installed(&result),
@@ -869,11 +877,19 @@ impl App {
             UserEvent::TerminalPaste(id, text) => self.confirmed_terminal_paste(id, text),
             UserEvent::TerminalUploaded(id, result) => self.terminal_uploaded(id, result),
             UserEvent::TerminalImageSaved(id, result) => self.terminal_image_saved(id, result),
-            UserEvent::ChatFilesPicked(address, result) => {
-                self.chat_files_picked(&address, result);
+            UserEvent::ChatFilesPicked(address, token, result) => {
+                self.chat_files_picked(&address, &token, result);
             }
-            UserEvent::ChatImageSaved(address, result) => {
-                self.chat_image_saved(&address, result);
+            UserEvent::ChatImageSaved(address, token, result) => {
+                if self
+                    .agents
+                    .chat
+                    .views
+                    .get(&address)
+                    .is_some_and(|v| std::sync::Arc::ptr_eq(&v.composer_token, &token))
+                {
+                    self.chat_image_saved(&address, result);
+                }
             }
             UserEvent::ChatThumbReady(address, path, pixels) => {
                 self.chat_thumb_ready(&address, path, pixels);
@@ -1345,6 +1361,7 @@ impl App {
         earliest(&mut wake, self.definition_tick(now));
         earliest(&mut wake, self.lsp_feature_tick(now));
         earliest(&mut wake, self.agents_tick(now));
+        earliest(&mut wake, self.board_tick(now));
         earliest(&mut wake, self.agent_changes_tick(now));
         earliest(&mut wake, self.agent_chat_tick(now));
         earliest(&mut wake, self.agent_spin_tick(now));

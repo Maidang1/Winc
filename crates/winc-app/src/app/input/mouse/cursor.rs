@@ -333,6 +333,7 @@ impl App {
             || matches!(target, Target::InlineBlame(_)) && self.command_held()
             || matches!(target, Target::PluginNote(key) if self.plugin_note_clickable(key))
             || matches!(target, Target::Agent(_))
+            || (matches!(target, Target::AgentChat) && self.over_chat_link(x, y))
             || self.terminal.link.is_some()
             || self.pointer.link.is_some()
             || self.page_link_hovered()

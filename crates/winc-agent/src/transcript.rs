@@ -17,9 +17,9 @@ mod locate;
 mod process;
 mod tasks;
 pub use detail::{FileChange, ToolDetail};
-pub use tasks::{Task, TaskStatus};
+pub use tasks::{BackgroundTask, BackgroundTaskState, Task, TaskStatus};
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -441,6 +441,8 @@ pub struct Transcript {
     database: Option<database::Database>,
     /// 下次从这里读起，总在一行的开头。
     offset: u64,
+    /// 上次完整行的末尾。文件被整体重写时长度也可能变大，此时不能沿用旧偏移。
+    boundary: Vec<u8>,
     /// 开头还有没读取的部分。
     truncated: bool,
     items: Vec<Arc<ChatItem>>,
@@ -455,8 +457,14 @@ pub struct Transcript {
     /// 最近读出的会话元数据。
     meta: TranscriptMeta,
     tasks: tasks::Tasks,
+    /// 当前会话跟踪的后台任务（所有运行中的 + 最近 16 条已结束的）。
+    background_tasks: Vec<BackgroundTask>,
+    /// Claude Code 中声明了 `run_in_background: true` 的工具调用编号。
+    claude_bg_calls: HashSet<String>,
     /// 还没有结果的工具调用：编号 → 在 `items` 中的下标。
     running: HashMap<String, usize>,
+    /// Codex 待配对的工具调用元数据（如 `write_stdin`、`wait`、`spawn_agent`）。
+    codex_calls: HashMap<String, formats::CodexCall>,
     /// Antigravity 的调用没有编号，结果按先后对应最近一次回复里的调用。
     waiting: VecDeque<usize>,
     /// Antigravity 各步的编号和它之前的项数；编号变小说明回退过。
@@ -471,6 +479,7 @@ impl Transcript {
             database: database::Database::of(&session),
             session,
             offset: 0,
+            boundary: Vec::new(),
             truncated: false,
             items: Vec::new(),
             metas: Vec::new(),
@@ -480,7 +489,10 @@ impl Transcript {
             last_activity_ms: None,
             meta: TranscriptMeta::default(),
             tasks: tasks::Tasks::default(),
+            background_tasks: Vec::new(),
+            claude_bg_calls: HashSet::new(),
             running: HashMap::new(),
+            codex_calls: HashMap::new(),
             waiting: VecDeque::new(),
             steps: Vec::new(),
         }
@@ -514,6 +526,12 @@ impl Transcript {
     #[must_use]
     pub fn tasks(&self) -> &[Task] {
         &self.tasks.rows
+    }
+
+    /// 当前跟踪的后台任务列表（运行中的优先展示，包含最近已结束的任务）。
+    #[must_use]
+    pub fn background_tasks(&self) -> &[BackgroundTask] {
+        &self.background_tasks
     }
 
     /// 最近一次 Codex `turn_context` 在会话文件中的结束位置。即使选择没变，也能辨识新一轮。
@@ -550,7 +568,9 @@ impl Transcript {
             return Ok(false);
         }
         let len = std::fs::metadata(&self.session.path)?.len();
-        let tail = len.saturating_sub(self.tail_start).saturating_add(TAIL_BYTES);
+        let tail = len
+            .saturating_sub(self.tail_start)
+            .saturating_add(TAIL_BYTES);
         let mut next = Self::new(self.session.clone());
         next.poll_tail(tail)?;
         if next.offset < self.offset {
@@ -600,12 +620,23 @@ impl Transcript {
         Ok(changed)
     }
 
-    fn poll_tail(&mut self, tail: u64) -> io::Result<bool> {
+    pub(crate) fn poll_tail(&mut self, tail: u64) -> io::Result<bool> {
         let mut file = File::open(&self.session.path)?;
         let len = file.metadata()?.len();
         let mut changed = false;
-        if len < self.offset {
-            changed = !self.items.is_empty();
+        let replaced = if len < self.offset {
+            true
+        } else if self.boundary.is_empty() {
+            false
+        } else {
+            let mut buf = [0u8; 128];
+            let last = &mut buf[..self.boundary.len()];
+            file.seek(SeekFrom::Start(self.offset - last.len() as u64))?;
+            file.read_exact(last)?;
+            last != self.boundary.as_slice()
+        };
+        if replaced {
+            changed = !self.items.is_empty() || self.truncated;
             *self = Self::new(self.session.clone());
         }
         if len == self.offset {
@@ -636,6 +667,9 @@ impl Transcript {
         if self.offset == 0 && !skip && self.session.agent == ChatAgent::Antigravity {
             self.read_history(bytes.get(..end).unwrap_or_default());
         }
+        self.boundary.clear();
+        self.boundary
+            .extend_from_slice(&bytes[(end + 1).saturating_sub(128)..=end]);
         self.offset = from + end as u64 + 1;
         let mut cursor = from + start as u64;
         for line in bytes
@@ -667,7 +701,7 @@ impl Transcript {
     }
 
     /// 处理一行；返回是否增加或改变了某一项。
-    fn read_entry(&mut self, entry: &Json) -> bool {
+    pub(crate) fn read_entry(&mut self, entry: &Json) -> bool {
         match self.session.agent {
             ChatAgent::Claude => self.read_claude(entry),
             ChatAgent::Codex => self.read_codex(entry),
@@ -689,7 +723,13 @@ impl Transcript {
         let content = entry.get("message").and_then(|m| m.get("content"));
         let item_changed = match entry.get("type").and_then(Json::as_str) {
             Some("user") if !flag("isCompactSummary") => match content {
-                Some(Json::String(text)) => self.push_user(text),
+                Some(Json::String(text)) => {
+                    if text.contains("<task-notification>") {
+                        self.handle_claude_task_notification(text)
+                    } else {
+                        self.push_user(text)
+                    }
+                }
                 Some(Json::Array(blocks)) => {
                     let mut changed = false;
                     let mut images = 0usize;
@@ -697,8 +737,15 @@ impl Transcript {
                     for block in blocks {
                         changed |= match block.get("type").and_then(Json::as_str) {
                             Some("text") => {
-                                let ok = (block.get("text").and_then(Json::as_str))
-                                    .is_some_and(|text| self.push_user(text));
+                                let ok = (block.get("text").and_then(Json::as_str)).is_some_and(
+                                    |text| {
+                                        if text.contains("<task-notification>") {
+                                            self.handle_claude_task_notification(text)
+                                        } else {
+                                            self.push_user(text)
+                                        }
+                                    },
+                                );
                                 said_text |= ok;
                                 ok
                             }
@@ -861,6 +908,11 @@ impl Transcript {
                 let id = block.get("id").and_then(Json::as_str).unwrap_or_default();
                 if let Some(input) = block.get("input") {
                     self.tasks.tool(name, id, input);
+                    if !id.is_empty()
+                        && input.get("run_in_background").and_then(Json::as_bool) == Some(true)
+                    {
+                        self.claude_bg_calls.insert(id.to_owned());
+                    }
                 }
                 let changed = self.start_tool(id, name, tool_detail(block.get("input")));
                 if let Some(input) = block.get("input") {
@@ -876,6 +928,60 @@ impl Transcript {
         let id = (block.get("tool_use_id").and_then(Json::as_str)).unwrap_or_default();
         let failed = block.get("is_error").and_then(Json::as_bool) == Some(true);
         let output = formats::content_text(block.get("content"));
+        let is_bg = self.claude_bg_calls.remove(id)
+            || result.is_some_and(|r| {
+                r.get("isAsync").and_then(Json::as_bool) == Some(true)
+                    || r.get("backgroundTaskId").is_some()
+            });
+        if is_bg && !failed {
+            let bg_id = result
+                .and_then(|r| {
+                    ["backgroundTaskId", "taskId", "agentId"]
+                        .iter()
+                        .find_map(|k| r.get(k).and_then(Json::as_str))
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                })
+                .or_else(|| {
+                    output.lines().find_map(|line| {
+                        let rest = line
+                            .split_once("ID: ")
+                            .or_else(|| line.split_once("task id: "))
+                            .map(|(_, r)| r.trim())?;
+                        let tok = rest.split_whitespace().next()?;
+                        (!tok.is_empty())
+                            .then(|| tok.trim_matches(|c| c == ',' || c == '.').to_owned())
+                    })
+                })
+                .unwrap_or_else(|| id.to_owned());
+            if let Some(at) = self.running.remove(id) {
+                let (kind, title) = match self.items.get(at).map(Arc::as_ref) {
+                    Some(ChatItem::Tool { name, detail, .. }) => (name.clone(), detail.clone()),
+                    _ => ("Bash".to_owned(), String::new()),
+                };
+                if !bg_id.is_empty() {
+                    self.running.insert(bg_id.clone(), at);
+                }
+                self.record_result_at(at, |detail| {
+                    if let Some(result) = result {
+                        detail.read_claude_result(result);
+                    }
+                    if !output.is_empty() {
+                        detail.set_output(&output);
+                    }
+                });
+                return self.start_background_task(bg_id, kind, title, output, Some(at));
+            }
+            if !bg_id.is_empty() {
+                return self.start_background_task(
+                    bg_id,
+                    "Bash".to_owned(),
+                    String::new(),
+                    output,
+                    None,
+                );
+            }
+        }
         self.record_result(id, |detail| {
             if let Some(result) = result {
                 detail.read_claude_result(result);
@@ -883,6 +989,187 @@ impl Transcript {
             detail.set_output(&output);
         });
         self.end_tool(id, failed)
+    }
+
+    fn record_result_at(&mut self, at: usize, fill: impl FnOnce(&mut ToolDetail)) {
+        if let Some(meta) = self.metas.get_mut(at) {
+            fill(Arc::make_mut(meta.tool.get_or_insert_default()));
+        }
+    }
+
+    fn start_background_task(
+        &mut self,
+        id: String,
+        kind: String,
+        title: String,
+        detail: String,
+        item_index: Option<usize>,
+    ) -> bool {
+        if let Some(existing) = self.background_tasks.iter_mut().find(|t| t.id == id) {
+            let mut changed = existing.state != BackgroundTaskState::Running;
+            existing.state = BackgroundTaskState::Running;
+            if existing.kind.is_empty() && !kind.is_empty() {
+                existing.kind = kind;
+                changed = true;
+            }
+            if !title.is_empty() && existing.title != title {
+                existing.title = title;
+                changed = true;
+            }
+            if !detail.is_empty() && existing.detail != detail {
+                existing.detail = detail;
+                changed = true;
+            }
+            if item_index.is_some() && existing.item_index != item_index {
+                existing.item_index = item_index;
+                changed = true;
+            }
+            self.trim_background_tasks();
+            return changed;
+        }
+        let task = BackgroundTask {
+            id,
+            kind,
+            title,
+            detail,
+            state: BackgroundTaskState::Running,
+            duration: None,
+            exit_code: None,
+            item_index,
+        };
+        self.background_tasks.push(task);
+        self.trim_background_tasks();
+        true
+    }
+
+    fn update_background_task_progress(
+        &mut self,
+        id: &str,
+        duration: Option<String>,
+        output: &str,
+    ) -> bool {
+        let mut changed = false;
+        if let Some(&at) = self.running.get(id)
+            && !output.is_empty()
+        {
+            self.record_result_at(at, |detail| detail.set_output(output));
+            changed = true;
+        }
+        if let Some(existing) = self.background_tasks.iter_mut().find(|t| t.id == id) {
+            if duration.is_some() && existing.duration != duration {
+                existing.duration = duration;
+                changed = true;
+            }
+            if !output.is_empty() && existing.detail != output {
+                existing.detail = output.to_owned();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_background_task(
+        &mut self,
+        id: &str,
+        kind_fallback: &str,
+        state: BackgroundTaskState,
+        title_fallback: Option<&str>,
+        duration: Option<String>,
+        exit_code: Option<i64>,
+        output: &str,
+    ) -> bool {
+        if let Some(at) = self.running.remove(id) {
+            self.record_result_at(at, |detail| {
+                if !output.is_empty() {
+                    detail.set_output(output);
+                }
+                if exit_code.is_some() {
+                    detail.exit_code = exit_code;
+                }
+            });
+            self.settle_tool(at, state != BackgroundTaskState::Done);
+        }
+        if let Some(existing) = self.background_tasks.iter_mut().find(|t| t.id == id) {
+            existing.state = state;
+            if duration.is_some() {
+                existing.duration = duration;
+            }
+            if exit_code.is_some() {
+                existing.exit_code = exit_code;
+            }
+            if existing.title.is_empty()
+                && let Some(title) = title_fallback.filter(|s| !s.is_empty())
+            {
+                existing.title = title.to_owned();
+            }
+        } else {
+            let short = id.rsplit('/').next().unwrap_or(id);
+            let title = title_fallback
+                .filter(|s| !s.is_empty())
+                .unwrap_or(short)
+                .to_owned();
+            self.background_tasks.push(BackgroundTask {
+                id: id.to_owned(),
+                kind: kind_fallback.to_owned(),
+                title,
+                detail: String::new(),
+                state,
+                duration,
+                exit_code,
+                item_index: None,
+            });
+        }
+        self.trim_background_tasks();
+        true
+    }
+
+    fn trim_background_tasks(&mut self) {
+        const MAX_FINISHED: usize = 16;
+        let finished = self
+            .background_tasks
+            .iter()
+            .filter(|t| t.state != BackgroundTaskState::Running)
+            .count();
+        if finished <= MAX_FINISHED {
+            return;
+        }
+        let mut drop = finished - MAX_FINISHED;
+        self.background_tasks.retain(|t| {
+            if drop > 0 && t.state != BackgroundTaskState::Running {
+                drop -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn prune_background_after(&mut self, len: usize) {
+        self.background_tasks
+            .retain(|t| t.item_index.is_none_or(|at| at < len));
+        self.running.retain(|_, at| *at < len);
+    }
+
+    fn handle_claude_task_notification(&mut self, text: &str) -> bool {
+        let Some(body) = tag(text, "task-notification") else {
+            return false;
+        };
+        let id = tag(body, "task-id").map(str::trim).unwrap_or_default();
+        if id.is_empty() {
+            return false;
+        }
+        let status = tag(body, "status")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let state = match status.as_str() {
+            "failed" | "error" | "killed" => BackgroundTaskState::Failed,
+            "canceled" | "cancelled" | "stopped" => BackgroundTaskState::Canceled,
+            _ => BackgroundTaskState::Done,
+        };
+        let summary = tag(body, "summary").map(str::trim);
+        let result = tag(body, "result").map(str::trim).unwrap_or_default();
+        self.finish_background_task(id, "Bash", state, summary, None, None, result)
     }
 
     /// 记下刚增加的工具调用的明细。
@@ -1227,6 +1514,26 @@ mod tests {
     }
 
     #[test]
+    fn overwritten_file_never_appends_to_stale_rows() {
+        let dir = TempDir::new("replaced");
+        let path = dir.0.join("a.jsonl");
+        let mut t = Transcript::new(claude_file(path.clone()));
+        for value in ["old", "new", "replacement is much longer"] {
+            std::fs::write(
+                &path,
+                format!(
+                    r#"{{"type":"user","message":{{"content":"{value}"}}}}
+"#
+                ),
+            )
+            .unwrap();
+            assert!(t.poll().unwrap());
+            assert_eq!(items(&t), [user(value)]);
+            assert!(!t.poll().unwrap());
+        }
+    }
+
+    #[test]
     fn long_files_start_from_a_whole_line_near_the_end() {
         let dir = TempDir::new("tail");
         let path = dir.0.join("a.jsonl");
@@ -1319,5 +1626,44 @@ mod tests {
         );
         assert_eq!(metas[2].activity_before_ms, Some(1_767_322_810_000));
         assert_eq!(metas[2].activity_after_ms, None);
+    }
+
+    #[test]
+    fn claude_background_tool_and_task_notification_lifecycle() {
+        let dir = TempDir::new("claude-bg");
+        let path = dir.0.join("s.jsonl");
+        let start = [
+            r#"{"type":"user","message":{"content":"后台跑测试"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call_1","name":"Bash","input":{"command":"cargo test","run_in_background":true}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call_1","content":"Running in background with ID: bg_42"}],"toolUseResult":{"isAsync":true,"backgroundTaskId":"bg_42"}}}"#,
+        ];
+        std::fs::write(&path, format!("{}\n", start.join("\n"))).unwrap();
+        let mut t = Transcript::new(claude_file(path.clone()));
+        assert!(t.poll().unwrap());
+        assert_eq!(t.background_tasks().len(), 1);
+        assert_eq!(t.background_tasks()[0].id, "bg_42");
+        assert_eq!(t.background_tasks()[0].state, BackgroundTaskState::Running);
+        assert!(matches!(
+            t.items()[1].as_ref(),
+            ChatItem::Tool {
+                state: ToolState::Running,
+                ..
+            }
+        ));
+
+        append(
+            &path,
+            "{\"type\":\"user\",\"message\":{\"content\":\"<task-notification><task-id>bg_42</task-id><status>completed</status><summary>Tests passed</summary><result>ok 12 passed</result></task-notification>\"}}\n",
+        );
+        assert!(t.poll().unwrap());
+        assert_eq!(t.background_tasks()[0].state, BackgroundTaskState::Done);
+        assert!(matches!(
+            t.items()[1].as_ref(),
+            ChatItem::Tool {
+                state: ToolState::Done,
+                ..
+            }
+        ));
+        assert_eq!(t.items().len(), 2);
     }
 }

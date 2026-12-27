@@ -126,7 +126,11 @@ impl App {
     /// 这些字符；末尾的位置不参与匹配。
     pub(crate) fn picker_matched(&self, i: usize) -> Vec<usize> {
         let picker = &self.overlays.picker;
-        (picker.hits.get(i).filter(|&&index| self.work_row(index).is_none())).map_or_else(Vec::new, |&index| {
+        (picker
+            .hits
+            .get(i)
+            .filter(|&&index| self.work_row(index).is_none()))
+        .map_or_else(Vec::new, |&index| {
             picker.index.matched(&picker.query, index)
         })
     }
@@ -614,6 +618,7 @@ impl App {
             PickerMode::Python(_) => return self.python_picker_refresh(),
             PickerMode::Notices => return self.notice_history_refresh(),
             PickerMode::Remote(_) => return self.remote_picker_refresh(),
+            PickerMode::AgentHistory => return self.refresh_global_history(),
             PickerMode::HcMachines(_) => return self.hc_machines_picker_refresh(),
             PickerMode::Vim(_) => return self.vim_list_refresh(),
             PickerMode::Plugin(_) => return self.code_pick_refresh(),
@@ -955,6 +960,7 @@ impl App {
             PickerMode::Python(_) => return self.python_picker_accept(),
             PickerMode::Notices => return self.notice_history_accept(),
             PickerMode::Remote(_) => return self.remote_picker_accept(),
+            PickerMode::AgentHistory => return self.accept_global_history(),
             PickerMode::HcMachines(_) => return self.hc_machines_picker_accept(),
             PickerMode::Vim(_) => return self.vim_list_accept(),
             PickerMode::Plugin(_) => return self.code_pick_accept(),
@@ -1118,6 +1124,7 @@ pub(in crate::app) enum PickerMode {
     /// 远端主机和目录。
     Remote(crate::app::remote::picker::RemoteList),
     /// HC 远端机器与终端。
+    AgentHistory,
     HcMachines(crate::app::agents::machines::HcMachineList),
     /// Vim 列表。
     Vim(crate::app::vim::VimList),

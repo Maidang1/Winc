@@ -50,6 +50,28 @@ impl HcWorkspace {
     }
 }
 
+/// 单条会话的侧栏偏好。地址可能被复用，只在创建时间也相符时生效。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct SessionListEntry {
+    created_ms: u64,
+    /// 是否置顶。
+    pub pinned: bool,
+    /// 自定义分组名，空字符串表示未分组。
+    pub group: String,
+    /// 唤醒时刻（Unix 毫秒），0 表示没有延后。
+    pub wake_ms: u64,
+}
+
+fn group_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(64)
+        .collect()
+}
+
 /// Agent 看板的持久化状态。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AgentsState {
@@ -57,6 +79,8 @@ pub struct AgentsState {
     pub prefer_terminal: bool,
     /// 已看过的节点记录：`(address, created_ms, turn)`，按最近更新排在末尾。
     pub seen: Vec<(String, u64, u64)>,
+    /// 按终端地址保存的侧栏偏好。
+    pub session_list: BTreeMap<String, SessionListEntry>,
     /// 各工作区的侧栏是否停在文件列表；没有记录时停在 Agent 列表。
     pub sidebar_files: BTreeMap<PathBuf, bool>,
     /// 各工作区使用的底色序号；键是本机路径，或 `hc:机器/路径` 形式的远端工作区。
@@ -73,6 +97,7 @@ impl AgentsState {
     pub fn is_empty(&self) -> bool {
         !self.prefer_terminal
             && self.seen.is_empty()
+            && self.session_list.is_empty()
             && self.sidebar_files.is_empty()
             && self.tint.is_empty()
             && self.split_ratio.is_empty()
@@ -133,6 +158,38 @@ impl AgentsState {
         }
     }
 
+    /// 查询会话的列表偏好，防止重用地址的会话继承旧偏好。
+    #[must_use]
+    pub fn session_entry(&self, addr: &str, created_ms: u64) -> Option<&SessionListEntry> {
+        self.session_list
+            .get(addr)
+            .filter(|e| e.created_ms == created_ms)
+    }
+
+    /// 只更新指定的偏好。清除最后一项偏好后移除记录。
+    pub fn update_session_entry(
+        &mut self,
+        addr: &str,
+        created_ms: u64,
+        edit: impl FnOnce(&mut SessionListEntry),
+    ) {
+        if addr.is_empty() {
+            return;
+        }
+        let mut entry = self
+            .session_entry(addr, created_ms)
+            .cloned()
+            .unwrap_or_default();
+        entry.created_ms = created_ms;
+        edit(&mut entry);
+        entry.group = group_name(&entry.group);
+        if entry.pinned || !entry.group.is_empty() || entry.wake_ms != 0 {
+            self.session_list.insert(addr.to_owned(), entry);
+        } else {
+            self.session_list.remove(addr);
+        }
+    }
+
     /// 记录工作区 `root` 的侧栏停在文件列表（`files`）还是 Agent 列表。
     pub fn set_sidebar_files(&mut self, root: &Path, files: bool) {
         self.sidebar_files.insert(root.to_path_buf(), files);
@@ -188,11 +245,7 @@ pub(super) fn read_agents_state(root: &BTreeMap<String, Json>) -> AgentsState {
         return AgentsState::default();
     };
     let mut seen = Vec::new();
-    for item in obj
-        .get("seen")
-        .and_then(Json::as_array)
-        .unwrap_or_default()
-    {
+    for item in obj.get("seen").and_then(Json::as_array).unwrap_or_default() {
         let Some(entry) = item.as_object() else {
             continue;
         };
@@ -267,9 +320,39 @@ pub(super) fn read_agents_state(root: &BTreeMap<String, Json>) -> AgentsState {
         }
     }
 
+    let session_list = read_map(obj, "sessionList", |v| {
+        let entry = v.as_object()?;
+        let timestamp = |key: &str| {
+            entry
+                .get(key)?
+                .as_number()
+                .filter(|n| *n >= 0.0 && *n < u64::MAX as f64 && n.fract() == 0.0)
+                .map(|n| n as u64)
+        };
+        let created_ms = timestamp("createdMs")?;
+        let pinned = entry
+            .get("pinned")
+            .and_then(Json::as_bool)
+            .unwrap_or_default();
+        let group = group_name(
+            entry
+                .get("group")
+                .and_then(Json::as_str)
+                .unwrap_or_default(),
+        );
+        let wake_ms = timestamp("wakeMs").unwrap_or_default();
+        (pinned || !group.is_empty() || wake_ms != 0).then_some(SessionListEntry {
+            created_ms,
+            pinned,
+            group,
+            wake_ms,
+        })
+    })
+    .collect();
     AgentsState {
         prefer_terminal: obj.get("viewMode").and_then(Json::as_str) == Some("terminal"),
         seen,
+        session_list,
         sidebar_files,
         tint,
         split_ratio,
@@ -317,6 +400,26 @@ pub(super) fn agents_state_json(state: &AgentsState) -> Option<Json> {
             .collect();
         fields.push(("seen", Json::Array(entries)));
     }
+    if !state.session_list.is_empty() {
+        let entries = state
+            .session_list
+            .iter()
+            .map(|(addr, entry)| {
+                let mut fields = vec![("createdMs", Json::Number(entry.created_ms as f64))];
+                if entry.pinned {
+                    fields.push(("pinned", Json::Bool(true)));
+                }
+                if !entry.group.is_empty() {
+                    fields.push(("group", Json::String(entry.group.clone())));
+                }
+                if entry.wake_ms != 0 {
+                    fields.push(("wakeMs", Json::Number(entry.wake_ms as f64)));
+                }
+                (addr.clone(), Json::object(fields))
+            })
+            .collect();
+        fields.push(("sessionList", Json::Object(entries)));
+    }
     if !state.sidebar_files.is_empty() {
         let map = state
             .sidebar_files
@@ -337,7 +440,12 @@ pub(super) fn agents_state_json(state: &AgentsState) -> Option<Json> {
         let map = state
             .split_ratio
             .iter()
-            .map(|(p, r)| (p.to_string_lossy().into_owned(), Json::Number(f64::from(*r))))
+            .map(|(p, r)| {
+                (
+                    p.to_string_lossy().into_owned(),
+                    Json::Number(f64::from(*r)),
+                )
+            })
             .collect();
         fields.push(("splitRatio", Json::Object(map)));
     }
@@ -383,6 +491,33 @@ pub(super) fn session_agents_json(agents: &[String]) -> Option<Json> {
 mod tests {
     use super::*;
     use crate::State;
+
+    #[test]
+    fn session_list_roundtrip_and_address_reuse() {
+        let mut state = State::default();
+        state.agents.update_session_entry("t1", 7, |e| {
+            e.pinned = true;
+            e.group = "  项目 A\n".into();
+            e.wake_ms = 1_800_000_000_000;
+        });
+        let mut parsed = State::parse(&state.to_json());
+        assert_eq!(parsed.agents.session_list, state.agents.session_list);
+        assert_eq!(
+            parsed.agents.session_entry("t1", 7).unwrap().group,
+            "项目 A"
+        );
+        assert!(parsed.agents.session_entry("t1", 8).is_none());
+        parsed
+            .agents
+            .update_session_entry("t1", 8, |e| e.pinned = true);
+        let entry = parsed.agents.session_entry("t1", 8).unwrap();
+        assert!(entry.group.is_empty());
+        assert_eq!(entry.wake_ms, 0);
+        parsed
+            .agents
+            .update_session_entry("t1", 8, |e| e.pinned = false);
+        assert!(parsed.agents.is_empty());
+    }
 
     #[test]
     fn workspaces_and_agents_state_roundtrip() {
@@ -431,8 +566,12 @@ mod tests {
     #[test]
     fn hc_workspaces_roundtrip_rename_and_remove() {
         let mut state = State::default();
-        state.agents.remember_hc_workspace("10.36.30.35", "/data00/app/");
-        state.agents.remember_hc_workspace("10.36.30.35", "/data00/app");
+        state
+            .agents
+            .remember_hc_workspace("10.36.30.35", "/data00/app/");
+        state
+            .agents
+            .remember_hc_workspace("10.36.30.35", "/data00/app");
         state.agents.remember_hc_workspace("cage", "/");
         assert_eq!(state.agents.hc_workspaces.len(), 2);
         assert_eq!(state.agents.hc_workspaces[0].folder_name(), "app");

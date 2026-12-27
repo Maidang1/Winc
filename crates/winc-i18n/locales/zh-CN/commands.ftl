@@ -361,6 +361,7 @@ cmd-step-out = 单步跳出
 cmd-toggle-breakpoint = 切换断点
 cmd-show-debug-panel = 显示调试面板
 cmd-show-agents = 显示 Agent 看板
+cmd-open-agent-boards = 打开任务看板（Boards）
 cmd-show-all-workspaces = 显示所有工作区
 cmd-next-waiting-agent = 跳到下一个等你处理的 Agent
 cmd-toggle-agent-chat = 切换对话和终端

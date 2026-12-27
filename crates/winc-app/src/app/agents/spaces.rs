@@ -130,7 +130,10 @@ impl App {
         };
         for term in &candidates {
             let state = term.state();
-            let (waiting, running) = (state.needs_attention(), state == State::Working);
+            let (waiting, running) = (
+                state.needs_attention() && !self.agent_snoozed(term),
+                state == State::Working,
+            );
             if !waiting && !running {
                 continue;
             }

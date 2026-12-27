@@ -43,6 +43,11 @@ enum Step {
     Verify(Option<usize>),
     Move(usize),
     CheckCursor(usize),
+    VerifyMulti,
+    MoveMulti(usize),
+    CheckMoveMulti(usize),
+    Toggle(usize),
+    CheckToggle(usize, bool),
     Submit(usize),
     Escape,
     After(usize),
@@ -56,6 +61,10 @@ pub(crate) struct Dialog {
     close_on_load: bool,
     pub(crate) screen: Option<Screen>,
     pub(crate) selected: Option<usize>,
+    /// 多选提示中每一项的目标勾选状态（与 `screen.options` 等长）。
+    pub(crate) checked: Vec<bool>,
+    /// 多选提示中键盘导航的当前焦点项下标。
+    pub(crate) focus: Option<usize>,
     pub(crate) error: Option<&'static str>,
     pub(crate) expanded: bool,
     pub(crate) bounds: Rect,
@@ -74,6 +83,8 @@ impl Dialog {
             close_on_load: false,
             screen: None,
             selected: None,
+            checked: Vec::new(),
+            focus: None,
             error: None,
             expanded: false,
             bounds: Rect::default(),
@@ -81,6 +92,23 @@ impl Dialog {
             max_scroll: 0.,
             reveal: false,
         }
+    }
+    pub(crate) fn is_multi(&self) -> bool {
+        self.screen.as_ref().is_some_and(|s| s.multi)
+    }
+    pub(crate) fn can_submit(&self) -> bool {
+        match &self.screen {
+            Some(s) if s.multi => s
+                .checked
+                .iter()
+                .zip(self.checked.iter())
+                .any(|(slot, &on)| slot.is_some() && on),
+            _ => self.selected.is_some(),
+        }
+    }
+    fn sync_screen_state(&mut self, screen: &Screen) {
+        self.checked = screen.checked.iter().map(|c| c.unwrap_or(false)).collect();
+        self.focus = None;
     }
     pub(crate) fn prompt(&self) -> bool {
         self.identity.blocked.is_some()
@@ -94,6 +122,8 @@ impl Dialog {
         self.close_on_load = false;
         self.error = Some(err);
         self.selected = None;
+        self.checked.clear();
+        self.focus = None;
         self.screen = None;
     }
     fn schedule(&mut self, step: Step, ms: u64) {
@@ -111,17 +141,22 @@ impl Dialog {
                 terminal,
                 text: "/permissions".into(),
             },
-            Step::Read | Step::After(_) | Step::Verify(_) | Step::CheckCursor(_) => {
-                RpcRequest::Read {
-                    terminal,
-                    lines: Some(0),
-                }
-            }
-            Step::Move(i) => {
+            Step::Read
+            | Step::After(_)
+            | Step::Verify(_)
+            | Step::CheckCursor(_)
+            | Step::VerifyMulti
+            | Step::CheckMoveMulti(_)
+            | Step::CheckToggle(..) => RpcRequest::Read {
+                terminal,
+                lines: Some(0),
+            },
+            Step::Move(i) | Step::MoveMulti(i) => {
                 let Some(s) = &self.screen else { return false };
                 let key = if i > s.cursor { "down" } else { "up" };
                 keys(vec![key.into(); i.abs_diff(s.cursor)])
             }
+            Step::Toggle(_) => keys(vec!["space".into()]),
             Step::Submit(_) => keys(vec!["enter".into()]),
             Step::Escape => keys(vec!["esc".into()]),
         };
@@ -153,10 +188,33 @@ impl Dialog {
             Some(i) => Some(Step::Move(i)),
         }
     }
+
+    /// 计算多选提示的下一步动作：逐个对齐复选框状态，全部确认已勾选后再发送回车。
+    fn next_multi_step(&self, now: &Screen) -> Option<Step> {
+        let old = self.screen.as_ref()?;
+        if !old.same_question(now) || !now.multi {
+            return None;
+        }
+        for (i, slot) in now.checked.iter().enumerate() {
+            let Some(actual) = *slot else { continue };
+            let desired = self.checked.get(i).copied().unwrap_or(false);
+            if actual != desired {
+                return Some(if now.cursor == i {
+                    Step::Toggle(i)
+                } else {
+                    Step::MoveMulti(i)
+                });
+            }
+        }
+        now.checked.contains(&Some(true)).then_some(Step::Submit(0))
+    }
 }
 
 impl App {
     fn permission_identity(&self, address: &str) -> Option<Identity> {
+        if !winc_agent::tree::is_local(address) {
+            return None;
+        }
         let hub = self.agents_hub();
         let hub = hub.borrow();
         let term = hub.registry().get(address)?;
@@ -277,6 +335,11 @@ impl App {
         match (step, result) {
             (Step::Open, Ok(RpcResponse::Ok)) => d.schedule(Step::Read, 140),
             (Step::Move(i), Ok(RpcResponse::Ok)) => d.schedule(Step::CheckCursor(i), 130),
+            (Step::MoveMulti(i), Ok(RpcResponse::Ok)) => d.schedule(Step::CheckMoveMulti(i), 130),
+            (Step::Toggle(i), Ok(RpcResponse::Ok)) => {
+                let desired = d.checked.get(i).copied().unwrap_or(false);
+                d.schedule(Step::CheckToggle(i, desired), 130);
+            }
             (Step::Escape, Ok(RpcResponse::Ok)) => return true,
             (Step::Submit(i), Ok(RpcResponse::Ok)) => {
                 if d.prompt() {
@@ -296,6 +359,7 @@ impl App {
                                     .find(|s| s.contains("(current)"))
                                     .and_then(|s| mode(s));
                             }
+                            d.sync_screen_state(&screen);
                             d.screen = Some(screen);
                             if d.close_on_load {
                                 d.request(self, &address, Step::Verify(None));
@@ -319,12 +383,51 @@ impl App {
                             d.fail(t!("agents-perm-changed"));
                         }
                     }
+                    Step::VerifyMulti => {
+                        if let Some(now) = parsed
+                            && let Some(next) = d.next_multi_step(&now)
+                        {
+                            d.screen = Some(now);
+                            d.request(self, &address, next);
+                        } else {
+                            d.fail(t!("agents-perm-changed"));
+                        }
+                    }
+                    Step::CheckMoveMulti(i) => {
+                        if let Some(now) = parsed
+                            && d.screen.as_ref().is_some_and(|old| old.same_question(&now))
+                            && now.cursor == i
+                        {
+                            d.screen = Some(now);
+                            d.request(self, &address, Step::Toggle(i));
+                        } else {
+                            d.fail(t!("agents-perm-changed"));
+                        }
+                    }
+                    Step::CheckToggle(i, desired) => {
+                        if let Some(now) = parsed
+                            && d.screen.as_ref().is_some_and(|old| old.same_question(&now))
+                        {
+                            if now.checked.get(i) == Some(&Some(desired))
+                                && let Some(next) = d.next_multi_step(&now)
+                            {
+                                d.screen = Some(now);
+                                d.request(self, &address, next);
+                            } else {
+                                // 空格未生效时不盲目按回车提交。
+                                d.fail(t!("agents-perm-error"));
+                            }
+                        } else {
+                            d.fail(t!("agents-perm-changed"));
+                        }
+                    }
                     Step::After(i) => {
                         if let Some(screen) = parsed {
                             if d.screen.as_ref().is_some_and(|s| s.same_question(&screen)) {
                                 d.fail(t!("agents-perm-error"));
                             } else {
                                 // 完全授权等可能额外询问。始终由用户再次选择。
+                                d.sync_screen_state(&screen);
                                 d.screen = Some(screen);
                                 d.selected = None;
                                 d.scroll = 0.;
@@ -426,9 +529,23 @@ impl App {
                     d.scroll = 0.;
                 }
                 PermissionOption(i) if d.screen.as_ref().is_some_and(|s| i < s.options.len()) => {
-                    d.selected = Some(i);
+                    if d.is_multi() {
+                        if d.screen
+                            .as_ref()
+                            .is_some_and(|s| s.checked.get(i).is_some_and(Option::is_some))
+                            && i < d.checked.len()
+                        {
+                            d.checked[i] = !d.checked[i];
+                            d.focus = Some(i);
+                        }
+                    } else {
+                        d.selected = Some(i);
+                    }
                 }
-                PermissionSubmit if d.selected.is_some() => {
+                PermissionSubmit if d.is_multi() && d.can_submit() => {
+                    d.request(self, address, Step::VerifyMulti);
+                }
+                PermissionSubmit if !d.is_multi() && d.selected.is_some() => {
                     d.request(self, address, Step::Verify(d.selected));
                 }
                 _ => {}
@@ -453,24 +570,82 @@ impl App {
         else {
             return false;
         };
+        let multi = d.is_multi();
+        let can_submit = d.can_submit();
+        let default_focus = |d: &Dialog| -> Option<usize> {
+            let s = d.screen.as_ref()?;
+            if s.checked.get(s.cursor).is_some_and(Option::is_some) {
+                Some(s.cursor)
+            } else {
+                s.checked.iter().position(Option::is_some)
+            }
+        };
         match key {
             Key::Named(NamedKey::Escape) => self.permission_click(&addr, ChatPart::PermissionClose),
-            Key::Named(NamedKey::Enter) if d.selected.is_some() => {
+            Key::Named(NamedKey::Enter) if can_submit => {
                 self.permission_click(&addr, ChatPart::PermissionSubmit)
+            }
+            Key::Named(NamedKey::Space) if multi && !d.busy() => {
+                if let Some(focus) = d.focus.or_else(|| default_focus(d)) {
+                    d.focus = Some(focus);
+                    self.permission_click(&addr, ChatPart::PermissionOption(focus));
+                }
+            }
+            Key::Character(s) if multi && s == " " && !d.busy() => {
+                if let Some(focus) = d.focus.or_else(|| default_focus(d)) {
+                    d.focus = Some(focus);
+                    self.permission_click(&addr, ChatPart::PermissionOption(focus));
+                }
             }
             Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) if !d.busy() => {
                 if let Some(screen) = &d.screen {
-                    let count = screen.options.len();
-                    let i = d.selected.map_or(screen.cursor, |i| {
-                        if *key == NamedKey::ArrowUp {
-                            (i + count - 1) % count
-                        } else {
-                            (i + 1) % count
+                    if multi {
+                        let toggleable: Vec<usize> = screen
+                            .checked
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, c)| c.is_some().then_some(i))
+                            .collect();
+                        if !toggleable.is_empty() {
+                            let cur = d
+                                .focus
+                                .or_else(|| {
+                                    toggleable.contains(&screen.cursor).then_some(screen.cursor)
+                                })
+                                .and_then(|f| toggleable.iter().position(|&i| i == f));
+                            let next = match cur {
+                                None => {
+                                    if *key == NamedKey::ArrowUp {
+                                        toggleable.len() - 1
+                                    } else {
+                                        0
+                                    }
+                                }
+                                Some(idx) => {
+                                    if *key == NamedKey::ArrowUp {
+                                        (idx + toggleable.len() - 1) % toggleable.len()
+                                    } else {
+                                        (idx + 1) % toggleable.len()
+                                    }
+                                }
+                            };
+                            d.focus = Some(toggleable[next]);
+                            d.reveal = true;
+                            self.request_redraw();
                         }
-                    });
-                    d.selected = Some(i);
-                    d.reveal = true;
-                    self.request_redraw();
+                    } else {
+                        let count = screen.options.len();
+                        let i = d.selected.map_or(screen.cursor, |i| {
+                            if *key == NamedKey::ArrowUp {
+                                (i + count - 1) % count
+                            } else {
+                                (i + 1) % count
+                            }
+                        });
+                        d.selected = Some(i);
+                        d.reveal = true;
+                        self.request_redraw();
+                    }
                 }
             }
             _ => {}

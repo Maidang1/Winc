@@ -67,6 +67,8 @@ pub(super) fn draw(
     {
         let label = match picker.kind {
             Kind::Model => t!("agents-chat-picker-search"),
+            Kind::Timeline => t!("agents-action-agenttimeline"),
+            Kind::Archive => t!("agents-history-search"),
             Kind::History => t!("agents-chat-history"),
             Kind::Effort => t!("agents-chat-effort"),
             _ => t!("agents-chat-commands"),
@@ -90,7 +92,9 @@ pub(super) fn draw(
     }
     picker.scroll = picker.scroll.clamp(0., picker.max_scroll);
     if rows.is_empty() {
-        let hint = if picker.loading {
+        let hint = if picker.loading && matches!(picker.kind, Kind::Archive | Kind::Timeline) {
+            t!("agents-loading-output")
+        } else if picker.loading {
             t!("agents-chat-picker-loading")
         } else if picker.kind == Kind::History && picker.field.text().is_empty() {
             t!("agents-chat-history-empty")

@@ -87,7 +87,7 @@ fn draw_view_toggle(
 fn draw_session(app: &mut App, frame: &mut Frame<'_>, bar: Rect, address: &str) {
     let p = &*std::sync::Arc::clone(&app.palette);
     let chrome = WorkbenchChrome::of(p);
-    let (names, state, elapsed) = {
+    let (names, state, elapsed, board_link, created) = {
         let hub = app.agents_hub();
         let hub = hub.borrow();
         let reg = hub.registry();
@@ -101,10 +101,25 @@ fn draw_session(app: &mut App, frame: &mut Frame<'_>, bar: Rect, address: &str) 
         names.reverse();
         let term = reg.get(address);
         let elapsed = term.map(|t| format_elapsed(winc_agent::describe::elapsed_ms(t, now_ms())));
-        (names, term.map(winc_agent::Terminal::state), elapsed)
+        let link = hub
+            .boards
+            .card_for_address(address)
+            .map(|(b, c)| (b.id.clone(), b.name.clone(), c.id.clone()));
+        (
+            names,
+            term.map(winc_agent::Terminal::state),
+            elapsed,
+            link,
+            term.map(|t| t.created_ms),
+        )
     };
 
-    let more = Rect::new(bar.right() - PAD - 18.0, bar.y + (bar.h - 22.0) / 2.0, 24.0, 22.0);
+    let more = Rect::new(
+        bar.right() - PAD - 18.0,
+        bar.y + (bar.h - 22.0) / 2.0,
+        24.0,
+        22.0,
+    );
     let target = AgentTarget::SessionMenu(address.to_owned());
     let hovered = app.pointer.hover == Hover::Agent(target.key());
     if hovered {
@@ -118,6 +133,52 @@ fn draw_session(app: &mut App, frame: &mut Frame<'_>, bar: Rect, address: &str) 
     let font = Font::ui(app.fonts.ui_small);
     let clip = Rect::new(bar.x, bar.y, (end - 8.0 - bar.x).max(0.0), bar.h);
     let mut x = bar.x + PAD;
+    if let Some((board_id, board_name, card_id)) = board_link {
+        let label = winc_i18n::t!("agents-boards-back-to-board", name = board_name);
+        let shown = truncate_text(frame, font, &label, (clip.right() - x).clamp(0.0, 160.0));
+        let pw = frame.measure(font, &shown) + 14.0;
+        let pill = Rect::new(x, bar.y + (bar.h - 20.0) / 2.0, pw, 20.0);
+        let target = AgentTarget::OpenBoardCard {
+            board_id,
+            card_id: Some(card_id),
+        };
+        let hov = app.pointer.hover == Hover::Agent(target.key());
+        frame.rect_clipped(
+            pill,
+            6.0,
+            if hov { chrome.wash2 } else { chrome.wash },
+            clip,
+        );
+        crate::view::ui_text_small(
+            frame,
+            app,
+            pill.x + 7.0,
+            pill,
+            &shown,
+            if hov { p.text } else { p.text_muted },
+            clip,
+        );
+        app.hits.agents.push((pill, target));
+        let at = (pill.right() + 7.0, bar.y + bar.h / 2.0);
+        icons::chevron(frame, at, 6.5, Direction::Right, p.text_dim, clip);
+        x = pill.right() + 14.0;
+    }
+    if let Some(entry) = created.and_then(|ms| app.state.agents.session_entry(address, ms)) {
+        if entry.pinned && clip.right() - x > 52.0 {
+            icons::pin(frame, (x + 5.0, bar.y + bar.h / 2.0), p.accent, clip);
+            x += 16.0;
+        }
+        let remaining = entry.wake_ms.saturating_sub(now_ms());
+        let label = if remaining > 0 {
+            winc_i18n::t!("agents-list-remaining", count = remaining.div_ceil(60_000))
+        } else {
+            entry.group.clone()
+        };
+        if !label.is_empty() && clip.right() - x > 124.0 {
+            let shown = truncate_text(frame, font, &label, (clip.right() - x - 94.0).min(132.0));
+            x = crate::view::ui_text_small(frame, app, x, bar, &shown, p.accent, clip) + 10.0;
+        }
+    }
     let last = names.len().saturating_sub(1);
     for (i, name) in names.iter().enumerate() {
         if i > 0 {
@@ -126,11 +187,7 @@ fn draw_session(app: &mut App, frame: &mut Frame<'_>, bar: Rect, address: &str) 
             x += 16.0;
         }
         let shown = truncate_text(frame, font, name, (clip.right() - x).clamp(0.0, 220.0));
-        let color = if i == last {
-            p.text_muted
-        } else {
-            p.text_dim
-        };
+        let color = if i == last { p.text_muted } else { p.text_dim };
         x = crate::view::ui_text_small(frame, app, x, bar, &shown, color, clip);
     }
     let Some(state) = state else { return };

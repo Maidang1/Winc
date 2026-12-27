@@ -219,61 +219,50 @@ pub(crate) fn format_cites_and_body(cites: &[ChatCite], body: &str) -> String {
     parts.join("\n\n")
 }
 
-/// 拆分用户消息开头连续的 Markdown blockquote。
-///
-/// 返回 `(引用的各段文本, 剩余正文)`。若整条消息都是 `>` 且没有后续正文，
-/// 返回 `(Vec::new(), raw.to_owned())` 以免气泡正文为空。
+/// 输入框的批注是单行，允许两个引用块之间有一行批注。
+/// 一旦进入普通段落或代码块就不再提取引用，避免把正文里的 Markdown 当作卡片。
 pub(crate) fn split_user_cites(raw: &str) -> (Vec<String>, String) {
-    let lines: Vec<&str> = raw.split('\n').collect();
+    let (raw, _) = winc_agent::board::split_board_context(raw);
     let mut quotes = Vec::new();
-    let mut idx = 0;
-
-    // 跳过开头的空行。
-    while idx < lines.len() && lines[idx].trim().is_empty() {
-        idx += 1;
-    }
-
-    while idx < lines.len() {
-        let trimmed = lines[idx].trim_start();
-        if !trimmed.starts_with('>') {
-            break;
-        }
+    let mut notes = Vec::new();
+    let mut rest = raw.trim_start();
+    while rest.starts_with('>') {
         let mut block = Vec::new();
-        while idx < lines.len() {
-            let line = lines[idx].trim_start();
-            let Some(rest) = line.strip_prefix('>') else {
+        while let Some(line) = rest.strip_prefix('>') {
+            let (line, tail) = line.split_once('\n').unwrap_or((line, ""));
+            block.push(
+                line.strip_prefix(' ')
+                    .unwrap_or(line)
+                    .trim_end_matches('\r'),
+            );
+            rest = tail;
+        }
+        let quote = block.join("\n");
+        if !quote.trim().is_empty() {
+            quotes.push(quote.trim().to_owned());
+        }
+        rest = rest.trim_start();
+        if !rest.starts_with('>') {
+            if let Some((note, next)) = rest.split_once('\n')
+                && next.trim_start_matches('\r').starts_with('\n')
+                && next.trim_start().starts_with('>')
+                && !note.starts_with("```")
+                && !note.starts_with("~~~")
+            {
+                notes.push(note.trim_end());
+                rest = next.trim_start();
+            } else {
                 break;
-            };
-            let rest = rest.strip_prefix(' ').unwrap_or(rest);
-            block.push(rest);
-            idx += 1;
-        }
-        let text = block.join("\n").trim().to_owned();
-        if !text.is_empty() {
-            quotes.push(text);
-        }
-        // 跳过引用块后的空行，准备看下一段是不是连续的引用块。
-        let saved = idx;
-        while idx < lines.len() && lines[idx].trim().is_empty() {
-            idx += 1;
-        }
-        if idx < lines.len() && !lines[idx].trim_start().starts_with('>') {
-            break;
-        }
-        if idx == lines.len() {
-            idx = saved;
-            break;
+            }
         }
     }
-
-    if quotes.is_empty() {
+    if quotes.is_empty() || (notes.is_empty() && rest.is_empty()) {
         return (Vec::new(), raw.to_owned());
     }
-    let body = lines[idx..].join("\n").trim().to_owned();
-    if body.is_empty() {
-        return (Vec::new(), raw.to_owned());
+    if !rest.is_empty() {
+        notes.push(rest.trim_end());
     }
-    (quotes, body)
+    (quotes, notes.join("\n\n"))
 }
 
 /// 在目标消息的纯文本 `plain` 中定位被引用片段的字节范围。
@@ -459,6 +448,25 @@ mod tests {
             formatted,
             "> 第一行\n>\n> 第三行\n\n这里改一下\n\n> foo()\n\n整体也看看"
         );
+    }
+
+    #[test]
+    fn annotated_cites_roundtrip_and_preserve_body() {
+        for n in [1, 3, 4, MAX_CITES] {
+            let cards: Vec<_> = (0..n)
+                .map(|i| cite(i as u64, &format!("引用{i}"), &format!("批注{i}")))
+                .collect();
+            let (quotes, body) = split_user_cites(&format_cites_and_body(&cards, "请检查"));
+            assert_eq!(quotes.len(), n);
+            for (i, quote) in quotes.iter().enumerate() {
+                assert_eq!(quote, &format!("引用{i}"));
+                assert!(body.contains(&format!("批注{i}")));
+            }
+            assert!(body.ends_with("请检查"));
+        }
+        let (quotes, body) = split_user_cites("> first\n\nintro\nmore\n\n> internal");
+        assert_eq!(quotes, ["first"]);
+        assert_eq!(body, "intro\nmore\n\n> internal");
     }
 
     #[test]

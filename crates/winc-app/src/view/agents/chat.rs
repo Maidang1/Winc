@@ -4,11 +4,14 @@
 //! 正文、代码块、工具调用和输入框的左右边缘对齐在同一栏里。颜色取自工作台外壳的中性色，强调色只
 //! 用于链接和引用。
 
+mod children;
 mod composer;
 mod find;
+mod media;
 mod permissions;
 mod picker;
 mod rewind;
+mod schedule;
 mod steps;
 mod tasks;
 
@@ -104,6 +107,13 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) -> bool {
     let column = Rect::new(area.x + SIDE, area.y, width, area.h);
     if width > 60.0 && area.h > 120.0 {
         let top = composer::draw_composer(app, frame, column, &paint, &mut view);
+        let top = media::draw_editor(app, frame, column, &paint, &mut view, top);
+        let top = schedule::draw(app, frame, &paint, &view, column, top);
+        let top = if view.media.annotating() {
+            top
+        } else {
+            children::draw(app, frame, &paint, &mut view.children, column, top)
+        };
         let top = tasks::draw(app, frame, &paint, &mut view.tasks, column, top);
         let start = if let Some(f) = &mut view.find {
             find::draw(app, frame, &paint, f, area);
@@ -112,7 +122,20 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) -> bool {
             area.y
         };
         let list = Rect::new(area.x, start, area.w, (top - 4.0 - start).max(0.0));
-        draw_list(app, frame, list, column, &paint, &mut view);
+        // 时间轴在滚动条热区左侧，保留用户气泡右侧的点击空间。
+        let mut messages = column;
+        if column.w > 320.
+            && view
+                .rows
+                .iter()
+                .filter(|r| matches!(r.item.as_ref(), ChatItem::User(_)))
+                .take(3)
+                .count()
+                == 3
+        {
+            messages.w -= SCROLLBAR_HIT;
+        }
+        draw_list(app, frame, list, messages, &paint, &mut view);
         draw_selection_bar(app, frame, list, column, &paint, &view);
         if let Some(menu) = &mut view.picker {
             let anchor = app
@@ -280,6 +303,7 @@ fn draw_notice(
     let x = mark.right() + 10.0;
     let mut end = open.x;
     if blocked
+        && winc_agent::tree::is_local(paint.address)
         && bar.w > 320.
         && view.attached()
         && app
@@ -343,7 +367,7 @@ fn draw_list(
     let record = !app.frame.incremental.partial;
     if record {
         view.painted_rows.clear();
-        view.row_tops.clear();
+
         view.hover_rows.clear();
         view.settle_turn(paint.working);
         if view.find.as_ref().is_some_and(|f| f.dirty) {
@@ -364,21 +388,66 @@ fn draw_list(
         return;
     }
 
-    // 先得出每块的高度，再按滚动位置只画看得见的。
-    let all = blocks(&view.rows, paint.working, |key| view.open.contains(&key));
-    let mut places = Vec::with_capacity(all.len());
-    let mut y = 20.0 + if view.truncated { 32.0 } else { 0.0 };
-    let mut before = None;
-    for (at, block) in all.iter().enumerate() {
-        y += gap(view, before, block);
-        let h = block_height(app, frame, column.w, (&all, at), paint, view);
-        if record && let Block::Row(index) = *block {
-            view.row_tops.insert(row_key(view, index), (y, h));
-        }
-        places.push((y, h));
-        y += h;
-        before = Some(block);
-    }
+    let geometry = view
+        .geometry
+        .take()
+        .filter(|g| {
+            g.width == column.w
+                && g.font == app.fonts.ui
+                && g.working == paint.working
+                && g.open == view.open
+                && g.truncated == view.truncated
+                && g.local == view.media.local
+        })
+        .unwrap_or_else(|| {
+            // 先得出每块的高度，再按滚动位置只画看得见的。
+            view.row_tops.clear();
+            let mut turns = Vec::new();
+            let all = blocks(&view.rows, paint.working, |key| view.open.contains(&key));
+            let mut places = Vec::with_capacity(all.len());
+            let mut y = 20.0 + if view.truncated { 32.0 } else { 0.0 };
+            let mut before = None;
+            for (at, block) in all.iter().enumerate() {
+                y += gap(view, before, block);
+                let h = block_height(app, frame, column.w, (&all, at), paint, view);
+                {
+                    match block {
+                        Block::Row(index) => {
+                            let key = row_key(view, *index);
+                            if matches!(&*view.rows[*index].item, ChatItem::User(_)) {
+                                turns.push((key, y));
+                            }
+                            view.row_tops.insert(key, (y, h));
+                        }
+                        Block::Tools { range, .. } => {
+                            for index in range.clone() {
+                                view.row_tops.insert(row_key(view, index), (y, h));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                places.push((y, h));
+                y += h;
+                before = Some(block);
+            }
+
+            crate::app::agents::chat::ChatGeometry {
+                width: column.w,
+                font: app.fonts.ui,
+                working: paint.working,
+                open: view.open.clone(),
+                truncated: view.truncated,
+                local: view.media.local,
+                blocks: all,
+                places,
+                turns,
+                bottom: y,
+            }
+        });
+    let all = geometry.blocks.as_slice();
+    let places = &geometry.places;
+    let mut y = geometry.bottom;
     let room = bubble_room(column.w);
     let outgoing: Vec<_> = (view.outgoing.iter())
         .map(|out| {
@@ -445,9 +514,10 @@ fn draw_list(
             }
             divider(app, frame, row, t!("agents-chat-earlier"), paint, list);
         }
-        for (at, &(top, h)) in places.iter().enumerate() {
-            if origin + top + h < list.y || origin + top > list.bottom() {
-                continue;
+        let start = places.partition_point(|(top, h)| origin + top + h < list.y);
+        for (at, &(top, h)) in places.iter().enumerate().skip(start) {
+            if origin + top > list.bottom() {
+                break;
             }
             let rect = Rect::new(column.x, origin + top, column.w, h);
             let owner = match all[at] {
@@ -458,7 +528,7 @@ fn draw_list(
                 let key = row_key(view, index);
                 view.hover_rows.push((key, rect.intersect(list)));
             }
-            draw_block(app, frame, rect, list, (&all, at), paint, view);
+            draw_block(app, frame, rect, list, (all, at), paint, view);
         }
         let mut top = origin + sending;
         for (layout, caption) in &outgoing {
@@ -519,9 +589,91 @@ fn draw_list(
         let color = if hovered { p.text } else { p.text_muted };
         arrow(frame, center(at), false, color, list);
     }
+    if view.picker.is_none()
+        && view.permissions.dialog.is_none()
+        && let Some((_, url)) = &view.hover_link
+        && !url.is_empty()
+    {
+        let small = Font::ui(app.fonts.ui_small);
+        let max_w = (column.w * 0.72).max(120.0).min(column.w);
+        let shown = truncate_text(frame, small, url, (max_w - 20.0).max(0.0));
+        let pill_w = (frame.measure(small, &shown).ceil() + 20.0).min(max_w);
+        let pill = Rect::new(column.x, list.bottom() - 32.0, pill_w, 24.0);
+        raised(frame, paint, pill, 7.0, paint.chrome.line, list);
+        ui_text_small(frame, app, pill.x + 10.0, pill, &shown, p.text_muted, pill);
+    }
+    if geometry.turns.len() >= 3 && list.h > 144. && column.w > 300. && max > 0. {
+        turn_rail(app, frame, paint, view, list, &geometry.turns);
+    }
+    view.geometry = Some(geometry);
     if let Some(thumb) = scrollbar_thumb(list, view.scroll, view.content_h) {
         let look = app.scrollbar_look(ScrollArea::AgentChat, 0, view.scroll, Some(list));
         crate::view::draw_thumb(frame, p, thumb, look);
+    }
+}
+
+/// 窄轨道标记轮次，密集时均匀取样。顶部入口可检索所有已加载轮次。
+fn turn_rail(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    paint: &Paint<'_>,
+    view: &ChatView,
+    list: Rect,
+    turns: &[(usize, f32)],
+) {
+    let p = &paint.palette;
+    let count = turns.len().min(((list.h - 52.) / 13.) as usize).min(32);
+    let x = list.right() - SCROLLBAR_HIT - 16.;
+    let top = list.y + list.h * 0.5 - count as f32 * 6.5;
+    let heading = Rect::new(x, top - 21., 15., 20.);
+    let hover = button(app, heading, paint.target(ChatPart::Timeline));
+    for dy in [6., 10., 14.] {
+        frame.rect_clipped(
+            Rect::new(x + 2., heading.y + dy, 10., 1.3),
+            0.6,
+            if hover { p.accent } else { p.text_muted },
+            list,
+        );
+    }
+    let current = turns
+        .partition_point(|(_, y)| *y <= view.scroll + list.h * 0.35 + 1.)
+        .saturating_sub(1);
+    let selected = if view.stick {
+        count - 1
+    } else {
+        (current * (count - 1) + (turns.len() - 1) / 2) / (turns.len() - 1)
+    };
+    for i in 0..count {
+        let index = i * (turns.len() - 1) / (count - 1);
+        let key = turns[index].0;
+        let hit = Rect::new(x, top + i as f32 * 13., 15., 13.);
+        let hover = button(app, hit, paint.target(ChatPart::Turn(key)));
+        let w = if hover || i == selected { 11. } else { 6. };
+        frame.rect_clipped(
+            Rect::new(x + 13. - w, hit.y + 5., w, 2.),
+            1.,
+            if hover || i == selected {
+                p.accent
+            } else {
+                p.text_dim.alpha(0.55)
+            },
+            list,
+        );
+        if hover
+            && let Some(row) = view
+                .rows
+                .iter()
+                .find(|r| Arc::as_ptr(&r.item) as usize == key)
+            && let ChatItem::User(text) = row.item.as_ref()
+        {
+            let font = Font::ui(app.fonts.ui_small);
+            let preview = crate::app::agents::chat::composer::one_line_preview(text);
+            let label = truncate_text(frame, font, &preview, (list.w * 0.65).min(380.));
+            let width = frame.measure(font, &label) + 20.;
+            let pill = Rect::new(x - width - 5., hit.y - 7., width, 27.);
+            raised(frame, paint, pill, 7., paint.chrome.line, list);
+            ui_text_small(frame, app, pill.x + 10., pill, &label, p.text, pill);
+        }
     }
 }
 
@@ -613,8 +765,13 @@ fn row_key(view: &ChatView, index: usize) -> usize {
 }
 
 /// 折叠的用户消息中文字的高度；不折叠时为 `None`。
-fn folded_height(view: &ChatView, index: usize, layout: &CachedMdLayout) -> Option<f32> {
-    let line = Look::Chat.line();
+fn folded_height(
+    view: &ChatView,
+    index: usize,
+    layout: &CachedMdLayout,
+    font_size: f32,
+) -> Option<f32> {
+    let line = Look::Chat.line(font_size);
     (layout.height > line * FOLD_LINES.0).then(|| {
         if view.open.contains(&row_key(view, index)) {
             layout.height
@@ -634,8 +791,11 @@ fn ensure_layout(
 ) -> bool {
     let row = view.rows[index].clone();
     let (room, text) = match &*row.item {
-        ChatItem::User(text) => (bubble_room(width), text),
-        ChatItem::Assistant(text) | ChatItem::Thinking(text) => (width, text),
+        ChatItem::User(text) => (
+            bubble_room(width),
+            winc_agent::board::split_board_context(text).0,
+        ),
+        ChatItem::Assistant(text) | ChatItem::Thinking(text) => (width, text.as_str()),
         _ => return false,
     };
     let key = row_key(view, index);
@@ -680,6 +840,7 @@ fn block_height(
     if !ensure_layout(app, frame, width, index, view) {
         return TOOL_H;
     }
+    let cards_h = media::cards_height(view, index);
     let layout = &view.layouts[&key];
     if matches!(&*row.item, ChatItem::Thinking(_)) {
         return if view.open.contains(&key) {
@@ -699,18 +860,20 @@ fn block_height(
                 }
                 extra_h = quotes.len() as f32 * (CITE_CARD_H + CITE_CARD_GAP) + 2.0;
                 let body_layout = &view.body_layouts[&key];
-                folded_height(view, index, body_layout).map_or(body_layout.height, |h| h + ACTION_H)
+                folded_height(view, index, body_layout, app.fonts.ui)
+                    .map_or(body_layout.height, |h| h + ACTION_H)
             } else {
-                folded_height(view, index, layout).map_or(layout.height, |h| h + ACTION_H)
+                folded_height(view, index, layout, app.fonts.ui)
+                    .map_or(layout.height, |h| h + ACTION_H)
             }
         } else {
             layout.height
         };
         text_h + extra_h + BUBBLE.1 * 2.0 + ACTION_H
     } else if has_actions(view, all, at, paint) {
-        layout.height + 6.0 + ACTION_H
+        layout.height + cards_h + 6.0 + ACTION_H
     } else {
-        layout.height
+        layout.height + cards_h
     }
 }
 
@@ -900,10 +1063,11 @@ fn draw_block(
                     clip,
                     sel_range.clone(),
                     flash_range.clone(),
+                    None,
                 );
             });
             let layout_width = layout.width;
-            let folded = folded_height(view, index, layout).is_some();
+            let folded = folded_height(view, index, layout, app.fonts.ui).is_some();
             if record {
                 view.painted_rows.push(PaintedRow {
                     index,
@@ -931,7 +1095,12 @@ fn draw_block(
             let act_y = bubble.bottom() + 2.0;
             let rewind_rect = Rect::new(bubble.right() - 24.0, act_y, 24.0, 24.0);
             let edit_rect = Rect::new(rewind_rect.x - 26.0, act_y, 24.0, 24.0);
-            let reply_rect = Rect::new(edit_rect.x - 26.0, act_y, 24.0, 24.0);
+            let local = winc_agent::tree::is_local(paint.address);
+            let reply_rect = if local {
+                Rect::new(edit_rect.x - 26.0, act_y, 24.0, 24.0)
+            } else {
+                rewind_rect
+            };
             let copy_rect = Rect::new(reply_rect.x - 26.0, act_y, 24.0, 24.0);
             let copy_part = ChatPart::Copy(index);
             if view.hover_row != Some(key) && !view.copied(copy_part) {
@@ -941,7 +1110,10 @@ fn draw_block(
                     (reply_rect, ChatPart::Reply(index)),
                     (edit_rect, ChatPart::EditResend(index)),
                     (rewind_rect, ChatPart::OpenRewind(Some(index))),
-                ] {
+                ]
+                .into_iter()
+                .take(if local { 4 } else { 2 })
+                {
                     button(app, rect.intersect(list), paint.target(part));
                 }
                 return;
@@ -963,6 +1135,9 @@ fn draw_block(
                 list,
             );
             paint.reply_button(app, frame, reply_rect, index, list);
+            if !local {
+                return;
+            }
             let edit_hov = button(
                 app,
                 edit_rect.intersect(list),
@@ -996,6 +1171,11 @@ fn draw_block(
             let Some(layout) = view.layouts.get(&key) else {
                 return;
             };
+            let hovered_link = view
+                .hover_link
+                .as_ref()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, u)| u.as_str());
             draw_layout_highlighted(
                 app,
                 frame,
@@ -1004,6 +1184,7 @@ fn draw_block(
                 list,
                 sel_range,
                 flash_range,
+                hovered_link,
             );
             if record {
                 view.painted_rows.push(PaintedRow {
@@ -1021,13 +1202,24 @@ fn draw_block(
                     continue;
                 }
                 let part = ChatPart::CopyCode(index, n);
-                let copy = Rect::new(header.right() - 29.0, header.y + 3.0, 24.0, 24.0);
+                let copy = Rect::new(header.right() - 30.0, header.y + 4.0, 26.0, 26.0);
                 paint.copy_button(app, frame, copy, part, view.copied(part), list);
             }
+            let mut bottom = at.y + layout.height;
             if has_actions(view, all, block, paint) {
-                let below = (at.x, at.y + layout.height + 6.0);
+                let below = (at.x, bottom + 6.);
                 draw_reply_actions(app, frame, below, index, paint, view, list);
+                bottom += 6. + ACTION_H;
             }
+            media::draw_cards(
+                app,
+                frame,
+                Rect::new(at.x, bottom, at.w, 0.),
+                list,
+                paint,
+                view,
+                index,
+            );
         }
         ChatItem::Interrupted => {
             divider(app, frame, at, t!("agents-chat-interrupted"), paint, list);

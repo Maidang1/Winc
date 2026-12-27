@@ -545,6 +545,8 @@ pub enum Action {
     ShowDebugPanel,
     /// 打开或切到 Agent 看板标签。
     ShowAgents,
+    /// 打开或切到 AI 原生任务看板（Boards）。
+    OpenAgentBoards,
     /// 切换所有工作区的 Agent 总览。
     ShowAllWorkspaces,
     /// 依次跳到等待处理的 agent，等待最久的在前。

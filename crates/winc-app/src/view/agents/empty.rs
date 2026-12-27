@@ -3,6 +3,8 @@
 //! 全部图形均由 `cpui_render` 原生图元与已有图标缓存绘制，动画复用
 //! [`App::can_animate_agent_art`] 与 [`App::note_agent_spinner`] 的局部重绘预算。
 
+pub(super) mod board;
+
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::time::Instant;
 
@@ -114,20 +116,17 @@ fn key_rect(dock: Rect, index: usize) -> Rect {
 
 /// 推进空态动画状态；暂停时仅返回视觉快照而不改写持久相位。
 fn advance_art(
-    app: &mut App,
+    saved: &mut EmptyArt,
+    now: Option<Instant>,
     art: Rect,
     dock: Rect,
-    clip: Rect,
     count: usize,
     hovered_key: Option<usize>,
 ) -> (EmptyArt, usize, f32) {
     let count = count.clamp(1, MAX_KEYS);
     let key_center_rel =
         |i: usize| (dock.x - art.x) + DOCK_PAD + i as f32 * (KEY_SIZE + KEY_GAP) + KEY_SIZE / 2.0;
-    let now = app.can_animate_agent_art().then(Instant::now);
     if let Some(now) = now {
-        app.note_agent_spinner(art, clip);
-        let saved = &mut app.agents.empty_art;
         saved.cycle %= count;
         if let Some(prev) = saved.previous {
             // 切回视图时不补跑隐藏期间的动画。
@@ -165,7 +164,6 @@ fn advance_art(
         let stem_x = saved.stem_x.unwrap_or_else(|| key_center_rel(active));
         (*saved, active, stem_x)
     } else {
-        let saved = &mut app.agents.empty_art;
         saved.previous = None;
         let snapshot = *saved;
         let active = hovered_key.unwrap_or(snapshot.cycle % count);
@@ -193,7 +191,7 @@ fn draw_dock(
     dark: bool,
     scale: f32,
     dock: Rect,
-    keys: &[DockKey],
+    icons: impl Iterator<Item = Option<&'static str>>,
     hovered_key: Option<usize>,
     active_idx: usize,
     clip: Rect,
@@ -208,7 +206,7 @@ fn draw_dock(
     );
     let white = Color::hex(0xFF_FFFF);
     let black = Color::hex(0x00_0000);
-    for (i, key) in keys.iter().enumerate() {
+    for (i, kind) in icons.enumerate() {
         let base = key_rect(dock, i);
         let hot = hovered_key == Some(i);
         let ambient = hovered_key.is_none() && active_idx == i;
@@ -242,14 +240,14 @@ fn draw_dock(
             border,
             clip,
         );
-        let edge = icon_edge(key.icon, 18.0, 22.0);
+        let edge = icon_edge(kind, 18.0, 22.0);
         let icon = Rect::new(
             rect.x + (rect.w - edge) / 2.0,
             rect.y + (rect.h - edge) / 2.0,
             edge,
             edge,
         );
-        draw_icon(frame, key.icon, icon, scale, chrome.mute, clip);
+        draw_icon(frame, kind, icon, scale, chrome.mute, clip);
     }
 }
 
@@ -613,15 +611,19 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect, clip: Rect)
         }
         if frame.damaged(art) {
             let art_clip = clip.intersect(art);
+            let now = app.can_animate_agent_art().then(Instant::now);
+            if now.is_some() {
+                app.note_agent_spinner(art, clip);
+            }
             let (art_state, active_idx, stem_x_rel) =
-                advance_art(app, art, dock, clip, n, hovered_key);
+                advance_art(&mut app.agents.empty_art, now, art, dock, n, hovered_key);
             draw_dock(
                 frame,
                 chrome,
                 dark,
                 scale,
                 dock,
-                &keys,
+                keys.iter().map(|key| key.icon),
                 hovered_key,
                 active_idx,
                 art_clip,

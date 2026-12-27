@@ -88,6 +88,7 @@ impl App {
             Focus::AgentChat => self
                 .shown_chat_view_mut()
                 .map(crate::app::agents::chat::ChatView::active_field_mut),
+            Focus::AgentBoard => self.agents.board.active_field_mut(),
             Focus::LogBranchSearch => Some(&mut self.git.log.branch_filter),
             Focus::Dialog => self.overlays.form_dialog.as_mut().map(|d| match d.focus {
                 winc_layout::DialogPart::Second => &mut d.second,
@@ -158,6 +159,11 @@ impl App {
                 Focus::TreeFilter => self.tree_filter_changed(),
                 Focus::AgentQuery => self.agents.sidebar_scroll = 0.0,
                 Focus::AgentChat => self.refresh_chat_popup(),
+                Focus::AgentBoard => {
+                    if let Some(d) = &mut self.agents.board.dialog {
+                        d.error = None;
+                    }
+                }
                 Focus::LogBranchSearch => self.log_branch_search_changed(),
                 Focus::TerminalFind => self.terminal_find_changed(),
                 Focus::SettingsSearch => self.settings_search_changed(),

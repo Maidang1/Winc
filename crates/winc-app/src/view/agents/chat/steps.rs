@@ -210,7 +210,7 @@ pub(super) fn draw_tools(
             range: range.clone(),
             key,
         })
-        .filter(|_| paint.working);
+        .filter(|&i| paint.working || view.is_running_background_item(i));
     if range.len() == 1 {
         let live = running.is_some();
         return draw_tool(app, frame, at, range.start, live, paint, view, clip);

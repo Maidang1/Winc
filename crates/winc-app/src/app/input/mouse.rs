@@ -56,6 +56,10 @@ impl App {
     /// 左键按在关闭按钮上、或中键按在标签上之后，松开时鼠标仍在同一个标签上才关闭该标签；
     /// 左键按在窗口按钮上之后，松开时鼠标仍在同一个按钮上才执行该按钮。
     pub(in crate::app) fn on_mouse_up(&mut self, button: MouseButton) {
+        if self.release_sidebar_agent(button == MouseButton::Left) {
+            self.finish_press(button);
+            return;
+        }
         if self.pointer.drag == Drag::PageCanvas {
             return self.release_canvas(button);
         }
@@ -175,12 +179,15 @@ impl App {
             self.offer_selection_toolbar();
         }
         if button == MouseButton::Left && matches!(self.pointer.drag, Drag::AgentChatText) {
-            if let Some(view) = self.shown_chat_view_mut()
-                && view.selection.as_ref().is_some_and(|s| s.is_empty())
-            {
-                view.selection = None;
-            }
-            self.request_redraw();
+            self.finish_chat_text_press();
+        }
+        if button == MouseButton::Left
+            && let Drag::BoardCard { moving, .. } = self.pointer.drag
+        {
+            self.end_pointer_drag();
+            self.board_finish_drag(moving);
+            self.finish_press(button);
+            return;
         }
         // 拖动文字时放下的位置按拖动状态计算，在结束拖动之前取得；文档在拖动期间改变时不放下。
         self.end_stale_text_drag();

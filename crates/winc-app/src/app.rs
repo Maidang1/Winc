@@ -178,11 +178,27 @@ pub enum UserEvent {
     AgentCommandsProbed(Vec<agents::AgentLaunchItem>),
     /// 结束 agent 确认框的结果。
     AgentKillConfirmed(bool),
+    /// 后台 GitHub Issues 同步完成。
+    BoardIssuesSynced {
+        board_id: String,
+        repo: String,
+        result: Result<Vec<winc_agent::board::RemoteIssue>, String>,
+    },
+    /// 后台关闭关联 GitHub Issue 完成。
+    BoardIssueClosed {
+        card_id: String,
+        result: Result<(), String>,
+    },
     /// 对话输入框选择附件的打开面板已关闭。
-    ChatFilesPicked(String, Result<Vec<PathBuf>, Option<String>>),
+    ChatFilesPicked(
+        String,
+        std::sync::Arc<()>,
+        Result<Vec<PathBuf>, Option<String>>,
+    ),
     /// 粘贴到对话输入框的剪贴板图片已保存为文件并生成缩略图。
     ChatImageSaved(
         String,
+        std::sync::Arc<()>,
         Result<(PathBuf, Option<std::sync::Arc<winc_preview::image::Pixels>>), String>,
     ),
     /// 对话附件的图片缩略图已在后台解码完成。
@@ -747,6 +763,11 @@ enum Drag {
     TerminalSelect,
     /// 在聊天视图的消息中拖选文字。
     AgentChatText,
+    /// 在任务看板上拖动卡片（卡片编号存于 `agents.board.drag_card_id`）。
+    BoardCard {
+        start: (f32, f32),
+        moving: bool,
+    },
     /// 终端中的程序启用了鼠标上报：按住参数所示的按键拖动，松开时上报。
     TerminalMouse(winc_pty::input::Button),
     /// 拖动编辑区与终端面板之间的间距：按下时的坐标与面板当时的尺寸。

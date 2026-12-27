@@ -392,6 +392,7 @@ impl App {
             | Focus::TreeFilter
             | Focus::AgentQuery
             | Focus::AgentChat => true,
+            Focus::AgentBoard => self.agents.board.has_active_field(),
             _ => false,
         }
     }

@@ -445,7 +445,13 @@ fn step_kind(kind: i64, payload: &[u8]) -> Option<StepKind> {
                 tokens: None,
             }
         }
-        132 => StepKind::Result { failed: false },
+        132 => StepKind::Result {
+            failed: false,
+            running: false,
+            background: None,
+            output: String::new(),
+            exit_code: None,
+        },
         17 => {
             let error = field(field(field(payload, 24)?, 3)?, 1)?;
             StepKind::Error(one_line(&string(error)))

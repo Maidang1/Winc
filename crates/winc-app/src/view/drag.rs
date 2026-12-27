@@ -22,13 +22,23 @@ pub(super) fn draw_file_drop(app: &App, frame: &mut Frame<'_>) {
             frame.rect_clipped(area, RADIUS_ROW, app.palette.drop_target, area);
             return;
         }
-        Some(DropZone::AgentChat(_)) => {
+        Some(DropZone::AgentChat(address)) => {
+            let Some(editor) = app
+                .find_agent_document(address)
+                .and_then(|id| app.editor_terminal_pane(id))
+                .map(|p| p.editor)
+            else {
+                return;
+            };
             let area = app
-                .shown_chat_view()
+                .agents
+                .chat
+                .views
+                .get(address)
                 .map(|v| v.composer_rect)
                 .filter(|r| r.w > 0.0 && r.h > 0.0)
-                .unwrap_or(app.layout.editor);
-            frame.rect_clipped(area, 14.0, app.palette.drop_target, app.layout.editor);
+                .unwrap_or(editor);
+            frame.rect_clipped(area, 14.0, app.palette.drop_target, editor);
             return;
         }
         Some(DropZone::Tree(_)) | None => return,
@@ -78,6 +88,11 @@ pub(super) fn draw_commit_drag(app: &App, frame: &mut Frame<'_>) {
 
 /// 绘制拖出标签栏的标签跟随鼠标的小卡片，样式同拖动文件树条目时的卡片。
 pub(super) fn draw_tab_drag(app: &App, frame: &mut Frame<'_>) {
+    if let Some(address) = &app.agents.dragged_agent {
+        let (card, x, cy) = draw_move_card(app, frame, address);
+        icons::terminal(frame, (x + 6.0, cy), app.palette.text_muted, card);
+        return;
+    }
     let docs = app.tabs_dragged_out();
     let Some(doc) = docs.first().and_then(|id| app.editor.document(*id)) else {
         return;

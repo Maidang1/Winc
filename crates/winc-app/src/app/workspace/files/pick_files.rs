@@ -133,6 +133,15 @@ impl App {
         let Some(proxy) = self.link.proxy.clone() else {
             return false;
         };
+        let Some(token) = self
+            .agents
+            .chat
+            .views
+            .get(&address)
+            .map(|v| v.composer_token.clone())
+        else {
+            return false;
+        };
         let title = t!("agents-chat-attach-title").to_owned();
 
         #[cfg(target_os = "macos")]
@@ -148,7 +157,11 @@ impl App {
                 multiple: true,
             };
             let shown = show_panel_many(&window, panel, move |paths| {
-                let _ = proxy.send_event(UserEvent::ChatFilesPicked(address.clone(), Ok(paths)));
+                let _ = proxy.send_event(UserEvent::ChatFilesPicked(
+                    address.clone(),
+                    token.clone(),
+                    Ok(paths),
+                ));
             });
             self.dialog_shown(shown)
         }
@@ -168,7 +181,7 @@ impl App {
             let (parent_handle, guard) = ParentWindow::prepare(self.window.handle.as_deref());
             self.window.file_dialog = Some(guard);
             crate::portal::choose_many(choose, true, &title, parent_handle, move |result| {
-                let _ = proxy.send_event(UserEvent::ChatFilesPicked(address, result));
+                let _ = proxy.send_event(UserEvent::ChatFilesPicked(address, token, result));
             });
             true
         }
@@ -193,6 +206,7 @@ impl App {
                 drop(owner);
                 let _ = proxy.send_event(UserEvent::ChatFilesPicked(
                     address,
+                    token,
                     Ok(paths.unwrap_or_default()),
                 ));
             });
@@ -213,6 +227,7 @@ impl App {
     pub(in crate::app) fn chat_files_picked(
         &mut self,
         address: &str,
+        token: &std::sync::Arc<()>,
         result: Result<Vec<PathBuf>, Option<String>>,
     ) {
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -224,7 +239,17 @@ impl App {
             crate::windows::restore_after_file_dialog(window);
         }
         match result {
-            Ok(paths) if !paths.is_empty() => self.attach_chat_paths(address, paths),
+            Ok(paths)
+                if !paths.is_empty()
+                    && self
+                        .agents
+                        .chat
+                        .views
+                        .get(address)
+                        .is_some_and(|v| std::sync::Arc::ptr_eq(&v.composer_token, token)) =>
+            {
+                self.attach_chat_paths(address, paths)
+            }
             Err(Some(error)) => {
                 self.notify(
                     NoticeKind::Error,

@@ -701,7 +701,8 @@ impl ActiveRewindJob {
                 view.field.set_text(&self.text);
                 view.field.set_caret(self.text.len(), false);
             }
-            app.agents.chat.next = None;
+            view.job = None;
+            view.next = None;
             if direct {
                 app.open_agent(&self.destination);
                 app.set_agent_chat(&self.destination, true);

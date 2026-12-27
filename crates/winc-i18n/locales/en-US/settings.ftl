@@ -673,6 +673,8 @@ settings-theme-used-when-light = This theme is used when the system appearance i
 
 settings-theme-name-winc-day = Noel Daylight
 settings-theme-name-winc-paper = Noel Rice Paper
+settings-theme-name-winc-silk = Noel White Silk
+settings-theme-name-winc-shoal = Noel Shoal
 settings-theme-name-sky = Clear Sky
 settings-theme-name-paper = Plain Paper
 settings-theme-name-vermilion = Vermilion
@@ -681,6 +683,8 @@ settings-theme-name-veil-snow = Snow Veil
 settings-theme-name-veil-linen = Linen Veil
 settings-theme-name-winc-night = Noel Night Flight
 settings-theme-name-winc-slate = Noel Distant Hills
+settings-theme-name-winc-onyx = Noel Onyx Silk
+settings-theme-name-winc-undertow = Noel Undertow
 settings-theme-name-ink = Ink Blue
 settings-theme-name-ember = Ember
 settings-theme-name-midnight = Midnight

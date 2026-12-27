@@ -200,14 +200,17 @@ pub(super) fn terminal_command(agent: ChatAgent, command: &str) -> bool {
         }
 }
 
-pub(super) fn commands(agent: ChatAgent) -> Vec<super::picker::Entry> {
+pub(super) fn commands(
+    agent: ChatAgent,
+    custom: &super::commands::Commands,
+) -> Vec<super::picker::Entry> {
     use super::picker::{Action, Entry, Kind};
     let presets: &[&str] = if agent == ChatAgent::Claude {
         &["loop 10m", "loop 30m", "loop 1h"]
     } else {
         &[]
     };
-    slash_names(agent)
+    let mut rows: Vec<Entry> = slash_names(agent)
         .chain(presets.iter().copied())
         .map(|name| {
             let title = format!("/{name}");
@@ -227,7 +230,20 @@ pub(super) fn commands(agent: ChatAgent) -> Vec<super::picker::Entry> {
                 action,
             }
         })
-        .collect()
+        .collect();
+    for (name, detail) in custom {
+        if slash_names(agent).any(|n| n == name) {
+            continue;
+        }
+        rows.push(Entry {
+            title: format!("/{name}"),
+            id: String::new(),
+            detail: detail.clone(),
+            checked: false,
+            action: Action::Prefix(format!("/{name} ")),
+        });
+    }
+    rows
 }
 
 /// 从文件解码并生成适配 [`THUMB_MAX`] 的缩略图。
@@ -426,7 +442,7 @@ pub(super) fn format_outgoing_payload(
 }
 
 /// 返回用户消息的简短预览，用于历史浮窗。
-pub(super) fn one_line_preview(text: &str) -> String {
+pub(crate) fn one_line_preview(text: &str) -> String {
     let line = text
         .lines()
         .map(str::trim)
@@ -578,6 +594,7 @@ impl App {
             return true;
         }
         view.saving_images += 1;
+        let token = view.composer_token.clone();
         self.request_redraw();
         let task = move || {
             let dir = crate::app::terminal::local_paste::paste_dir();
@@ -589,7 +606,7 @@ impl App {
         match self.link.proxy.clone() {
             Some(proxy) => {
                 winc_editor::background::spawn_blocking(move || {
-                    let _ = proxy.send_event(UserEvent::ChatImageSaved(address, task()));
+                    let _ = proxy.send_event(UserEvent::ChatImageSaved(address, token, task()));
                 });
             }
             None => {
@@ -664,6 +681,9 @@ impl App {
         };
         if text.starts_with('/') && !text.chars().any(char::is_whitespace) {
             let query = text.to_ascii_lowercase();
+            if query == "/" && !self.agents.chat.views[&address].popup.is_open() {
+                self.load_chat_catalog(&address, true);
+            }
             let items = self.slash_items(agent, &query);
             if let Some(view) = self.agents.chat.views.get_mut(&address) {
                 if items.is_empty() {
@@ -676,7 +696,9 @@ impl App {
             }
             return;
         }
-        if let Some((start, end, query)) = active_mention(&text, caret) {
+        if winc_agent::tree::is_local(&address)
+            && let Some((start, end, query)) = active_mention(&text, caret)
+        {
             let query = query.to_owned();
             let sigil = text.as_bytes()[start];
             let names = &self.agents.chat.views[&address].catalog.mentions;
@@ -707,12 +729,20 @@ impl App {
 
     fn slash_items(&self, agent: ChatAgent, query: &str) -> Vec<PopupItem> {
         let q = query.trim_start_matches('/');
+        let custom = self
+            .shown_chat_view()
+            .into_iter()
+            .flat_map(|v| &v.catalog.commands)
+            .filter(|(name, _)| !slash_names(agent).any(|n| n == name.as_str()))
+            .map(|(name, detail)| (name.as_str(), detail.as_str()));
         let mut hits: Vec<_> = slash_names(agent)
-            .filter_map(|name| {
-                let desc = description(name);
-                let rank = if name.starts_with(q) {
+            .map(|name| (name, description(name)))
+            .chain(custom)
+            .filter_map(|(name, desc)| {
+                let lower = name.to_lowercase();
+                let rank = if lower.starts_with(q) {
                     0
-                } else if name.contains(q) {
+                } else if lower.contains(q) {
                     1
                 } else if desc.to_lowercase().contains(q) {
                     2
@@ -827,6 +857,11 @@ impl App {
         if matches!(view.rows.last().map(|r| &*r.item), Some(ChatItem::Error(_))) {
             let text = t!("agents-suggest-fix-error");
             push(text, text);
+        }
+        if let Some(ChatItem::Assistant(text)) = view.rows.last().map(|row| &*row.item) {
+            for suggestion in super::media::reply_suggestions(text) {
+                push(&suggestion.label, &suggestion.prompt);
+            }
         }
         if view
             .meta

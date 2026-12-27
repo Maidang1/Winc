@@ -244,7 +244,10 @@ impl App {
                 MenuCommand::ChatOpenTerminal
                 | MenuCommand::ChatCompact
                 | MenuCommand::ChatShowRewind
-                    if self.shown_chat().is_some_and(|(_, a)| a == addr) =>
+                    if self
+                        .find_agent_document(&addr)
+                        .and_then(|id| self.chat_address(id))
+                        .is_some() =>
                 {
                     if command == MenuCommand::ChatShowRewind {
                         self.open_chat_rewind(&addr, None);
@@ -255,6 +258,19 @@ impl App {
                 MenuCommand::AgentChanges => {
                     self.open_agent_changes(&addr);
                 }
+                MenuCommand::AgentHistory => self.open_agent_history(&addr),
+                MenuCommand::AgentArchive => self.archive_agent(&addr),
+                MenuCommand::AgentSplit => self.split_agent(&addr),
+                MenuCommand::AgentTimeline => {
+                    self.toggle_chat_picker(&addr, crate::app::agents::chat::picker::Kind::Timeline)
+                }
+                MenuCommand::AgentPin
+                | MenuCommand::AgentUnpin
+                | MenuCommand::AgentSetGroup
+                | MenuCommand::AgentClearGroup
+                | MenuCommand::AgentSnooze
+                | MenuCommand::AgentWake
+                | MenuCommand::AgentNextUnread => self.run_agent_list_command(&addr, command),
                 MenuCommand::AgentCopyAddress => self.set_clipboard(addr, false),
                 MenuCommand::AgentInterrupt => self.interrupt_agent(&addr),
                 MenuCommand::AgentKill => self.ask_kill_agent(&addr),

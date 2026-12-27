@@ -342,6 +342,16 @@ impl App {
         let group = self.ensure_terminal_panel_group();
         let size = self.expected_agent_terminal_size();
         let t = &mut self.terminal;
+        // helper 启动期间重复点击或拖放同一地址，只更新落点。
+        if let Some(index) = t
+            .want_attach
+            .iter()
+            .position(|a| a.as_ref() == Some(&address))
+            && let Some(Some(pending)) = t.want_editor.get_mut(index)
+        {
+            *pending = (drop, size);
+            return;
+        }
         t.want_shells.resize(t.want.len(), None);
         t.want_shells.push(None);
         t.want_attach.resize(t.want.len(), None);
@@ -400,7 +410,7 @@ impl App {
     }
 
     /// 查找已连接 agent `address` 的编辑器终端文档标识。
-    pub(in crate::app) fn find_agent_document(&self, address: &str) -> Option<DocumentId> {
+    pub(crate) fn find_agent_document(&self, address: &str) -> Option<DocumentId> {
         for at in 0..self.terminal.group_count() {
             let Some(doc_id) = self.terminal.editor_at(at) else {
                 continue;
@@ -452,7 +462,14 @@ impl App {
         });
         let Some(tab) = tab else { return };
         self.make_room_for_editor();
+        let previous = self.editor.active().map(|doc| doc.id);
         let index = self.editor.new_terminal(tab.label());
+        // 异步建好后临时插在前台。移走时应恢复原来看的标签，而非标签栏最后一项。
+        if let Some(previous) = previous
+            && !matches!(drop, TabDrop::Into { pane, .. } if pane == self.editor.panes.focused)
+        {
+            self.editor.set_tab_opener(previous);
+        }
         let document = self.editor.documents[index].id;
         if self.terminal.groups.is_empty() {
             self.terminal.groups.push(TermGroup::empty(1.0));
@@ -464,8 +481,21 @@ impl App {
             ..TermGroup::empty(1.0)
         });
         self.sync_terminal_editor_titles();
-        self.place_terminal_editor_document(document, drop);
         let address = self.agent_address_for_doc(document).map(str::to_owned);
+        // 等待 attach 时原目标可能已关闭。仍保留并排意图，避免覆盖当前会话。
+        let drop = match drop {
+            TabDrop::Split { pane, axis, before }
+                if address.is_some() && !self.editor.panes.tree.contains(pane) =>
+            {
+                TabDrop::Split {
+                    pane: self.editor.panes.focused,
+                    axis,
+                    before,
+                }
+            }
+            _ => drop,
+        };
+        self.place_terminal_editor_document(document, drop);
         if let Some(address) = &address {
             self.retire_other_sessions(address);
         }
@@ -665,9 +695,10 @@ impl App {
         documents: &[DocumentId],
     ) -> Option<(GroupDrop, Rect)> {
         if documents.is_empty()
-            || !documents
-                .iter()
-                .all(|id| self.editor.document(*id).is_some_and(|doc| doc.terminal))
+            || !documents.iter().all(|id| {
+                self.editor.document(*id).is_some_and(|doc| doc.terminal)
+                    && !self.is_session_doc(*id)
+            })
         {
             return None;
         }
@@ -678,9 +709,10 @@ impl App {
     pub(in crate::app) fn reveal_terminal_drag_panel(&mut self, documents: &[DocumentId]) {
         if self.terminal.primary.open
             || documents.is_empty()
-            || !documents
-                .iter()
-                .all(|id| self.editor.document(*id).is_some_and(|doc| doc.terminal))
+            || !documents.iter().all(|id| {
+                self.editor.document(*id).is_some_and(|doc| doc.terminal)
+                    && !self.is_session_doc(*id)
+            })
         {
             return;
         }

@@ -11,6 +11,8 @@ pub enum Focus {
     AgentQuery,
     /// 会话聊天视图的输入框。
     AgentChat,
+    /// 任务看板（Boards）标签。
+    AgentBoard,
     /// 查找条的查找输入。
     Search,
     /// 查找条第二行的替换输入。

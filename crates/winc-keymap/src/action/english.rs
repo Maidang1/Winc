@@ -360,6 +360,7 @@ impl Action {
             ToggleBreakpoint => "Toggle Breakpoint",
             ShowDebugPanel => "Show Debug Panel",
             ShowAgents => "Show Agent Board",
+            OpenAgentBoards => "Open Agent Boards",
             ShowAllWorkspaces => "Show All Workspaces",
             ToggleAgentChat => "Toggle Agent Chat and Terminal",
             NextWaitingAgent => "Next Waiting Agent",

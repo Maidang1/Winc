@@ -7,18 +7,23 @@ use std::ops::Range;
 
 use cpui_render::{Color, Font, FontWeight, Frame, Rect};
 use unicode_segmentation::UnicodeSegmentation;
-use winc_preview::markdown::{Block, IMAGE_MARK, Inline, Markdown, Style};
+use winc_i18n::t;
+use winc_preview::markdown::{Alert, Align, Block, IMAGE_MARK, Inline, Markdown, Style};
 use winc_syntax::TokenKind;
 
 use super::ui_baseline;
 use crate::app::App;
 use crate::field::class_of;
+use crate::icons;
 use winc_theme::*;
 
-/// 行内代码底色左右多出的宽度。
-const CODE_PAD: f32 = 4.0;
+/// 行内代码底色左右多出的宽度（紧凑 / 聊天）。
+const CODE_PAD_COMPACT: f32 = 4.0;
+const CODE_PAD_CHAT: f32 = 5.0;
+/// 聊天视图中行内代码与相邻非空白字符之间的外留白。
+const CODE_OUTER_GAP: f32 = 1.5;
 /// 聊天视图中代码块标题行的高度。
-pub(crate) const CODE_HEADER: f32 = 30.0;
+pub(crate) const CODE_HEADER: f32 = 34.0;
 /// 超过这个字节数的代码块不着色。
 const HIGHLIGHT_LIMIT: usize = 64 * 1024;
 
@@ -32,11 +37,11 @@ pub(crate) enum Look {
 }
 
 impl Look {
-    /// 正文行高。
-    pub(crate) fn line(self) -> f32 {
+    /// 正文行高，按字号等比缩放并取整到整像素。
+    pub(crate) fn line(self, size: f32) -> f32 {
         match self {
-            Self::Compact => 20.0,
-            Self::Chat => 22.0,
+            Self::Compact => (size * 1.54).round().max(16.0),
+            Self::Chat => (size * 1.68).round().max(18.0),
         }
     }
 }
@@ -300,6 +305,12 @@ pub(crate) struct CachedMdLayout {
     pub(crate) width: f32,
     /// 带标题行的代码块：标题行的位置和代码原文。
     pub(crate) codes: Vec<(Rect, String)>,
+    /// 行内链接的命中矩形与目标地址（相对布局左上角）。
+    pub(crate) links: Vec<(Rect, String)>,
+    /// 供下划线项引用的去重链接地址列表。
+    link_urls: Vec<String>,
+    /// 是否按聊天视图样式绘制（影响链接默认淡下划线等细节）。
+    chat: bool,
     items: Vec<MdItem>,
     /// 字符级命中测试表与按阅读顺序拼接的纯文本。
     pub(crate) text_map: MdTextMap,
@@ -309,19 +320,31 @@ pub(crate) struct CachedMdLayout {
 enum MdTone {
     Primary,
     Muted,
-    Dim,
     Link,
+    Alert(Alert),
     Token(TokenKind),
 }
 
 #[derive(Debug, Clone, Copy)]
 enum MdFill {
     GroupBg,
-    Hover,
+    CodeHeader,
+    InlineCode,
+    QuoteBg,
+    QuoteBar,
+    AlertBg(Alert),
+    AlertBar(Alert),
+    TableHead,
+    TableStripe,
+    Mark,
     Separator,
+    ChromeLine,
     AccentBar,
-    /// 删除线。
-    Strike,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum MdBorder {
+    ChromeLine,
 }
 
 #[derive(Debug)]
@@ -339,7 +362,64 @@ enum MdItem {
         radius: [f32; 4],
         fill: MdFill,
     },
-    Border(Rect, f32),
+    Border(Rect, f32, MdBorder),
+    AlertIcon {
+        center: (f32, f32),
+        alert: Alert,
+    },
+    DetailsChevron {
+        center: (f32, f32),
+    },
+    Checkbox {
+        rect: Rect,
+        checked: bool,
+    },
+    Strike(Rect),
+    Underline {
+        rect: Rect,
+        baseline: f32,
+        link_url: Option<usize>,
+    },
+}
+
+fn alert_color(dark: bool, alert: Alert) -> Color {
+    let (light, night) = match alert {
+        Alert::Note => (0x0969da, 0x4493f8),
+        Alert::Tip => (0x1a7f37, 0x3fb950),
+        Alert::Important => (0x8250df, 0xab7df8),
+        Alert::Warning => (0x8a5a00, 0xd29922),
+        Alert::Caution => (0xd1242f, 0xf85149),
+    };
+    Color::hex(if dark { night } else { light })
+}
+
+fn blend_over(fg: Color, bg: Color) -> Color {
+    let a = fg.a;
+    Color {
+        r: bg.r + (fg.r - bg.r) * a,
+        g: bg.g + (fg.g - bg.g) * a,
+        b: bg.b + (fg.b - bg.b) * a,
+        a: 1.0,
+    }
+}
+
+/// 保证链接色在编辑器底色与行内代码底色上都达到 WCAG AA 4.5:1。
+///
+/// 优先原样返回主题的 `accent`，仅在对比度不足时朝黑/白方向最小幅调整明度以保留色相。
+fn link_color(p: &Palette) -> Color {
+    let inline_bg = blend_over(p.text.alpha(if p.dark { 0.09 } else { 0.055 }), p.editor_bg);
+    let c = readable(p.accent, p.editor_bg, 4.5);
+    readable(c, inline_bg, 4.5)
+}
+
+fn alert_title(alert: Alert) -> &'static str {
+    match alert {
+        Alert::Note => t!("menu-md-block-callout-note"),
+        Alert::Tip => t!("menu-md-block-callout-tip"),
+        Alert::Important => t!("menu-md-block-callout-important"),
+        Alert::Warning => t!("menu-md-block-callout-warning"),
+        Alert::Caution => t!("menu-md-block-callout-caution"),
+    }
 }
 
 impl CachedMdLayout {
@@ -348,9 +428,18 @@ impl CachedMdLayout {
         self.room == room_key(room) && self.font_bits == font.to_bits()
     }
 
-    /// 排版后的纯文本（不含代码块语言标题和列表圆点标记）。
+    /// 排版后的纯文本（不含代码块语言标题、提示块标题和列表圆点标记）。
     pub(crate) fn plain_text(&self) -> &str {
         &self.text_map.plain
+    }
+
+    /// 局部坐标 `(lx, ly)` 处命中的行内链接地址。
+    pub(crate) fn link_at(&self, lx: f32, ly: f32) -> Option<&str> {
+        self.links
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.contains(lx, ly))
+            .map(|(_, url)| url.as_str())
     }
 
     /// 局部坐标 `(lx, ly)` 最近的 UTF-8 字节偏移。
@@ -402,17 +491,32 @@ pub(crate) fn layout_document(
         look,
         out: Vec::new(),
         codes: Vec::new(),
+        links: Vec::new(),
+        link_urls: Vec::new(),
         text_map: MdTextMap::default(),
+        list_depth: 0,
+        quote_muted: false,
     };
     let mut height = layouter.blocks(0.0, 0.0, room, &doc.blocks, true);
-    let (items, codes, text_map) = (layouter.out, layouter.codes, layouter.text_map);
+    let (items, codes, links, link_urls, text_map) = (
+        layouter.out,
+        layouter.codes,
+        layouter.links,
+        layouter.link_urls,
+        layouter.text_map,
+    );
     // 聊天视图自己安排各项的间距，去掉最后一段之后的空白。
     if look == Look::Chat {
         height = (items.iter())
             .map(|item| match item {
-                MdItem::Text { rect, .. } | MdItem::Rect { rect, .. } | MdItem::Border(rect, _) => {
-                    rect.bottom()
-                }
+                MdItem::Text { rect, .. }
+                | MdItem::Rect { rect, .. }
+                | MdItem::Border(rect, ..)
+                | MdItem::Checkbox { rect, .. }
+                | MdItem::Strike(rect)
+                | MdItem::Underline { rect, .. } => rect.bottom(),
+                MdItem::AlertIcon { center, .. } => center.1 + 7.0,
+                MdItem::DetailsChevron { center } => center.1 + 6.0,
             })
             .fold(0.0, f32::max);
     }
@@ -423,6 +527,9 @@ pub(crate) fn layout_document(
         height,
         width: room,
         codes,
+        links,
+        link_urls,
+        chat: look == Look::Chat,
         items,
         text_map,
     }
@@ -437,7 +544,7 @@ pub(crate) fn layout_plain(
 ) -> CachedMdLayout {
     let size = app.fonts.ui;
     let font = Font::ui(size);
-    let line_h = Look::Chat.line();
+    let line_h = Look::Chat.line(size);
     let mut items = Vec::new();
     let mut text_map = MdTextMap::default();
     let (mut y, mut width) = (0.0, 0.0_f32);
@@ -478,6 +585,9 @@ pub(crate) fn layout_plain(
         height: y,
         width: width.ceil().min(room),
         codes: Vec::new(),
+        links: Vec::new(),
+        link_urls: Vec::new(),
+        chat: false,
         items,
         text_map,
     }
@@ -491,10 +601,11 @@ pub(crate) fn draw_layout(
     cached: &CachedMdLayout,
     clip: Rect,
 ) {
-    draw_layout_highlighted(app, frame, origin, cached, clip, None, None);
+    draw_layout_highlighted(app, frame, origin, cached, clip, None, None, None);
 }
 
-/// 把排好的版画在 `(x, y)` 处，可选绘制选区底色与引用跳转闪烁高亮（位于底色之上、文字之下）。
+/// 把排好的版画在 `(x, y)` 处，可选绘制选区底色、引用跳转闪烁高亮和悬停链接下划线。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_layout_highlighted(
     app: &App,
     frame: &mut Frame<'_>,
@@ -503,8 +614,11 @@ pub(crate) fn draw_layout_highlighted(
     clip: Rect,
     selection: Option<Range<usize>>,
     flash: Option<(Range<usize>, f32)>,
+    hovered_link: Option<&str>,
 ) {
     let p = &*app.palette;
+    let chrome = super::agents::shell::WorkbenchChrome::of(p);
+    let link = link_color(p);
     let at = |r: &Rect| Rect::new(x + r.x, y + r.y, r.w, r.h);
     let hidden = |r: Rect| r.bottom() < clip.y || r.y > clip.bottom();
     for item in &cached.items {
@@ -516,20 +630,33 @@ pub(crate) fn draw_layout_highlighted(
                 }
                 let color = match fill {
                     MdFill::GroupBg => p.group_bg,
-                    MdFill::Hover => p.hover,
+                    MdFill::CodeHeader => p.text.alpha(if p.dark { 0.04 } else { 0.028 }),
+                    MdFill::InlineCode => p.text.alpha(if p.dark { 0.09 } else { 0.055 }),
+                    MdFill::QuoteBg => p.text.alpha(if p.dark { 0.032 } else { 0.025 }),
+                    MdFill::QuoteBar => p.text.alpha(if p.dark { 0.24 } else { 0.20 }),
+                    MdFill::AlertBg(alert) => {
+                        alert_color(p.dark, *alert).alpha(if p.dark { 0.10 } else { 0.065 })
+                    }
+                    MdFill::AlertBar(alert) => alert_color(p.dark, *alert),
+                    MdFill::TableHead => chrome.wash,
+                    MdFill::TableStripe => p.text.alpha(if p.dark { 0.022 } else { 0.016 }),
+                    MdFill::Mark => p.warning.alpha(if p.dark { 0.26 } else { 0.22 }),
                     MdFill::Separator => p.separator,
+                    MdFill::ChromeLine => chrome.line,
                     MdFill::AccentBar => p.accent.alpha(0.45),
-                    MdFill::Strike => p.text_muted,
                 };
                 frame.rect_clipped(rect, *radius, color, clip);
             }
-            MdItem::Border(rect, radius) => {
+            MdItem::Border(rect, radius, kind) => {
                 let rect = at(rect);
                 if !hidden(rect) {
-                    super::agents::draw_rounded_border(frame, rect, *radius, p.separator, clip);
+                    let color = match kind {
+                        MdBorder::ChromeLine => chrome.line,
+                    };
+                    super::agents::draw_rounded_border(frame, rect, *radius, color, clip);
                 }
             }
-            MdItem::Text { .. } => {}
+            _ => {}
         }
     }
     if let Some((range, alpha)) = flash
@@ -552,30 +679,104 @@ pub(crate) fn draw_layout_highlighted(
         }
     }
     for item in &cached.items {
-        if let MdItem::Text {
-            rect,
-            font,
-            baseline,
-            tone,
-            text,
-        } = item
-        {
-            let rect = at(rect);
-            if hidden(rect) {
-                continue;
+        match item {
+            MdItem::Text {
+                rect,
+                font,
+                baseline,
+                tone,
+                text,
+            } => {
+                let rect = at(rect);
+                if hidden(rect) {
+                    continue;
+                }
+                let color: Color = match tone {
+                    MdTone::Primary => p.text,
+                    MdTone::Muted => p.text_muted,
+                    MdTone::Link => link,
+                    MdTone::Alert(alert) => alert_color(p.dark, *alert),
+                    MdTone::Token(kind) => p.token(*kind),
+                };
+                let baseline = match baseline {
+                    Some(size) => ui_baseline(app, rect, *size),
+                    None => rect.y + (rect.h + font.size * 0.72) / 2.0,
+                };
+                frame.text(*font, (rect.x, baseline), text, color, clip);
             }
-            let color: Color = match tone {
-                MdTone::Primary => p.text,
-                MdTone::Muted => p.text_muted,
-                MdTone::Dim => p.text_dim,
-                MdTone::Link => p.accent,
-                MdTone::Token(kind) => p.token(*kind),
-            };
-            let baseline = match baseline {
-                Some(size) => ui_baseline(app, rect, *size),
-                None => rect.y + (rect.h + font.size * 0.72) / 2.0,
-            };
-            frame.text(*font, (rect.x, baseline), text, color, clip);
+            MdItem::AlertIcon { center, alert } => {
+                let c = (x + center.0, y + center.1);
+                if c.1 + 9.0 < clip.y || c.1 - 9.0 > clip.bottom() {
+                    continue;
+                }
+                let color = alert_color(p.dark, *alert);
+                match alert {
+                    Alert::Note => icons::info(frame, c, color, clip),
+                    Alert::Tip => icons::sparkle(frame, c, color, clip),
+                    Alert::Important => icons::bell(frame, c, color, clip),
+                    Alert::Warning => icons::warning(frame, c, color, clip),
+                    Alert::Caution => icons::error(frame, c, color, clip),
+                }
+            }
+            MdItem::DetailsChevron { center } => {
+                let c = (x + center.0, y + center.1);
+                if c.1 + 8.0 < clip.y || c.1 - 8.0 > clip.bottom() {
+                    continue;
+                }
+                icons::chevron(frame, c, 9.0, icons::Direction::Down, p.text_muted, clip);
+            }
+            MdItem::Checkbox { rect, checked } => {
+                let rect = at(rect);
+                if !hidden(rect) {
+                    if *checked {
+                        frame.rect_clipped(rect, 3.5, p.accent_fill, clip);
+                        icons::check(frame, super::center(rect), 9.5, p.text_on_accent, clip);
+                    } else {
+                        super::agents::draw_rounded_border(
+                            frame,
+                            rect,
+                            3.5,
+                            p.text_muted.alpha(0.65),
+                            clip,
+                        );
+                    }
+                }
+            }
+            MdItem::Strike(rect) => {
+                let rect = at(rect);
+                if !hidden(rect) {
+                    frame.rect_clipped(rect, 0.0, p.text_muted, clip);
+                }
+            }
+            MdItem::Underline {
+                rect,
+                baseline,
+                link_url,
+            } => {
+                let rect = at(rect);
+                if hidden(rect) {
+                    continue;
+                }
+                let color = match link_url {
+                    Some(idx) => {
+                        let is_hovered = hovered_link
+                            .is_some_and(|h| cached.link_urls.get(*idx).is_some_and(|u| u == h));
+                        if is_hovered {
+                            link
+                        } else if cached.chat {
+                            link.alpha(0.38)
+                        } else {
+                            continue;
+                        }
+                    }
+                    None => p.text_muted,
+                };
+                let ul_y = (ui_baseline(app, rect, *baseline) + 2.5)
+                    .round()
+                    .min(rect.bottom() - 1.0);
+                frame.rect_clipped(Rect::new(rect.x, ul_y, rect.w, 1.0), 0.0, color, clip);
+            }
+            _ => {}
         }
     }
 }
@@ -589,11 +790,12 @@ struct TextLook {
     line: f32,
 }
 
-/// 整理过的行内文字：去掉图片占位符、合并多余空白，保留硬换行。
+/// 整理过的行内文字：去掉图片占位符、合并多余空白，保留硬换行与链接地址。
 struct Clean {
     text: String,
     /// 每段的字节范围和样式。
     runs: Vec<(Range<usize>, Style)>,
+    links: Vec<String>,
 }
 
 impl Clean {
@@ -601,13 +803,15 @@ impl Clean {
         let mut clean = Self {
             text: String::new(),
             runs: Vec::new(),
+            links: inline.links.clone(),
         };
         let mut start = 0;
+        let mut img_idx = 0;
         for run in &inline.runs {
-            clean.push(&inline.text[start..run.end], run.style);
+            clean.push_with_images(&inline.text[start..run.end], run.style, &inline.images, &mut img_idx);
             start = run.end;
         }
-        clean.push(&inline.text[start..], Style::default());
+        clean.push_with_images(&inline.text[start..], Style::default(), &inline.images, &mut img_idx);
         let kept = clean.text.trim_end().len();
         clean.text.truncate(kept);
         for (range, _) in &mut clean.runs {
@@ -617,10 +821,36 @@ impl Clean {
         clean
     }
 
-    fn push(&mut self, part: &str, style: Style) {
+    fn push_with_images(
+        &mut self,
+        part: &str,
+        style: Style,
+        images: &[winc_preview::markdown::Image],
+        img_idx: &mut usize,
+    ) {
         let from = self.text.len();
-        for c in part.chars().filter(|&c| c != IMAGE_MARK) {
-            if c != '\n' && c.is_whitespace() {
+        for c in part.chars() {
+            if c == IMAGE_MARK {
+                let img = images.get(*img_idx);
+                *img_idx += 1;
+                let alt = img
+                    .map(|i| i.alt.trim())
+                    .filter(|a| !a.is_empty())
+                    .unwrap_or_else(|| t!("agents-chat-image-alt"));
+                if !self.text.is_empty()
+                    && !self.text.ends_with([' ', '\n'])
+                    && self
+                        .text
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_ascii_alphanumeric())
+                {
+                    self.text.push(' ');
+                }
+                self.text.push('[');
+                self.text.push_str(alt);
+                self.text.push(']');
+            } else if c != '\n' && c.is_whitespace() {
                 if !self.text.is_empty() && !self.text.ends_with([' ', '\n']) {
                     self.text.push(' ');
                 }
@@ -633,17 +863,50 @@ impl Clean {
         }
     }
 
-    /// `range` 的宽度，行内代码的两端各多出 [`CODE_PAD`]。
-    fn width(&self, frame: &mut Frame<'_>, look: TextLook, range: Range<usize>) -> f32 {
+    /// 聊天视图中行内代码胶囊与相邻非空白字符之间的外留白。
+    fn code_outer_pad(&self, run: &Range<usize>, part: &Range<usize>, chat: bool) -> (f32, f32) {
+        if !chat {
+            return (0.0, 0.0);
+        }
+        let left = if part.start == run.start
+            && run.start > 0
+            && self.text[..run.start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_whitespace())
+        {
+            CODE_OUTER_GAP
+        } else {
+            0.0
+        };
+        let right = if part.end == run.end
+            && run.end < self.text.len()
+            && self.text[run.end..]
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_whitespace())
+        {
+            CODE_OUTER_GAP
+        } else {
+            0.0
+        };
+        (left, right)
+    }
+
+    /// `range` 的宽度，行内代码的两端各多出对应内边距与外留白。
+    fn width(&self, frame: &mut Frame<'_>, look: TextLook, chat: bool, range: Range<usize>) -> f32 {
+        let pad = if chat { CODE_PAD_CHAT } else { CODE_PAD_COMPACT };
         let first = self.runs.partition_point(|(run, _)| run.end <= range.start);
         (self.runs[first..].iter())
             .take_while(|(run, _)| run.start < range.end)
             .map(|(run, style)| {
                 let part = run.start.max(range.start)..run.end.min(range.end);
-                let mut w = frame.measure(run_font(look, *style), &self.text[part.clone()]);
+                let mut w = frame.measure(run_font(look, *style, chat), &self.text[part.clone()]);
                 if style.has(Style::CODE) {
-                    w += CODE_PAD * f32::from(u8::from(part.start == run.start));
-                    w += CODE_PAD * f32::from(u8::from(part.end == run.end));
+                    let (left_gap, right_gap) = self.code_outer_pad(run, &part, chat);
+                    w += left_gap + right_gap;
+                    w += pad * f32::from(u8::from(part.start == run.start));
+                    w += pad * f32::from(u8::from(part.end == run.end));
                 }
                 w
             })
@@ -651,11 +914,22 @@ impl Clean {
     }
 }
 
-fn run_font(look: TextLook, style: Style) -> Font {
-    let font = if style.has(Style::CODE) {
-        Font::mono((look.size - 1.0).max(10.0))
+fn run_font(look: TextLook, style: Style, chat: bool) -> Font {
+    let base_size = if style.has(Style::SUP) || style.has(Style::SUB) || style.has(Style::NOTE) {
+        (look.size * 0.78).max(9.0)
+    } else if style.has(Style::SMALL) {
+        (look.size - 1.5).max(10.0)
     } else {
-        Font::ui(look.size)
+        look.size
+    };
+    let font = if style.has(Style::CODE) {
+        if chat {
+            Font::mono((base_size - 0.5).max(11.0))
+        } else {
+            Font::mono((base_size - 1.0).max(10.0))
+        }
+    } else {
+        Font::ui(base_size)
     };
     let font = font.weight(if style.has(Style::STRONG) {
         FontWeight::SEMIBOLD
@@ -675,38 +949,63 @@ struct Layouter<'a, 'f> {
     look: Look,
     out: Vec<MdItem>,
     codes: Vec<(Rect, String)>,
+    links: Vec<(Rect, String)>,
+    link_urls: Vec<String>,
     text_map: MdTextMap,
+    list_depth: usize,
+    quote_muted: bool,
 }
 
 impl Layouter<'_, '_> {
-    fn body(&self) -> TextLook {
-        TextLook {
-            size: self.app.fonts.ui,
-            weight: FontWeight::NORMAL,
-            tone: MdTone::Primary,
-            line: self.look.line(),
+    fn chat(&self) -> bool {
+        self.look == Look::Chat
+    }
+
+    fn intern_link(&mut self, url: &str) -> usize {
+        if let Some(idx) = self.link_urls.iter().position(|u| u == url) {
+            idx
+        } else {
+            let idx = self.link_urls.len();
+            self.link_urls.push(url.to_owned());
+            idx
         }
     }
 
-    /// 从 `(x, y)` 起按宽度 `room` 折行排一段文字，返回下沿；没有文字时返回 `None`。
+    fn body(&self) -> TextLook {
+        let size = self.app.fonts.ui;
+        TextLook {
+            size,
+            weight: FontWeight::NORMAL,
+            tone: if self.quote_muted && self.chat() {
+                MdTone::Muted
+            } else {
+                MdTone::Primary
+            },
+            line: self.look.line(size),
+        }
+    }
+
+    /// 从 `(x, y)` 起按宽度 `room` 与对齐方式 `align` 折行排一段文字，返回下沿。
     fn inline(
         &mut self,
         (x, y): (f32, f32),
         room: f32,
         inline: &Inline,
         look: TextLook,
+        align: Align,
     ) -> Option<f32> {
         let clean = Clean::new(inline);
         if clean.text.is_empty() {
             return None;
         }
+        let chat = self.chat();
         let mut y = y;
         let mut from = 0;
         for part in clean.text.split('\n') {
             let lines = winc_layout::wrap_ranges(
                 part,
                 room,
-                |r| clean.width(self.frame, look, from + r.start..from + r.end),
+                |r| clean.width(self.frame, look, chat, from + r.start..from + r.end),
                 |r| from + r.start..from + r.end,
             );
             let mut consumed = from;
@@ -715,7 +1014,18 @@ impl Layouter<'_, '_> {
                     .plain
                     .push_str(&clean.text[consumed..line.start]);
                 consumed = line.end;
-                self.line(&clean, (x, y), line, look);
+                let line_x = match align {
+                    Align::Center => {
+                        let w = clean.width(self.frame, look, chat, line.clone());
+                        x + ((room - w) / 2.0).max(0.0)
+                    }
+                    Align::Right => {
+                        let w = clean.width(self.frame, look, chat, line.clone());
+                        x + (room - w).max(0.0)
+                    }
+                    Align::None | Align::Left => x,
+                };
+                self.line(&clean, (line_x, y), line, look);
                 y += look.line;
             }
             self.text_map
@@ -728,31 +1038,78 @@ impl Layouter<'_, '_> {
     }
 
     fn line(&mut self, clean: &Clean, (mut x, y): (f32, f32), line: Range<usize>, look: TextLook) {
+        let chat = self.chat();
+        let code_pad = if chat { CODE_PAD_CHAT } else { CODE_PAD_COMPACT };
         let line_id = self.text_map.begin_line();
         for (run, style) in &clean.runs {
             let part = run.start.max(line.start)..run.end.min(line.end);
             if part.is_empty() {
                 continue;
             }
-            let font = run_font(look, *style);
-            let w = clean.width(self.frame, look, part.clone());
+            let font = run_font(look, *style, chat);
+            let w = clean.width(self.frame, look, chat, part.clone());
             let mut text_x = x;
+            let mut text_y = y;
             let mut text_w = w;
-            if style.has(Style::CODE) {
-                let h = (look.size + 5.0).round();
+            let mut text_h = look.line;
+            let is_code = style.has(Style::CODE);
+            let is_sup = style.has(Style::SUP) || style.has(Style::NOTE);
+            let is_sub = style.has(Style::SUB);
+            let code_h = (look.size + 5.0).round();
+            let mut link_x = x;
+            let mut link_w = w;
+            if is_code {
+                let (left_gap, right_gap) = clean.code_outer_pad(run, &part, chat);
+                let pill_x = x + left_gap;
+                let pill_w = (w - left_gap - right_gap).max(0.0);
+                let pill_y = y + (look.line - code_h) / 2.0;
+                let code_rect = Rect::new(pill_x, pill_y, pill_w, code_h);
                 self.out.push(MdItem::Rect {
-                    rect: Rect::new(x, y + (look.line - h) / 2.0, w, h),
-                    radius: [4.0; 4],
-                    fill: MdFill::Hover,
+                    rect: code_rect,
+                    radius: [4.5; 4],
+                    fill: MdFill::InlineCode,
                 });
+                text_x = pill_x;
+                text_y = pill_y;
+                text_w = pill_w;
+                text_h = code_h;
+                link_x = pill_x;
+                link_w = pill_w;
                 if part.start == run.start {
-                    text_x += CODE_PAD;
-                    text_w = (text_w - CODE_PAD).max(0.0);
+                    text_x += code_pad;
+                    text_w = (text_w - code_pad).max(0.0);
                 }
                 if part.end == run.end {
-                    text_w = (text_w - CODE_PAD).max(0.0);
+                    text_w = (text_w - code_pad).max(0.0);
                 }
             }
+            if style.has(Style::MARK) {
+                let mark_h = (look.size + 4.0).round();
+                self.out.push(MdItem::Rect {
+                    rect: Rect::new(x, y + (look.line - mark_h) / 2.0, w, mark_h),
+                    radius: [3.0; 4],
+                    fill: MdFill::Mark,
+                });
+            }
+            if !is_code {
+                if is_sup {
+                    text_y = y - look.size * 0.20;
+                } else if is_sub {
+                    text_y = y + look.size * 0.14;
+                }
+            }
+            let baseline = if is_code {
+                None
+            } else if is_sup || is_sub || style.has(Style::SMALL) {
+                Some(font.size)
+            } else {
+                Some(look.size)
+            };
+            let ul_baseline = if is_sup || is_sub || style.has(Style::SMALL) {
+                font.size
+            } else {
+                look.size
+            };
             let piece = &clean.text[part];
             self.text_map.push_run(
                 Rect::new(text_x, y, text_w, look.line),
@@ -761,70 +1118,125 @@ impl Layouter<'_, '_> {
                 self.frame,
                 font,
             );
+            let link_url = if style.link > 0 {
+                clean
+                    .links
+                    .get((style.link - 1) as usize)
+                    .filter(|u| !u.is_empty())
+            } else {
+                None
+            };
             self.out.push(MdItem::Text {
-                rect: Rect::new(text_x, y, w, look.line),
+                rect: Rect::new(text_x, text_y, text_w.max(w), text_h),
                 font,
-                baseline: Some(look.size),
-                tone: if style.link > 0 {
+                baseline,
+                tone: if link_url.is_some() || style.link > 0 {
                     MdTone::Link
                 } else {
                     look.tone
                 },
                 text: piece.to_owned(),
             });
-            if style.has(Style::STRIKE) {
-                self.out.push(MdItem::Rect {
-                    rect: Rect::new(x, y + (look.line / 2.0).round(), w, 1.0),
-                    radius: [0.0; 4],
-                    fill: MdFill::Strike,
+            if let Some(url) = link_url {
+                let rect = Rect::new(link_x, y, link_w, look.line);
+                self.links.push((rect, url.clone()));
+                let url_idx = self.intern_link(url);
+                self.out.push(MdItem::Underline {
+                    rect: Rect::new(text_x, y, text_w.max(1.0), look.line),
+                    baseline: ul_baseline,
+                    link_url: Some(url_idx),
                 });
+            } else if style.has(Style::UNDERLINE) {
+                self.out.push(MdItem::Underline {
+                    rect: Rect::new(text_x, y, text_w.max(1.0), look.line),
+                    baseline: ul_baseline,
+                    link_url: None,
+                });
+            }
+            if style.has(Style::STRIKE) {
+                self.out.push(MdItem::Strike(Rect::new(
+                    link_x,
+                    y + (look.line / 2.0).round(),
+                    link_w,
+                    1.0,
+                )));
             }
             x += w;
         }
     }
 
-    fn rule(&mut self, x: f32, y: f32, room: f32) {
+    fn rule_fill(&mut self, x: f32, y: f32, room: f32, fill: MdFill) {
         self.out.push(MdItem::Rect {
             rect: Rect::new(x, y, room, 1.0),
             radius: [0.0; 4],
-            fill: MdFill::Separator,
+            fill,
         });
     }
 
+    fn rule(&mut self, x: f32, y: f32, room: f32) {
+        let fill = if self.chat() {
+            MdFill::ChromeLine
+        } else {
+            MdFill::Separator
+        };
+        self.rule_fill(x, y, room, fill);
+    }
+
     fn blocks(&mut self, x: f32, mut y: f32, room: f32, blocks: &[Block], top_level: bool) -> f32 {
-        let chat = self.look == Look::Chat;
+        let chat = self.chat();
         let body = self.body();
         let mut first = true;
         for block in blocks {
             match block {
                 Block::Heading(level, inline) => {
-                    let size = body.size
-                        + match *level {
+                    let (size, weight, tone) = if chat {
+                        match *level {
+                            1 => (body.size + 5.5, FontWeight::SEMIBOLD, MdTone::Primary),
+                            2 => (body.size + 3.5, FontWeight::SEMIBOLD, MdTone::Primary),
+                            3 => (body.size + 1.5, FontWeight::SEMIBOLD, MdTone::Primary),
+                            4 => (body.size + 0.5, FontWeight::SEMIBOLD, MdTone::Primary),
+                            5 => (body.size, FontWeight::SEMIBOLD, MdTone::Primary),
+                            _ => (body.size, FontWeight::MEDIUM, MdTone::Muted),
+                        }
+                    } else {
+                        let delta = match *level {
                             1 => 3.5,
                             2 => 2.0,
                             _ => 0.5,
                         };
+                        (body.size + delta, FontWeight::NORMAL, MdTone::Primary)
+                    };
                     let look = TextLook {
                         size,
-                        weight: if chat {
-                            FontWeight::SEMIBOLD
+                        weight,
+                        tone,
+                        line: if chat {
+                            (size * 1.30).round().max(size + 4.0)
                         } else {
-                            FontWeight::NORMAL
+                            (size + 8.0).round()
                         },
-                        line: (size + 8.0).round(),
-                        ..body
                     };
-                    let before = match (first, *level) {
-                        (true, _) => 0.0,
-                        (_, 1 | 2) => 14.0,
-                        _ => 9.0,
+                    let before = match (first, chat, *level) {
+                        (true, _, _) => 0.0,
+                        (_, true, 1) => 22.0,
+                        (_, true, 2) => 18.0,
+                        (_, true, 3) => 14.0,
+                        (_, true, _) => 10.0,
+                        (_, false, 1 | 2) => 14.0,
+                        (_, false, _) => 9.0,
                     };
-                    let Some(end) = self.inline((x, y + before), room, inline, look) else {
+                    let Some(end) = self.inline((x, y + before), room, inline, look, inline.align)
+                    else {
                         continue;
                     };
                     y = end;
                     if chat {
-                        y += 6.0;
+                        y += match *level {
+                            1 => 8.0,
+                            2 => 6.0,
+                            3 => 5.0,
+                            _ => 4.0,
+                        };
                     } else if *level <= 2 {
                         self.rule(x, y + 3.0, room);
                         y += 11.0;
@@ -833,7 +1245,7 @@ impl Layouter<'_, '_> {
                     }
                 }
                 Block::Paragraph(inline) => {
-                    let Some(end) = self.inline((x, y), room, inline, body) else {
+                    let Some(end) = self.inline((x, y), room, inline, body, inline.align) else {
                         continue;
                     };
                     y = end
@@ -844,43 +1256,154 @@ impl Layouter<'_, '_> {
                         };
                 }
                 Block::Code { lang, text, .. } => y = self.code(x, y, room, lang, text),
-                Block::Math(expr, _) => y = self.code(x, y, room, "", expr),
-                Block::Quote(_, inner) => {
-                    let start = y;
-                    y = self.blocks(x + 12.0, y, (room - 12.0).max(0.0), inner, false);
-                    let bar_h = (y - start - 6.0).max(0.0);
-                    if bar_h > 0.0 {
-                        self.out.push(MdItem::Rect {
-                            rect: Rect::new(x + 2.0, start + 2.0, 2.5, bar_h),
-                            radius: [1.0; 4],
-                            fill: MdFill::AccentBar,
+                Block::Math(expr, _) => y = self.code(x, y, room, "latex", expr),
+                Block::Quote(alert, inner) => {
+                    if let Some(kind) = *alert {
+                        let start = y;
+                        let bg_at = self.out.len();
+                        let inner_x = x + 18.0;
+                        let inner_w = (room - 32.0).max(0.0);
+                        let title_y = start + 10.0;
+                        let title_font = Font::ui(body.size).weight(FontWeight::SEMIBOLD);
+                        self.out.push(MdItem::AlertIcon {
+                            center: (inner_x + 7.0, title_y + body.line / 2.0),
+                            alert: kind,
                         });
+                        // 提示块标题不写入 text_map，保持 plain_text 与原始正文一致。
+                        self.out.push(MdItem::Text {
+                            rect: Rect::new(
+                                inner_x + 22.0,
+                                title_y,
+                                (inner_w - 22.0).max(0.0),
+                                body.line,
+                            ),
+                            font: title_font,
+                            baseline: Some(body.size),
+                            tone: MdTone::Alert(kind),
+                            text: alert_title(kind).to_owned(),
+                        });
+                        let body_start = title_y + body.line + 4.0;
+                        let prev_muted = self.quote_muted;
+                        self.quote_muted = false;
+                        let body_end = self.blocks(inner_x, body_start, inner_w, inner, false);
+                        self.quote_muted = prev_muted;
+                        let content_bottom = if body_end > body_start + 4.0 {
+                            body_end - 4.0
+                        } else {
+                            title_y + body.line
+                        };
+                        let card_h = (content_bottom + 10.0 - start).max(body.line + 20.0);
+                        self.out.insert(
+                            bg_at,
+                            MdItem::Rect {
+                                rect: Rect::new(x, start, room, card_h),
+                                radius: [10.0; 4],
+                                fill: MdFill::AlertBg(kind),
+                            },
+                        );
+                        self.out.insert(
+                            bg_at + 1,
+                            MdItem::Rect {
+                                rect: Rect::new(x + 5.0, start + 9.0, 3.0, (card_h - 18.0).max(8.0)),
+                                radius: [1.5; 4],
+                                fill: MdFill::AlertBar(kind),
+                            },
+                        );
+                        y = start + card_h + if top_level && chat { 10.0 } else { 6.0 };
+                    } else if chat {
+                        let start = y;
+                        let bg_at = self.out.len();
+                        let inner_x = x + 18.0;
+                        let inner_w = (room - 32.0).max(0.0);
+                        let body_start = start + 8.0;
+                        let prev_muted = self.quote_muted;
+                        self.quote_muted = true;
+                        let body_end = self.blocks(inner_x, body_start, inner_w, inner, false);
+                        self.quote_muted = prev_muted;
+                        // 去掉内层最后一段的 4px 间距，使上下内边距视觉均衡。
+                        let content_bottom = (body_end - 4.0).max(body_start + body.line);
+                        let card_h = content_bottom + 8.0 - start;
+                        self.out.insert(
+                            bg_at,
+                            MdItem::Rect {
+                                rect: Rect::new(x, start, room, card_h),
+                                radius: [10.0; 4],
+                                fill: MdFill::QuoteBg,
+                            },
+                        );
+                        self.out.insert(
+                            bg_at + 1,
+                            MdItem::Rect {
+                                rect: Rect::new(x + 5.0, start + 8.0, 3.0, (card_h - 16.0).max(8.0)),
+                                radius: [1.5; 4],
+                                fill: MdFill::QuoteBar,
+                            },
+                        );
+                        y = start + card_h + if top_level { 10.0 } else { 4.0 };
+                    } else {
+                        let start = y;
+                        y = self.blocks(x + 12.0, y, (room - 12.0).max(0.0), inner, false);
+                        let bar_h = (y - start - 6.0).max(0.0);
+                        if bar_h > 0.0 {
+                            self.out.push(MdItem::Rect {
+                                rect: Rect::new(x + 2.0, start + 2.0, 2.5, bar_h),
+                                radius: [1.0; 4],
+                                fill: MdFill::AccentBar,
+                            });
+                        }
+                        y += 4.0;
                     }
-                    y += 4.0;
                 }
                 Block::List(start, items) => {
+                    let bullet = match self.list_depth {
+                        0 => "•",
+                        1 => "◦",
+                        _ => "▪",
+                    };
                     let marker = |i: usize, task: Option<bool>| match (task, start) {
-                        (Some(true), _) => "☑".to_owned(),
-                        (Some(false), _) => "☐".to_owned(),
+                        (Some(_), _) => String::new(),
                         (None, Some(n)) => format!("{}.", n + i as u64),
-                        (None, None) => "•".to_owned(),
+                        (None, None) => bullet.to_owned(),
                     };
                     let font = Font::ui(body.size);
-                    // 编号位数多时加宽缩进，编号靠右对齐。
+                    // 编号位数多时加宽缩进，编号靠右对齐；任务勾选框预留固定宽度。
                     let widest = (items.iter().enumerate())
-                        .map(|(i, item)| self.frame.measure(font, &marker(i, item.task)))
+                        .map(|(i, item)| {
+                            if item.task.is_some() {
+                                16.0
+                            } else {
+                                self.frame.measure(font, &marker(i, None))
+                            }
+                        })
                         .fold(0.0, f32::max);
-                    let indent = (widest + 10.0).max(18.0).ceil();
+                    let indent = (widest + 10.0).max(22.0).ceil();
+                    self.list_depth += 1;
                     for (i, item) in items.iter().enumerate() {
-                        let text = marker(i, item.task);
-                        let w = self.frame.measure(font, &text);
-                        self.out.push(MdItem::Text {
-                            rect: Rect::new(x + indent - 7.0 - w, y, w, body.line),
-                            font,
-                            baseline: Some(body.size),
-                            tone: MdTone::Dim,
-                            text,
-                        });
+                        if let Some(done) = item.task {
+                            let size = 14.0;
+                            let cx = x + indent - 7.0 - size;
+                            let cy = y + (body.line - size) / 2.0;
+                            self.out.push(MdItem::Checkbox {
+                                rect: Rect::new(cx, cy, size, size),
+                                checked: done,
+                            });
+                        } else {
+                            let text = marker(i, None);
+                            let w = self.frame.measure(font, &text);
+                            // 无序圆点与 14px 任务勾选框共用同一垂直中轴，避免混排列表左右跳动。
+                            let marker_x = if start.is_none() {
+                                (x + indent - 14.0 - w / 2.0).max(x)
+                            } else {
+                                x + indent - 7.0 - w
+                            };
+                            self.out.push(MdItem::Text {
+                                rect: Rect::new(marker_x, y, w, body.line),
+                                font,
+                                baseline: Some(body.size),
+                                tone: MdTone::Muted,
+                                text,
+                            });
+                        }
                         y = self.blocks(
                             x + indent,
                             y,
@@ -888,14 +1411,18 @@ impl Layouter<'_, '_> {
                             &item.blocks,
                             false,
                         );
+                        if chat && i + 1 < items.len() {
+                            y += 2.0;
+                        }
                     }
+                    self.list_depth -= 1;
                     y += if top_level && chat { 6.0 } else { 4.0 };
                 }
-                Block::Table(_, rows, has_header) => {
+                Block::Table(aligns, rows, has_header) => {
                     if rows.is_empty() {
                         continue;
                     }
-                    y = self.table(x, y, room, rows, *has_header);
+                    y = self.table(x, y, room, aligns, rows, *has_header);
                 }
                 Block::Rule(_) => {
                     self.rule(x, y + 6.0, room);
@@ -904,14 +1431,73 @@ impl Layouter<'_, '_> {
                 Block::Details {
                     summary, blocks, ..
                 } => {
-                    let muted = TextLook {
-                        tone: MdTone::Muted,
-                        ..body
-                    };
-                    if let Some(end) = self.inline((x, y), room, summary, muted) {
-                        y = end + 2.0;
+                    if chat {
+                        let start = y;
+                        let bg_at = self.out.len();
+                        let pad_x = 14.0;
+                        let pad_y = 8.0;
+                        let inner_w = (room - pad_x * 2.0).max(0.0);
+                        let summary_look = TextLook {
+                            weight: FontWeight::MEDIUM,
+                            tone: MdTone::Primary,
+                            ..body
+                        };
+                        self.out.push(MdItem::DetailsChevron {
+                            center: (x + pad_x + 5.0, start + pad_y + body.line / 2.0),
+                        });
+                        let summary_end = self
+                            .inline(
+                                (x + pad_x + 18.0, start + pad_y),
+                                (inner_w - 18.0).max(0.0),
+                                summary,
+                                summary_look,
+                                summary.align,
+                            )
+                            .unwrap_or(start + pad_y + body.line);
+                        let head_bottom = summary_end + pad_y;
+                        let body_bottom = if !blocks.is_empty() {
+                            self.rule_fill(x, head_bottom, room, MdFill::ChromeLine);
+                            let body_start = head_bottom + pad_y;
+                            let end = self.blocks(x + pad_x, body_start, inner_w, blocks, false);
+                            let trimmed = if end > body_start + 4.0 {
+                                end - 4.0
+                            } else {
+                                body_start + body.line
+                            };
+                            trimmed + pad_y
+                        } else {
+                            head_bottom
+                        };
+                        let card_h = (body_bottom - start).max(body.line + pad_y * 2.0);
+                        self.out.insert(
+                            bg_at,
+                            MdItem::Rect {
+                                rect: Rect::new(x, start, room, head_bottom - start),
+                                radius: if blocks.is_empty() {
+                                    [10.0; 4]
+                                } else {
+                                    [10.0, 10.0, 0.0, 0.0]
+                                },
+                                fill: MdFill::QuoteBg,
+                            },
+                        );
+                        self.out.push(MdItem::Border(
+                            Rect::new(x, start, room, card_h),
+                            10.0,
+                            MdBorder::ChromeLine,
+                        ));
+                        y = start + card_h + if top_level { 10.0 } else { 4.0 };
+                    } else {
+                        let muted = TextLook {
+                            tone: MdTone::Muted,
+                            ..body
+                        };
+                        if let Some(end) = self.inline((x, y), room, summary, muted, summary.align)
+                        {
+                            y = end + 2.0;
+                        }
+                        y = self.blocks(x + 10.0, y, (room - 10.0).max(0.0), blocks, false);
                     }
-                    y = self.blocks(x + 10.0, y, (room - 10.0).max(0.0), blocks, false);
                 }
                 Block::Footnote(_, inner) => y = self.blocks(x, y, room, inner, false),
             }
@@ -924,13 +1510,14 @@ impl Layouter<'_, '_> {
         if text.is_empty() {
             return y;
         }
-        let chat = self.look == Look::Chat;
-        let (pad, line_h) = (
-            if chat { 12.0 } else { 10.0 },
-            if chat { 19.0 } else { 17.0 },
-        );
+        let chat = self.chat();
         let font = Font::mono(self.app.fonts.ui_small.max(11.0));
-        let inner_w = (room - pad * 2.0).max(0.0);
+        let (pad_x, pad_top, pad_bottom, line_h) = if chat {
+            (14.0, 10.0, 12.0, (font.size * 1.65).round().max(18.0))
+        } else {
+            (10.0, 10.0, 10.0, (font.size * 1.45).round().max(16.0))
+        };
+        let inner_w = (room - pad_x * 2.0).max(0.0);
         let source = text.replace('\t', "    ");
         let language = (chat && source.len() <= HIGHLIGHT_LIMIT)
             .then(|| winc_syntax::fence(lang))
@@ -939,7 +1526,7 @@ impl Layouter<'_, '_> {
 
         let top = y + 2.0;
         let header = if chat { CODE_HEADER } else { 0.0 };
-        let mut line_y = top + header + if chat { 0.0 } else { pad };
+        let mut line_y = top + header + pad_top;
         let background = self.out.len();
         for (row, line) in source.lines().enumerate() {
             let spans = tokens.get(row).map_or(&[][..], Vec::as_slice);
@@ -948,7 +1535,7 @@ impl Layouter<'_, '_> {
                 self.code_line(
                     font,
                     line_id,
-                    (x + pad, line_y),
+                    (x + pad_x, line_y),
                     line_h,
                     (offset, part),
                     spans,
@@ -957,23 +1544,47 @@ impl Layouter<'_, '_> {
             }
             self.text_map.plain.push('\n');
         }
-        let rect = Rect::new(x, top, room, line_y + pad - top);
+        let radius = if chat { 10.0 } else { RADIUS_ROW };
+        let rect = Rect::new(x, top, room, line_y + pad_bottom - top);
         self.out.insert(
             background,
             MdItem::Rect {
                 rect,
-                radius: [if chat { 10.0 } else { RADIUS_ROW }; 4],
+                radius: [radius; 4],
                 fill: MdFill::GroupBg,
             },
         );
         if chat {
+            self.out.insert(
+                background + 1,
+                MdItem::Rect {
+                    rect: Rect::new(x, top, room, CODE_HEADER),
+                    radius: [radius, radius, 0.0, 0.0],
+                    fill: MdFill::CodeHeader,
+                },
+            );
+            self.out.insert(
+                background + 2,
+                MdItem::Rect {
+                    rect: Rect::new(x, top + CODE_HEADER, room, 1.0),
+                    radius: [0.0; 4],
+                    fill: MdFill::ChromeLine,
+                },
+            );
+            self.out
+                .push(MdItem::Border(rect, radius, MdBorder::ChromeLine));
             let size = self.app.fonts.ui_small;
+            let label = match language {
+                Some(l) => l.name.to_owned(),
+                None if !lang.trim().is_empty() => lang.trim().to_owned(),
+                None => t!("agents-chat-code-plain").to_owned(),
+            };
             self.out.push(MdItem::Text {
-                rect: Rect::new(x + pad, top, inner_w, CODE_HEADER),
-                font: Font::ui(size),
+                rect: Rect::new(x + pad_x, top, inner_w, CODE_HEADER),
+                font: Font::ui(size).weight(FontWeight::MEDIUM),
                 baseline: Some(size),
-                tone: MdTone::Dim,
-                text: language.map_or_else(|| lang.to_owned(), |l| l.name.to_owned()),
+                tone: MdTone::Muted,
+                text: label,
             });
             let header = Rect::new(x, top, room, CODE_HEADER);
             self.codes.push((header, text.to_owned()));
@@ -1024,16 +1635,33 @@ impl Layouter<'_, '_> {
         }
     }
 
-    fn table(&mut self, x: f32, y: f32, room: f32, rows: &[Vec<Inline>], has_header: bool) -> f32 {
+    fn table(
+        &mut self,
+        x: f32,
+        y: f32,
+        room: f32,
+        aligns: &[Align],
+        rows: &[Vec<Inline>],
+        has_header: bool,
+    ) -> f32 {
         let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
         if cols == 0 {
             return y;
         }
-        let chat = self.look == Look::Chat;
-        let (pad_x, pad_y) = (if chat { 12.0 } else { 10.0 }, if chat { 7.0 } else { 6.0 });
+        let chat = self.chat();
+        let (pad_x, pad_y) = (
+            if chat { 14.0 } else { 10.0 },
+            if chat { 8.5 } else { 6.0 },
+        );
         let radius = if chat { 10.0 } else { RADIUS_ROW };
+        let cell_size = self.app.fonts.ui_small;
+        let cell_line = if chat {
+            (cell_size * 1.58).round().max(17.0)
+        } else {
+            (cell_size * 1.42).round().max(15.0)
+        };
         let cell_look = |header: bool, col: usize| TextLook {
-            size: self.app.fonts.ui_small,
+            size: cell_size,
             weight: if header && chat {
                 FontWeight::SEMIBOLD
             } else {
@@ -1044,26 +1672,30 @@ impl Layouter<'_, '_> {
             } else {
                 MdTone::Muted
             },
-            line: if chat { 19.0 } else { 17.0 },
+            line: cell_line,
         };
 
-        let mut natural = vec![56.0_f32; cols];
-        let mut header_min = vec![52.0_f32; cols];
+        let min_floor = (room / cols as f32).clamp(16.0, 52.0);
+        let mut natural = vec![min_floor; cols];
+        let mut header_min = vec![min_floor; cols];
         for (r, row) in rows.iter().enumerate() {
             let header = has_header && r == 0;
             for (c, cell) in row.iter().enumerate() {
                 let look = cell_look(header, c);
                 let clean = Clean::new(cell);
-                let w =
-                    clean.width(self.frame, look, 0..clean.text.len()).ceil() + pad_x * 2.0 + 1.0;
+                let w = clean
+                    .width(self.frame, look, chat, 0..clean.text.len())
+                    .ceil()
+                    + pad_x * 2.0
+                    + 1.0;
                 natural[c] = natural[c].max(w.min(room * 0.55));
                 if header {
-                    // 尽量保证表头单个单词不被硬截断（例如 `Program` 不会断成 `Progra\nm`）。
-                    let font = run_font(look, Style::default());
+                    // 尽量保证表头单个单词不被硬截断，但在窄屏下始终不超过每列均分上限。
+                    let font = run_font(look, Style::default(), chat);
                     let max_word = (clean.text.split_whitespace())
                         .map(|word| self.frame.measure(font, word) + pad_x * 2.0 + 4.0)
-                        .fold(52.0_f32, f32::max);
-                    header_min[c] = max_word.min(room / cols as f32);
+                        .fold(min_floor, f32::max);
+                    header_min[c] = max_word.min(room / cols as f32).max(16.0);
                 }
             }
         }
@@ -1090,19 +1722,37 @@ impl Layouter<'_, '_> {
                 }
             }
         }
+        // 兜底缩放：极窄宽度下多列总宽绝不突破可用宽度 `width`。
+        let sum: f32 = col_w.iter().sum();
+        if sum > width + 0.5 && sum > 0.0 {
+            let scale = width / sum;
+            for w in &mut col_w {
+                *w *= scale;
+            }
+        }
 
         let top = y + 2.0;
         let background = self.out.len();
+        let body_rows = if has_header {
+            rows.len().saturating_sub(1)
+        } else {
+            rows.len()
+        };
         let mut row_y = top;
         for (r, row) in rows.iter().enumerate() {
             let header = has_header && r == 0;
+            let body_idx = if has_header { r.saturating_sub(1) } else { r };
+            let last_row = r + 1 == rows.len();
             let row_start = self.out.len();
             let mut bottom = row_y + pad_y + cell_look(header, 0).line;
             let mut cell_x = x;
             for (c, cell) in row.iter().enumerate() {
-                let room = (col_w[c] - pad_x * 2.0).max(16.0);
-                let at = (cell_x + pad_x, row_y + pad_y);
-                if let Some(end) = self.inline(at, room, cell, cell_look(header, c)) {
+                let col_align = aligns.get(c).copied().unwrap_or(Align::None);
+                let cell_pad_x = pad_x.min((col_w[c] - 12.0).max(4.0) / 2.0);
+                let cell_room = (col_w[c] - cell_pad_x * 2.0).max(8.0);
+                let at = (cell_x + cell_pad_x, row_y + pad_y);
+                if let Some(end) = self.inline(at, cell_room, cell, cell_look(header, c), col_align)
+                {
                     bottom = bottom.max(end);
                 }
                 cell_x += col_w[c];
@@ -1114,17 +1764,41 @@ impl Layouter<'_, '_> {
                     MdItem::Rect {
                         rect: Rect::new(x, row_y, width, row_h),
                         radius: [radius, radius, 0.0, 0.0],
-                        fill: MdFill::Hover,
+                        fill: MdFill::TableHead,
                     },
                 );
-            } else if r > 0 {
-                self.rule(x, row_y, width);
+            } else {
+                if chat && body_rows >= 4 && body_idx % 2 == 1 {
+                    let stripe_r = if last_row {
+                        [0.0, 0.0, radius, radius]
+                    } else {
+                        [0.0; 4]
+                    };
+                    self.out.insert(
+                        row_start,
+                        MdItem::Rect {
+                            rect: Rect::new(x, row_y, width, row_h),
+                            radius: stripe_r,
+                            fill: MdFill::TableStripe,
+                        },
+                    );
+                }
+                if r > 0 {
+                    let line_fill = if chat {
+                        MdFill::ChromeLine
+                    } else {
+                        MdFill::Separator
+                    };
+                    self.rule_fill(x, row_y, width, line_fill);
+                }
             }
             row_y += row_h;
         }
-        let rect = Rect::new(x, top, width, row_y - top);
+        let table_h = row_y - top;
+        let rect = Rect::new(x, top, width, table_h);
         if chat {
-            self.out.push(MdItem::Border(rect, radius));
+            self.out
+                .push(MdItem::Border(rect, radius, MdBorder::ChromeLine));
         } else {
             self.out.insert(
                 background,
@@ -1264,5 +1938,53 @@ mod tests {
         let rects = map.selection_rects(6..18);
         assert_eq!(rects.len(), 2);
         assert_eq!(map.range_top(14..18), Some(24.0));
+    }
+
+    #[test]
+    fn line_heights_scale_with_font_size() {
+        assert_eq!(Look::Compact.line(13.0), 20.0);
+        assert_eq!(Look::Chat.line(13.0), 22.0);
+        assert!(Look::Chat.line(18.0) > Look::Chat.line(13.0));
+        assert!(Look::Compact.line(18.0) > Look::Compact.line(13.0));
+    }
+
+    #[test]
+    fn link_color_meets_wcag_aa_on_all_builtin_palettes() {
+        for palette in [&DARK, &LIGHT, &EMBER, &MIDNIGHT] {
+            let fg = link_color(palette);
+            let inline_bg = blend_over(
+                palette.text.alpha(if palette.dark { 0.09 } else { 0.055 }),
+                palette.editor_bg,
+            );
+            assert!(
+                contrast(fg, palette.editor_bg) >= 4.5,
+                "editor_bg contrast failed: {}",
+                contrast(fg, palette.editor_bg)
+            );
+            assert!(
+                contrast(fg, inline_bg) >= 4.5,
+                "inline_bg contrast failed: {}",
+                contrast(fg, inline_bg)
+            );
+        }
+    }
+
+    #[test]
+    fn clean_preserves_image_alt_text() {
+        let mut inline = Inline {
+            text: format!("see {IMAGE_MARK} and {IMAGE_MARK}"),
+            ..Default::default()
+        };
+        inline.images.push(winc_preview::markdown::Image {
+            alt: "diagram".into(),
+            ..Default::default()
+        });
+        inline.images.push(winc_preview::markdown::Image {
+            alt: String::new(),
+            ..Default::default()
+        });
+        let clean = Clean::new(&inline);
+        assert!(clean.text.contains("[diagram]"));
+        assert!(clean.text.contains(&format!("[{}]", t!("agents-chat-image-alt"))));
     }
 }

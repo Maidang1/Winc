@@ -1,6 +1,8 @@
 //! 侧栏列表绘制：Agent 列表（派发树嵌在任务下面），以及只有改动的文件列表。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use cpui_render::{Color, Font, Frame, Rect, StrokeStyle};
 use winc_agent::{ConnectionState, RootOrder, State, Terminal, TreeOptions};
@@ -21,7 +23,9 @@ use crate::app::agents::{AgentScope, AgentTarget};
 use crate::app::{App, Hover, ScrollArea};
 
 /// 一个侧栏分组的数据。
+#[derive(Clone)]
 pub(crate) struct SidebarGroup {
+    section: Section,
     key: String,
     title: String,
     owner_root: Option<PathBuf>,
@@ -30,6 +34,209 @@ pub(crate) struct SidebarGroup {
     members: Vec<Terminal>,
     /// 远程主机范围下允许直接展示存活的普通 shell（与 `machines.rs` 一致）。
     include_live_shells: bool,
+}
+
+/// 同一工作区内的顺序。唤醒后恢复原来的置顶和分组。
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum Section {
+    Pinned,
+    Named(String),
+    Regular,
+    Later,
+}
+
+impl App {
+    fn sidebar_groups(&self) -> Rc<Vec<SidebarGroup>> {
+        let key = self.agent_lists_key();
+        self.agents.groups_cache.get_or(key, || {
+            let mut groups = build_groups(self);
+            // 未读入口按区块、创建时间倒序定位，和主任务的默认顺序一致。
+            for group in &mut groups {
+                group
+                    .members
+                    .sort_by_key(|term| std::cmp::Reverse(term.created_ms));
+            }
+            if self.state.agents.session_list.is_empty() {
+                return groups;
+            }
+            let now = now_ms();
+            groups
+                .into_iter()
+                .flat_map(|g| organize(self, g, now))
+                .collect()
+        })
+    }
+
+    /// 取当前范围内尚未打开的完成轮次，包括折叠在派发树内的子任务。
+    pub(crate) fn unread_target(&self) -> Option<(usize, AgentTarget)> {
+        let groups = self.sidebar_groups();
+        let current = self
+            .visible_agent_address()
+            .or_else(|| self.agents.current_address.clone());
+        let mut count = 0;
+        let mut first = None;
+        let mut after = None;
+        let mut passed_current = false;
+        let mut fallback = None;
+        for group in groups.iter().filter(|g| g.section != Section::Later) {
+            for term in &group.members {
+                let is_current = current.as_deref() == Some(term.address.as_str());
+                passed_current |= is_current;
+                if term.state() != State::Done || self.agent_facts(term).weight != Weight::Fresh {
+                    continue;
+                }
+                count += 1;
+                if is_current {
+                    fallback = Some(term);
+                } else if passed_current {
+                    after.get_or_insert(term);
+                } else {
+                    first.get_or_insert(term);
+                }
+            }
+        }
+        let term = after.or(first).or(fallback)?;
+        Some((
+            count,
+            AgentTarget::OpenUnread(term.address.clone(), term.created_ms),
+        ))
+    }
+}
+
+fn organize(app: &App, mut group: SidebarGroup, now: u64) -> Vec<SidebarGroup> {
+    let prefs = &app.state.agents;
+    let mut bins: BTreeMap<Section, Vec<Terminal>> = BTreeMap::new();
+    for term in std::mem::take(&mut group.members) {
+        let section = match prefs.session_entry(&term.address, term.created_ms) {
+            Some(e) if e.wake_ms > now => Section::Later,
+            Some(e) if e.pinned => Section::Pinned,
+            Some(e) if !e.group.is_empty() => Section::Named(e.group.clone()),
+            _ => Section::Regular,
+        };
+        bins.entry(section).or_default().push(term);
+    }
+    // 空远端主机仍保留启动入口。
+    if bins.is_empty() {
+        return vec![group];
+    }
+    let divided = bins.len() > 1;
+    bins.into_iter()
+        .enumerate()
+        .map(|(index, (section, members))| {
+            let label = match &section {
+                Section::Pinned => t!("agents-list-pinned"),
+                Section::Named(name) => name,
+                Section::Regular if divided => t!("agents-list-other"),
+                Section::Regular => "",
+                Section::Later => t!("agents-list-later"),
+            };
+            let title = if label.is_empty() {
+                group.title.clone()
+            } else if app.agents.scope == AgentScope::All {
+                format!("{} · {label}", group.title)
+            } else {
+                label.to_owned()
+            };
+            let key = if section == Section::Regular {
+                group.key.clone()
+            } else {
+                format!("{}:{section:?}", group.key)
+            };
+            SidebarGroup {
+                key,
+                title,
+                section,
+                members,
+                diff_badge: if index == 0 {
+                    group.diff_badge.take()
+                } else {
+                    None
+                },
+                ..group.clone()
+            }
+        })
+        .collect()
+}
+
+/// 历史入口始终可用；未读数只统计本范围。分组输入复用侧栏文本框和输入法。
+fn draw_list_actions(app: &mut App, frame: &mut Frame<'_>, rect: Rect, clip: Rect) {
+    let chrome = WorkbenchChrome::of(&app.palette);
+    if app.agents.group_edit.is_some() && app.focus != crate::app::Focus::AgentQuery {
+        app.finish_agent_group(false);
+    }
+    if app.agents.group_edit.is_some() {
+        frame.rect_clipped(rect, 7.0, chrome.sel, clip);
+        draw_rounded_border(frame, rect, 7.0, app.palette.accent, clip);
+        app.agents.query_rect = rect;
+        let mut field = std::mem::take(&mut app.agents.query);
+        app.ime.cursor = crate::view::draw_bar_field(
+            app,
+            frame,
+            rect.inset(7.0, 0.0),
+            &mut field,
+            t!("agents-list-group-prompt"),
+            true,
+        );
+        app.agents.query = field;
+        return;
+    }
+    app.agents.query_rect = Rect::default();
+    let mut history = rect;
+    if let Some((count, target)) = app.unread_target() {
+        let label = t!("agents-list-unread", count = count);
+        let w = (frame.measure(Font::ui(app.fonts.ui_small), &label) + 16.0)
+            .min((rect.w - 34.0).max(0.0));
+        if w > 20.0 {
+            let button = Rect::new(rect.right() - w, rect.y + 3.0, w, rect.h - 6.0);
+            let hovered = app.pointer.hover == Hover::Agent(target.key());
+            let accent = app.palette.accent;
+            frame.rect_clipped(
+                button,
+                7.0,
+                accent.alpha(if hovered { 0.18 } else { 0.09 }),
+                clip,
+            );
+            crate::view::ui_text_small(
+                frame,
+                app,
+                button.x + 8.0,
+                button,
+                &label,
+                accent,
+                button.intersect(clip),
+            );
+            app.hits.agents.push((button.intersect(clip), target));
+            history.w -= w + 4.0;
+        }
+    }
+    let target = AgentTarget::OpenHistory;
+    let hovered = app.pointer.hover == Hover::Agent(target.key());
+    if hovered {
+        frame.rect_clipped(history, 8.0, chrome.hover, clip);
+    }
+    let fg = if hovered { chrome.ink } else { chrome.mute };
+    crate::icons::history(
+        frame,
+        (history.x + 15.0, history.y + history.h * 0.5),
+        fg,
+        clip,
+    );
+    let label = truncate_text(
+        frame,
+        Font::ui(app.fonts.ui),
+        t!("agents-list-history"),
+        (history.w - 34.0).max(0.0),
+    );
+    crate::view::ui_text(
+        frame,
+        app,
+        history.x + 29.0,
+        history,
+        &label,
+        fg,
+        history.intersect(clip),
+    );
+    app.hits.agents.push((history.intersect(clip), target));
 }
 
 /// 绘制整个侧栏 Agent 视图（模式栏以下）。
@@ -75,12 +282,22 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
         y += 32.0;
     }
 
+    let actions = Rect::new(
+        sidebar.x + SIDE_PAD,
+        y + 2.0,
+        (sidebar.w - 2.0 * SIDE_PAD).max(0.0),
+        30.0,
+    );
+    if actions.w > 24.0 && actions.bottom() < sidebar.bottom() {
+        draw_list_actions(app, frame, actions, clip);
+        y = actions.bottom() + 2.0;
+    }
+
     // 缺失 / 版本过旧空态。
     if matches!(
         conn_state,
         ConnectionState::Missing | ConnectionState::Incompatible { .. }
     ) {
-        app.agents.query_rect = Rect::default();
         app.agents.sidebar_area =
             Rect::new(sidebar.x, y, sidebar.w, (sidebar.bottom() - y).max(0.0));
         app.agents.sidebar_content_h = 0.0;
@@ -141,16 +358,92 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
         return;
     }
 
-    // 与设计稿一致：分段控件下面直接是 Agent 列表，筛选和启动走顶部的命令框。
-    app.agents.query_rect = Rect::default();
+    // 任务看板。
+    let entry_rect = Rect::new(
+        sidebar.x + SIDE_PAD,
+        y + 2.0,
+        (sidebar.w - 2.0 * SIDE_PAD).max(0.0),
+        30.0,
+    );
+    if entry_rect.w > 24.0 && entry_rect.bottom() < sidebar.bottom() {
+        let board_on = app.board_active();
+        let target = AgentTarget::OpenBoards;
+        let hovered = app.pointer.hover == Hover::Agent(target.key());
+        if board_on || hovered {
+            frame.rect_clipped(
+                entry_rect,
+                8.0,
+                if board_on { chrome.sel } else { chrome.hover },
+                clip,
+            );
+            if board_on {
+                draw_rounded_border(frame, entry_rect, 8.0, chrome.sel_border, clip);
+            }
+        }
+        let fg = if board_on || hovered {
+            chrome.ink
+        } else {
+            chrome.mute
+        };
+        let icon_r = Rect::new(entry_rect.x + 8.0, entry_rect.y + 8.0, 14.0, 14.0);
+        super::board::draw_kanban_icon(frame, icon_r, fg, clip);
+        crate::view::ui_text(
+            frame,
+            app,
+            entry_rect.x + 29.0,
+            entry_rect,
+            t!("agents-boards-title"),
+            fg,
+            clip,
+        );
+        let needs = {
+            let hub = app.agents_hub();
+            let hub = hub.borrow();
+            let connected = *hub.state() == ConnectionState::Ready;
+            hub.boards.total_needs_you(hub.registry(), connected)
+        };
+        if needs > 0 {
+            let badge_txt = needs.to_string();
+            let bw = (frame.measure(small_font, &badge_txt) + 10.0).max(18.0);
+            let badge = Rect::new(
+                entry_rect.right() - bw - 6.0,
+                entry_rect.y + (entry_rect.h - 17.0) / 2.0,
+                bw,
+                17.0,
+            );
+            frame.rect_clipped(badge, 8.5, chrome.need_dot, clip);
+            let tw = frame.measure(small_font, &badge_txt);
+            frame.text(
+                small_font,
+                (
+                    badge.x + (badge.w - tw) / 2.0,
+                    badge.y + (badge.h + s_ascent * 0.72) / 2.0,
+                ),
+                &badge_txt,
+                Color::hex(0xFFFFFF),
+                clip,
+            );
+        }
+        app.hits.agents.push((entry_rect.intersect(clip), target));
+        y = entry_rect.bottom() + 4.0;
+    }
 
     // 可滚动列表区域。
     let list_area = Rect::new(sidebar.x, y, sidebar.w, (sidebar.bottom() - y).max(0.0));
     app.agents.sidebar_area = list_area;
-    let query_lower = app.agents.query.text().trim().to_lowercase();
-    let key = app.agent_lists_key();
-    let groups = (app.agents.groups_cache).get_or(key, || build_groups(app));
-    let show_headers = app.agents.scope == AgentScope::All;
+    let query_lower = app
+        .agents
+        .group_edit
+        .as_ref()
+        .map_or_else(
+            || app.agents.query.text(),
+            |(_, _, previous)| previous.as_str(),
+        )
+        .trim()
+        .to_lowercase();
+    let groups = app.sidebar_groups();
+    let show_headers =
+        app.agents.scope == AgentScope::All || groups.iter().any(|g| g.section != Section::Regular);
     let active_addr = app
         .active_agent_address()
         .or_else(|| app.agents.current_address.clone());
@@ -208,7 +501,13 @@ pub(in crate::view) fn draw_agents_sidebar(app: &mut App, frame: &mut Frame<'_>)
             held: &app.agents.held,
         };
         let facts = |address: &str| {
-            (reg.get(address)).map_or_else(Default::default, |term| app.agent_facts(term))
+            let mut facts =
+                (reg.get(address)).map_or_else(Default::default, |term| app.agent_facts(term));
+            // 用户主动整理过的退出会话仍须可见，绘制时仍显示真实状态。
+            if group.section != Section::Regular && facts.weight == Weight::Exited {
+                facts.weight = Weight::Quiet;
+            }
+            facts
         };
         let rows = flatten(&forest, facts, &state);
         rendered_any |= !rows.is_empty();
@@ -659,8 +958,19 @@ fn draw_agent_row(
         // 右侧辅助文字：等你处理时只留琥珀圆点；收起有子任务时写数量；否则写经过的时间。
         let small = Font::ui(app.fonts.ui_small);
         let right_row = if tall { rect } else { line };
-        if !effective_need {
-            let meta = if folded == Some(true) && descendants > 0 {
+        let entry = app
+            .state
+            .agents
+            .session_entry(&term.address, term.created_ms);
+        if entry.is_some_and(|e| e.pinned) {
+            crate::icons::pin(frame, (right - 5.0, mark_y), paint.accent, clip);
+            right -= 16.0;
+        }
+        let remaining = entry.map_or(0, |e| e.wake_ms.saturating_sub(paint.now));
+        if !effective_need || remaining > 0 {
+            let meta = if remaining > 0 {
+                t!("agents-list-remaining", count = remaining.div_ceil(60_000))
+            } else if folded == Some(true) && descendants > 0 {
                 t!("agents-children-count", count = descendants)
             } else {
                 format_elapsed(winc_agent::describe::elapsed_ms(term, paint.now))
@@ -981,6 +1291,7 @@ fn build_groups(app: &App) -> Vec<SidebarGroup> {
                 remote_dot: None,
                 diff_badge: None,
                 members,
+                section: Section::Regular,
                 include_live_shells: false,
             }]
         }
@@ -1018,6 +1329,7 @@ fn build_groups(app: &App) -> Vec<SidebarGroup> {
                 remote_dot: Some(machine_dot_color(app, &hc_ws.machine)),
                 diff_badge: None,
                 members,
+                section: Section::Regular,
                 include_live_shells: true,
             }]
         }
@@ -1041,6 +1353,7 @@ fn build_groups(app: &App) -> Vec<SidebarGroup> {
                 remote_dot: Some(machine_dot_color(app, machine)),
                 diff_badge: None,
                 members,
+                section: Section::Regular,
                 include_live_shells: true,
             }]
         }
@@ -1060,6 +1373,7 @@ fn build_groups(app: &App) -> Vec<SidebarGroup> {
                         remote_dot: None,
                         diff_badge: badge,
                         members: Vec::new(),
+                        section: Section::Regular,
                         include_live_shells: false,
                     }
                 })
@@ -1074,6 +1388,7 @@ fn build_groups(app: &App) -> Vec<SidebarGroup> {
                     remote_dot: Some(machine_dot_color(app, &ws.machine)),
                     diff_badge: None,
                     members: Vec::new(),
+                    section: Section::Regular,
                     include_live_shells: true,
                 })
                 .collect();
@@ -1086,6 +1401,7 @@ fn build_groups(app: &App) -> Vec<SidebarGroup> {
                     remote_dot: Some(machine_dot_color(app, name)),
                     diff_badge: None,
                     members: Vec::new(),
+                    section: Section::Regular,
                     include_live_shells: true,
                 })
                 .collect();
@@ -1144,6 +1460,7 @@ fn build_groups(app: &App) -> Vec<SidebarGroup> {
                     remote_dot: None,
                     diff_badge: None,
                     members: other_local,
+                    section: Section::Regular,
                     include_live_shells: false,
                 });
             }

@@ -48,6 +48,8 @@ pub(crate) struct Hub {
     pub(crate) sticky_owners: HashMap<(String, u64), PathBuf>,
     /// 共享的工作树改动统计缓存与节流刷新器。
     pub(crate) changes: super::changes::ChangesCache,
+    /// AI 原生任务看板存储（测试模式仅存内存，避免污染用户目录）。
+    pub(crate) boards: winc_agent::board::BoardStore,
     /// Git shadow repo 代码快照存储（测试模式默认关闭以免触发真实 git）。
     checkpoints: Option<Arc<CheckpointStore>>,
     /// 测试记录的已发起 RPC 请求（用于断言绝不发送 `terminal.kill`）。
@@ -76,6 +78,13 @@ impl Default for Hub {
             common_dir_ch: mpsc::channel(),
             sticky_owners: HashMap::new(),
             changes: super::changes::ChangesCache::default(),
+            boards: if cfg!(test) {
+                winc_agent::board::BoardStore::in_memory()
+            } else {
+                let file = winc_config::state_path()
+                    .and_then(|p| p.parent().map(|d| d.join("boards.json")));
+                winc_agent::board::BoardStore::load(file)
+            },
             checkpoints: if cfg!(test) {
                 None
             } else {

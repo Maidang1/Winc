@@ -353,6 +353,7 @@ pub const ACTIONS: &[Action] = {
         ToggleBreakpoint,
         ShowDebugPanel,
         ShowAgents,
+        OpenAgentBoards,
         ShowAllWorkspaces,
         NextWaitingAgent,
         ToggleAgentChat,

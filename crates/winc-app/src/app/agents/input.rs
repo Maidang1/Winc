@@ -17,6 +17,15 @@ impl App {
     /// 按下侧栏、标签栏或路径行中的第 `hit_index` 个命中目标（保存地址而非索引）。
     pub(in crate::app) fn agents_mouse_down(&mut self, hit_index: usize, pos: (f32, f32)) {
         if let Some((_, target)) = self.hits.agents.get(hit_index) {
+            if let AgentTarget::Board(super::board::BoardPart::CardOpen(card_id)) = target {
+                self.agents.board.drag_card_id = Some(card_id.clone());
+                self.pointer.drag = crate::app::Drag::BoardCard {
+                    start: pos,
+                    moving: false,
+                };
+                self.agents.board.drag_cursor = pos;
+                return;
+            }
             self.agents.pressed = Some((target.clone(), pos));
         }
     }
@@ -68,6 +77,25 @@ impl App {
                 self.open_context_menu(MenuTarget::AgentNode(address), at);
             }
             AgentTarget::SessionView { address, chat } => self.choose_agent_view(&address, chat),
+            AgentTarget::OpenBoards => self.open_agent_boards(),
+            AgentTarget::OpenHistory => self.open_agent_history(""),
+            AgentTarget::OpenUnread(address, created) => {
+                let term = self.agents_hub().borrow().registry().get(&address).cloned();
+                if let Some(term) = term
+                    && term.created_ms == created
+                    && !self.agent_snoozed(&term)
+                    && self.agent_facts(&term).weight == winc_layout::agents::list::Weight::Fresh
+                {
+                    self.finish_agent_group(false);
+                    self.agents.query.set_text("");
+                    self.show_agents_sidebar();
+                    self.go_to_agent(&term);
+                }
+            }
+            AgentTarget::OpenBoardCard { board_id, card_id } => {
+                self.open_board_card(board_id, card_id);
+            }
+            AgentTarget::Board(part) => self.press_board(part),
             AgentTarget::Chat { address, part } => self.press_chat(&address, part),
             AgentTarget::ToggleExited(key) => {
                 if !self.agents.exited_open.remove(&key) {
@@ -168,6 +196,14 @@ impl App {
 
     /// 处理侧栏 Agent 筛选输入框的按键：`Escape` 先清空再失焦，`Enter` 失焦或打开首个匹配项。
     pub(in crate::app) fn on_key_agent_query(&mut self, event: &KeyEvent, base: &str, cmd: bool) {
+        if self.agents.group_edit.is_some() {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => self.finish_agent_group(false),
+                Key::Named(NamedKey::Enter) => self.finish_agent_group(true),
+                _ => self.on_key_field(event, base, cmd),
+            }
+            return;
+        }
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
                 if !self.agents.query.text().is_empty() {
@@ -242,14 +278,13 @@ impl App {
 
     /// 构造 agent 节点右键菜单项。
     pub(in crate::app) fn agent_node_menu_entries(&self, addr: &str) -> Vec<MenuEntry> {
-        let live = self
-            .agents_hub()
-            .borrow()
-            .registry()
-            .get(addr)
-            .is_some_and(|t| t.live);
+        let term = self.agents_hub().borrow().registry().get(addr).cloned();
+        let live = term.as_ref().is_some_and(|t| t.live);
         let local = winc_agent::tree::is_local(addr);
-        let chat = self.shown_chat().is_some_and(|(_, a)| a == addr);
+        let chat = self
+            .find_agent_document(addr)
+            .and_then(|id| self.chat_address(id))
+            .is_some();
         let mut entries = if chat {
             vec![
                 MenuEntry::Item(MenuCommand::ChatOpenTerminal, live),
@@ -266,6 +301,30 @@ impl App {
         } else {
             vec![MenuEntry::Item(MenuCommand::AgentOpen, true)]
         };
+        if let Some(term) = term {
+            let entry = self.state.agents.session_entry(addr, term.created_ms);
+            let pin = if entry.is_some_and(|e| e.pinned) {
+                MenuCommand::AgentUnpin
+            } else {
+                MenuCommand::AgentPin
+            };
+            let snooze = if self.agent_snoozed(&term) {
+                MenuCommand::AgentWake
+            } else {
+                MenuCommand::AgentSnooze
+            };
+            entries.push(MenuEntry::Item(pin, true));
+            entries.push(MenuEntry::Item(MenuCommand::AgentSetGroup, true));
+            if entry.is_some_and(|e| !e.group.is_empty()) {
+                entries.push(MenuEntry::Item(MenuCommand::AgentClearGroup, true));
+            }
+            entries.push(MenuEntry::Item(snooze, true));
+            entries.push(MenuEntry::Item(
+                MenuCommand::AgentNextUnread,
+                self.unread_target().is_some(),
+            ));
+            entries.push(MenuEntry::Separator);
+        }
         entries.extend([
             MenuEntry::Item(MenuCommand::AgentChanges, local),
             MenuEntry::Item(MenuCommand::AgentCopyAddress, true),
@@ -273,7 +332,85 @@ impl App {
             MenuEntry::Item(MenuCommand::AgentInterrupt, live),
             MenuEntry::Item(MenuCommand::AgentKill, live),
         ]);
+        self.extend_chat_actions(addr, &mut entries);
         entries
+    }
+
+    /// 操作会话偏好，不向终端或模型发送指令。
+    pub(in crate::app) fn run_agent_list_command(&mut self, addr: &str, command: MenuCommand) {
+        if command == MenuCommand::AgentNextUnread {
+            if let Some((_, target)) = self.unread_target() {
+                self.activate_agent_target(target);
+            }
+            return;
+        }
+        let Some(created) = self
+            .agents_hub()
+            .borrow()
+            .registry()
+            .get(addr)
+            .map(|t| t.created_ms)
+        else {
+            return;
+        };
+        if command == MenuCommand::AgentSetGroup {
+            self.finish_agent_group(false);
+            self.show_agents_sidebar();
+            let previous = self.agents.query.text().to_owned();
+            self.agents.group_edit = Some((addr.into(), created, previous));
+            let group = self
+                .state
+                .agents
+                .session_entry(addr, created)
+                .map_or("", |e| e.group.as_str());
+            self.agents.query.set_text(group);
+            self.agents.query.select_all();
+            self.set_focus(crate::app::Focus::AgentQuery);
+            self.request_redraw();
+            return;
+        }
+        let wake = super::board::now_ms().saturating_add(3_600_000);
+        let address = addr.to_owned();
+        self.update_state(move |s| {
+            s.agents
+                .update_session_entry(&address, created, |entry| match command {
+                    MenuCommand::AgentPin => entry.pinned = true,
+                    MenuCommand::AgentUnpin => entry.pinned = false,
+                    MenuCommand::AgentClearGroup => entry.group.clear(),
+                    MenuCommand::AgentSnooze => entry.wake_ms = wake,
+                    MenuCommand::AgentWake => entry.wake_ms = 0,
+                    _ => {}
+                });
+        });
+        self.agents.reveal = Some(addr.to_owned());
+        self.request_redraw();
+    }
+
+    /// 结束分组名编辑，恢复原筛选。编辑期间地址被复用时丢弃本次输入。
+    pub(crate) fn finish_agent_group(&mut self, save: bool) {
+        let Some((addr, created, previous)) = self.agents.group_edit.take() else {
+            return;
+        };
+        let group = self.agents.query.text().trim().to_owned();
+        self.agents.query.set_text(&previous);
+        if self.focus == crate::app::Focus::AgentQuery {
+            self.set_focus(crate::app::Focus::Editor);
+        }
+        if save
+            && self
+                .agents_hub()
+                .borrow()
+                .registry()
+                .get(&addr)
+                .is_some_and(|t| t.created_ms == created)
+        {
+            self.agents.reveal = Some(addr.clone());
+            self.update_state(move |s| {
+                s.agents
+                    .update_session_entry(&addr, created, |entry| entry.group = group);
+            });
+        }
+        self.request_redraw();
     }
 
     /// 构造「启动 agent」菜单项。

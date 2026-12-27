@@ -16,8 +16,12 @@ import { requireFile } from "./collect-assets.mjs";
 
 // Must match the programs `cargo xtask server` builds (xtask/src/server.rs).
 export const serverSystems = [
-  "Linux-x86_64", "Linux-aarch64", "Darwin-arm64", "Darwin-x86_64",
-  "Windows-x86_64", "Windows-aarch64",
+  "Linux-x86_64",
+  "Linux-aarch64",
+  "Darwin-arm64",
+  "Darwin-x86_64",
+  "Windows-x86_64",
+  "Windows-aarch64",
 ];
 
 export const serverAsset = (version, system) => `winc-server-${version}-${system}`;
@@ -29,10 +33,12 @@ function built(dir, system) {
 }
 
 function manifest(dir) {
-  return serverSystems.map((system) => {
-    const content = readFileSync(built(dir, system));
-    return `${system}:${content.length}:${createHash("sha256").update(content).digest("hex")}`;
-  }).join(" ");
+  return serverSystems
+    .map((system) => {
+      const content = readFileSync(built(dir, system));
+      return `${system}:${content.length}:${createHash("sha256").update(content).digest("hex")}`;
+    })
+    .join(" ");
 }
 
 function stage(dir, out, version) {
@@ -48,7 +54,7 @@ function stage(dir, out, version) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [command, ...args] = process.argv.slice(2);
-    const value = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
+    const value = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
     if (!value("--dir")) throw new Error("missing --dir");
     if (command === "manifest") {
       const line = `WINC_REMOTE_SERVERS=${manifest(value("--dir"))}`;
@@ -60,5 +66,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     } else {
       throw new Error("usage: servers.mjs manifest|stage --dir <servers> [--out <assets>]");
     }
-  } catch (error) { console.error(error.message); process.exitCode = 1; }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }
