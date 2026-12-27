@@ -460,7 +460,7 @@ impl Default for AgentState {
 impl App {
     /// Agent 看板模块是否启用；依赖终端模块，终端关闭时视为关闭。
     pub(crate) fn agents_enabled(&self) -> bool {
-        self.config.agents_enabled == Some(true) && self.terminal_enabled()
+        self.config.agents_enabled.unwrap_or(true) && self.terminal_enabled()
     }
 
     /// 本窗口是否使用 Agent 工作台布局：侧栏外壳、单张主卡片和工作区底色。
@@ -1037,14 +1037,28 @@ mod tests {
     }
 
     #[test]
+    fn agents_default_to_enabled_with_terminal_and_respect_opt_out() {
+        let mut app = snapshot::blank_app(false);
+        app.config.terminal_enabled = Some(true);
+        assert_eq!(app.config.agents_enabled, None);
+        assert!(app.agents_enabled());
+        assert!(app.workbench_shown());
+
+        app.settings_toggle(Setting::AgentsModule);
+        assert_eq!(app.config.agents_enabled, Some(false));
+        assert!(!app.workbench_shown());
+        assert!(app.terminal_enabled());
+    }
+
+    #[test]
     fn agents_module_depends_on_terminal_module() {
         let mut app = snapshot::blank_app(false);
+        app.config.terminal_enabled = Some(false);
         assert!(!app.agents_enabled());
         assert!(!app.agents_hub().borrow().has_client());
 
         // 仅设置 agents_enabled 而关闭终端时视为关闭。
         app.config.agents_enabled = Some(true);
-        app.config.terminal_enabled = Some(false);
         assert!(!app.agents_enabled());
 
         // 通过设置开关打开 Agent 模块时会自动打开终端模块。
