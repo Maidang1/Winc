@@ -340,3 +340,197 @@ fn a_wide_diagram_opens_and_zooms_in_the_full_view() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 强制用尽屏外预算，避免测试结果受字体缓存和机器速度影响。
+fn deferred_preview() -> (App, tempfile::TempDir) {
+    let mut text = String::new();
+    for i in 0..700 {
+        if i == 500 {
+            text.push_str("## Destination\n\n");
+        } else if i % 5 == 0 {
+            text.push_str(&format!("> [!NOTE]\n> 提示 {i}\n\n"));
+        } else {
+            text.push_str(&format!("段落 {i} **abc**\n\n"));
+        }
+    }
+    preview_with_expired_budget(&text)
+}
+
+fn preview_with_expired_budget(text: &str) -> (App, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long.md");
+    std::fs::write(&path, text).unwrap();
+    let mut app = app_with(&path, false);
+    paint(&mut app);
+    app.preview.markdown.catch_up.budget = Some(std::time::Duration::ZERO);
+    app.set_preview_mode(PreviewMode::Preview);
+    app.wait_for_markdown();
+    paint_once(&mut app);
+    (app, dir)
+}
+
+#[test]
+fn deferred_preview_paints_visible_blocks_and_keeps_selection_at_destination() {
+    let (mut app, _dir) = deferred_preview();
+    let md = &app.preview.markdown;
+    let laid = md.layout.as_ref().unwrap();
+    assert!(md.catch_up.pending && laid.stale[500]);
+    assert!(laid.blocks[500].block.is_shed());
+    assert!(
+        laid.blocks_in(0.0, md.area.h)
+            .all(|i| !laid.stale[i] && !laid.blocks[i].block.items.is_empty())
+    );
+    let pending = laid.stale.iter().filter(|&&s| s).count();
+    app.jump_to_anchor("destination");
+    paint_once(&mut app);
+    let md = &app.preview.markdown;
+    let laid = md.layout.as_ref().unwrap();
+    assert!(md.pending_anchor.is_none());
+    assert!(laid.stale.iter().filter(|&&s| s).count() < pending);
+    assert!(!laid.stale[500]);
+    let y = laid.tops[500] - md.scroll();
+    assert!(y.abs() < 1.0, "{y}");
+    assert!(
+        laid.blocks_in(md.scroll() - laid.pad, md.scroll() + md.area.h - laid.pad)
+            .all(|i| !laid.stale[i] && !laid.blocks[i].block.is_shed())
+    );
+    let start = laid.starts[500];
+    app.preview.markdown.selection = Some((start + 11, start));
+    app.preview.markdown.catch_up.budget = None;
+    paint_once(&mut app);
+    let md = &app.preview.markdown;
+    let laid = md.layout.as_ref().unwrap();
+    assert!(!md.catch_up.pending && !laid.pending());
+    assert!((laid.tops[500] - md.scroll() - y).abs() < 1.0);
+    assert_eq!(app.markdown_selected_text().as_deref(), Some("Destination"));
+}
+
+#[test]
+fn deferred_preview_keeps_distant_live_caret_and_finishes_like_full_layout() {
+    let (mut app, _dir) = deferred_preview();
+    let byte = doc_text(&app).find("段落 603").unwrap();
+    let doc = app.editor.active_mut().unwrap();
+    doc.selection = winc_core::Selection::point(doc.text().rope().unwrap().byte_to_char(byte));
+    app.start_live_editing();
+    paint_once(&mut app);
+    let md = &app.preview.markdown;
+    let laid = md.layout.as_ref().unwrap();
+    let (_, y, _) = laid.caret_point(byte).unwrap();
+    let screen = y - md.scroll();
+    assert!(md.catch_up.pending && (0.0..md.area.h).contains(&screen));
+    app.preview.markdown.catch_up.budget = None;
+    paint_once(&mut app);
+    let md = &app.preview.markdown;
+    let laid = md.layout.as_ref().unwrap();
+    assert!(!laid.pending());
+    assert!((laid.caret_point(byte).unwrap().1 - md.scroll() - screen).abs() < 1.0);
+    let expected = (
+        laid.tops.clone(),
+        laid.starts.clone(),
+        laid.text(0, laid.chars()),
+    );
+    app.preview.markdown.layout = None;
+    paint_once(&mut app);
+    let laid = app.preview.markdown.layout.as_ref().unwrap();
+    assert_eq!(laid.tops, expected.0);
+    assert_eq!(laid.starts, expected.1);
+    assert_eq!(laid.text(0, laid.chars()), expected.2);
+}
+
+#[test]
+fn deferred_preview_selection_does_not_force_full_layout() {
+    let (mut app, _dir) = deferred_preview();
+    app.markdown_select_all();
+    paint_once(&mut app);
+    let laid = app.preview.markdown.layout.as_ref().unwrap();
+    assert!(laid.pending() && laid.stale[350]);
+    assert_eq!(app.preview.markdown.selection, Some((0, laid.chars())));
+    let selected = app.markdown_selected_text().unwrap();
+    assert!(selected.contains("Destination"));
+    assert!(selected.contains("段落 699 abc"));
+    app.preview.markdown.catch_up.budget = None;
+    paint_once(&mut app);
+    let laid = app.preview.markdown.layout.as_ref().unwrap();
+    assert!(!laid.pending());
+    assert_eq!(app.preview.markdown.selection, Some((0, laid.chars())));
+}
+
+/// 末尾空段会让 512 段文档越过缓存释放阈值，两边都应优先排首屏。
+/// 用是否发生字形排版、是否继续使用原数组来验证，不依赖墙钟速度。
+#[test]
+fn deferred_preview_is_independent_of_the_shed_threshold() {
+    use crate::app::preview::markdown::laid::SHED_BLOCKS;
+
+    let paragraph =
+        "混排 **中文** 和 English、`code`、*强调*、[链接](https://example.com)。".repeat(12);
+    for count in [511, 512, 513] {
+        let text = (0..count)
+            .map(|i| format!("条目 {i} {paragraph}"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        for suffix in ["", "\n\n"] {
+            let (mut app, _dir) = preview_with_expired_budget(&format!("{text}{suffix}"));
+            let md = &app.preview.markdown;
+            let laid = md.layout.as_ref().unwrap();
+            let n = count + usize::from(!suffix.is_empty());
+            assert_eq!(laid.blocks.len(), n);
+            assert!(md.catch_up.pending && laid.pending(), "{n} blocks");
+            assert!(
+                laid.blocks_in(0.0, md.area.h)
+                    .all(|i| !laid.stale[i] && !laid.blocks[i].block.items.is_empty())
+            );
+            assert!(laid.stale[count - 1] && laid.blocks[count - 1].block.items.is_empty());
+            let next = laid.stale.iter().position(|&s| s).unwrap();
+            let remaining = laid.stale.iter().filter(|&&s| s).count();
+            let storage = (
+                laid.blocks.as_ptr(),
+                laid.tops.as_ptr(),
+                laid.starts.as_ptr(),
+            );
+            paint_once(&mut app);
+            let laid = app.preview.markdown.layout.as_ref().unwrap();
+            assert_eq!(
+                storage,
+                (
+                    laid.blocks.as_ptr(),
+                    laid.tops.as_ptr(),
+                    laid.starts.as_ptr()
+                )
+            );
+            assert_eq!(laid.stale.iter().filter(|&&s| s).count(), remaining - 1);
+            assert!(!laid.stale[next]);
+            assert_eq!(laid.blocks[next].block.is_shed(), n > SHED_BLOCKS);
+            // 预算用尽时跳到尚未排版的段落，本帧必须仍能看到它。
+            let target = count - 40;
+            app.scroll_markdown_to(laid.tops[target]);
+            paint_once(&mut app);
+            let md = &app.preview.markdown;
+            let laid = md.layout.as_ref().unwrap();
+            assert!(!laid.stale[target] && !laid.blocks[target].block.items.is_empty());
+            assert!((laid.tops[target] - md.scroll()).abs() < md.area.h);
+        }
+    }
+}
+
+#[test]
+fn deferred_preview_shares_repeated_blocks_across_frames() {
+    let mut blocks: Vec<_> = (0..700).map(|i| format!("第 {i} 段")).collect();
+    // 第一块超过三屏，首帧额外测量第二块，下一帧恰好测到第三块。
+    blocks[0] = format!("```\n{}```", "line\n".repeat(200));
+    blocks[600] = blocks[2].clone();
+    let (mut app, _dir) = preview_with_expired_budget(&blocks.join("\n\n"));
+    let laid = app.preview.markdown.layout.as_ref().unwrap();
+    assert!(laid.stale[2] && laid.stale[600]);
+    paint_once(&mut app);
+    let laid = app.preview.markdown.layout.as_ref().unwrap();
+    assert!(!laid.stale[2] && laid.stale[600]);
+    // 用另一帧完成余下的补排，确认重复段落共用之前的测量。
+    app.preview.markdown.catch_up.budget = None;
+    paint_once(&mut app);
+    let laid = app.preview.markdown.layout.as_ref().unwrap();
+    assert!(!laid.pending() && laid.measured.is_empty());
+    assert!(std::sync::Arc::ptr_eq(
+        &laid.blocks[2].block,
+        &laid.blocks[600].block
+    ));
+}

@@ -233,51 +233,63 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let toggled = app.preview.markdown.toggled_now.take();
     let refold = std::mem::take(&mut app.preview.markdown.refold);
     // 很长的文档只保留这个范围内的块的排版结果：视口前后各两屏，以及光标、选区所在的块前后。
-    let near = {
-        let view = drawn_scroll(app.preview.markdown.scroll()) - pad;
+    let blocks: Vec<_> = {
         let around = |block: usize| block.saturating_sub(NEAR_BLOCKS)..block + NEAR_BLOCKS + 1;
         let chosen = app.preview.markdown.selection;
-        let picked = (app.preview.markdown.layout.as_ref().zip(chosen)).map(|(laid, (a, b))| {
-            let block = |at: usize| laid.starts.partition_point(|&s| s <= at).saturating_sub(1);
-            block(a.min(b)).saturating_sub(1)..block(a.max(b)) + 2
-        });
+        let picked = (app.preview.markdown.layout.as_ref().zip(chosen))
+            .into_iter()
+            .flat_map(|(laid, (a, b))| {
+                let block = |at: usize| laid.starts.partition_point(|&s| s <= at).saturating_sub(1);
+                // 全选时只需保留两个端点，屏外文字无需字形。
+                [block(a), block(b)].map(|i| i.saturating_sub(1)..i + 2)
+            });
         let caret = live.as_ref().map(|live| around(live.block));
-        Near {
-            rows: (view - area.h * 2.0, view + area.h * 3.0),
-            blocks: caret.into_iter().chain(picked).collect(),
-        }
+        caret
+            .into_iter()
+            .chain(picked)
+            .chain(app.pending_anchor_block().map(around))
+            .collect()
     };
-    let layout::LayoutOutput {
-        mut laid,
-        still,
-        before,
-    } = layout::resolve_layout(
-        app,
-        frame,
-        layout::LayoutInput {
-            parsed: &parsed,
-            key,
-            source,
-            live: live.as_ref(),
-            live_key: live_key.as_ref(),
-            near,
-            area,
-            pad,
-            loaded,
-            toggled,
-            refold,
-        },
-    );
-    laid.left = left;
-    laid.pad = pad;
-    laid.set_upstream(app.live_upstream());
-    app.preview.markdown.height = laid.height + pad * 2.0;
-    // 可编辑的预览与编辑区相同：内容高于一屏时，最后一行下方可以滚出一段空白。
-    if app.markdown_live() && app.preview.markdown.height > area.h {
-        app.preview.markdown.height += area.h * winc_layout::OVERSCROLL;
-    }
-    keep_caret_still(app, still, &laid);
-    app.preview.markdown.layout = Some(laid);
+    let mut resolve = |app: &mut App, loaded, toggled, refold| {
+        let view = drawn_scroll(app.preview.markdown.scroll()) - pad;
+        let near = Near {
+            rows: (view - area.h * 2.0, view + area.h * 3.0),
+            blocks: blocks.clone(),
+        };
+        let layout::LayoutOutput {
+            mut laid,
+            still,
+            before,
+        } = layout::resolve_layout(
+            app,
+            frame,
+            layout::LayoutInput {
+                parsed: &parsed,
+                key,
+                source,
+                live: live.as_ref(),
+                live_key: live_key.as_ref(),
+                near,
+                area,
+                pad,
+                loaded,
+                toggled,
+                refold,
+            },
+        );
+        laid.left = left;
+        laid.pad = pad;
+        laid.set_upstream(app.live_upstream());
+        app.preview.markdown.height = laid.height + pad * 2.0;
+        // 可编辑的预览与编辑区相同：内容高于一屏时，最后一行下方可以滚出一段空白。
+        if app.markdown_live() && app.preview.markdown.height > area.h {
+            app.preview.markdown.height += area.h * winc_layout::OVERSCROLL;
+        }
+        keep_caret_still(app, still, &laid);
+        app.preview.markdown.layout = Some(laid);
+        before
+    };
+    let before = resolve(app, loaded, toggled, refold);
     app.follow_live_caret();
     // 分栏时预览跟随源代码滚动，切到仅预览时对齐一次。
     if area != app.layout.editor {
@@ -289,6 +301,17 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     app.scroll_to_pending_anchor();
     app.scroll_to_pending_reading();
     app.hold_book_place();
+    // 恢复阅读位置、跳转等在取得布局后才决定新视口。目标仍是估算块或已经释放时，
+    // 本帧就补齐可见内容，不能依赖下一次滚动触发重绘。
+    let md = &app.preview.markdown;
+    let y = md.scroll().min(md.max_scroll()) - pad;
+    if md.layout.as_ref().is_some_and(|l| {
+        l.near.is_some()
+            && l.blocks_in(y, y + area.h)
+                .any(|i| l.blocks[i].block.is_shed())
+    }) {
+        resolve(app, Vec::new(), None, false);
+    }
     // 拖动的状态在取出 `layout` 之前推进：列表项的形状按当前排版计算。
     let dragging = drag_view::prepare(app);
     drag_view::draw_hover_highlight(app, frame, area);

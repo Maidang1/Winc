@@ -49,6 +49,10 @@ pub(crate) struct BlockEntry {
     pub(crate) hash: u64,
     /// 解析结果中的内容哈希（`Markdown::hashes`），包含块的原文形状，用来在换序前后找到同一块。
     pub(crate) content: u64,
+    /// 与上一块的间距（折叠后隐藏的块为零）。续排只校正坐标，不重复计算边距。
+    gap: f32,
+    /// 同内容的可开合块的序号，供续排和滚动时复用。
+    repeat: u32,
     /// 排版结果。
     pub(crate) block: Arc<LaidBlock>,
 }
@@ -90,9 +94,13 @@ pub(crate) struct Laid {
     /// 上一次横向滚动使其可见的光标位置（原文字节偏移），见 [`Laid::follow_caret`]。文字和
     /// 光标都未变时重排后沿用。
     pub(crate) followed: Option<usize>,
-    /// 各顶层块是否仍沿用旧条件下的排版结果（见 [`Later`]）；全部按当前条件排好时为空。
+    /// 各顶层块是否仍使用估算高度或旧排版（见 [`Later`]）；全部按当前条件排好时为空。
     pub(crate) stale: Vec<bool>,
-    /// 排版时保留了排版结果的范围（见 [`Near`]）；文档不长、全部保留时为 `None`。
+    /// 下一个待排块。续排不再扫描已完成的前缀。
+    next_stale: usize,
+    /// 只在补排期间保存已排好的屏外块。长文中重复的段落跨帧共用一次测量。
+    pub(crate) measured: HashMap<u64, Arc<LaidBlock>>,
+    /// 已排好的视口及其附近。全部排完且保留所有绘制项时为 `None`。
     pub(crate) near: Option<Near>,
     /// 各顶层块作为标题时下面可以收起的一节（见 `Markdown::sections`）。
     pub(crate) sections: Vec<Option<winc_preview::markdown::Section>>,
@@ -100,10 +108,11 @@ pub(crate) struct Laid {
     pub(crate) sections_source: usize,
 }
 
-/// 分帧排版的依据：排版条件变化而文字未变时，视口内的块立即重排，其余的块在超过时限后沿用
-/// 旧结果，由之后的各帧继续重排。
+/// 分帧排版的依据：视口内的块立即排版，超过时限后屏外块沿用旧结果或估算高度。
 pub(crate) struct Later<'a> {
-    /// 旧的各顶层块，与本次排版的各块一一对应。
+    /// 仅在内容和排版条件未变时转交上一帧的屏外结果。
+    pub(crate) measured: HashMap<u64, Arc<LaidBlock>>,
+    /// 上一轮的块，内容哈希相同时可以暂用，初次排版时为空。
     pub(crate) old: &'a [BlockEntry],
     /// 必须按当前条件重排的块，即视口内的块。
     pub(crate) window: std::ops::Range<usize>,
@@ -148,8 +157,8 @@ impl Near {
     }
 }
 
-/// 一帧中排版 [`Later::window`] 之外的块的时限：4 毫秒，约为 60 Hz 下一帧间隔的四分之一。
-pub(crate) const LAYOUT_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+/// 每帧屏外排版预算，给可见块、绘制和输入处理留出时间。
+pub(crate) const LAYOUT_BUDGET: std::time::Duration = std::time::Duration::from_micros(700);
 
 /// 预览上的一个位置：左边缘（相对内容左边）、所在那一行铺底色的上边缘（和滚动位置同一个
 /// 量法）和高度，均为逻辑像素；见 [`point_of`]。
@@ -459,10 +468,9 @@ pub(crate) fn hidden_blocks(
     hidden
 }
 
-/// 按 `key` 排整份文档，`reuse` 里有同样内容的块直接沿用。
+/// 按 `key` 排整份文档，`reuse` 提供可沿用的块及其过期标记，只有排完的块能直接沿用。
 ///
-/// 可编辑的预览中光标所在的叶子块（`live`）显示原文，这一块不沿用，排出的结果也不留给其他
-/// 时候用。
+/// 可编辑的预览中光标所在的叶子块（`live`）显示原文，按原文和光标位置单独判断能否沿用。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lay_out(
     app: &mut App,
@@ -472,16 +480,20 @@ pub(crate) fn lay_out(
     source: usize,
     sections: Vec<Option<winc_preview::markdown::Section>>,
     live: Option<&crate::app::preview::markdown::LiveLeaf>,
-    reuse: Vec<BlockEntry>,
-    later: Option<Later<'_>>,
-    near: Option<Near>,
+    reuse: (&[BlockEntry], &[bool]),
+    later: Later<'_>,
+    near: Near,
 ) -> Laid {
+    let (reuse, stale_before) = reuse;
+    let fresh_before = |i: usize| !stale_before.get(i).copied().unwrap_or(false);
     let mut by_hash: Option<HashMap<u64, &Arc<LaidBlock>>> = None;
+    let mut measured = later.measured;
     // 光标所在顶层块现在的原文，和叶子块在其中的范围。
     let raw = live_raw(app, parsed, live);
     let folded = (app.editor.active()).and_then(|d| app.preview.markdown.folds.get(&d.id));
     let hidden = hidden_blocks(&sections, folded, live.map(|l| l.block));
-    let near = near.filter(|_| parsed.blocks.len() > SHED_BLOCKS);
+    // 所有文档都按视口和时间预算排版。块数只决定排好后是否释放屏外绘制项。
+    let shed = parsed.blocks.len() > SHED_BLOCKS;
     let numbers = key.headings.then(|| app.heading_numbers(parsed, source));
     let (blocks, tops, starts, chars, y, stale, wanted) = with_cx(app, frame, key, |cx, env| {
         let mut blocks = Vec::with_capacity(parsed.blocks.len());
@@ -490,6 +502,8 @@ pub(crate) fn lay_out(
         let (mut y, mut below, mut chars) = (0.0, None, 0);
         let mut stale = Vec::new();
         let mut fresh = 0usize;
+        let mut progressed = false;
+        let mut expired = false;
         // 内容相同、有开合状态的块从第二个起使用不同的键，并带上序号，各自记录开合状态；其余
         // 的块内容相同时共用排版结果。
         let mut repeats: HashMap<u64, u32> = HashMap::new();
@@ -523,6 +537,8 @@ pub(crate) fn lay_out(
                     LaidBlock::new(0.0, Vec::new(), Vec::new(), "".into(), 0, Box::default());
                 blocks.push(BlockEntry {
                     hash: !hash,
+                    gap: 0.0,
+                    repeat,
                     content: parsed.hashes[i],
                     block: Arc::new(empty),
                 });
@@ -536,65 +552,79 @@ pub(crate) fn lay_out(
             };
             // 先核对同一位置的块，其他块移位时才按哈希查找。原文块的哈希已包含块序号。
             let reused = match reuse.get(i) {
-                Some(entry) if entry.hash == hash => Some(&entry.block),
-                _ if raw.is_some() && later.is_none() => None,
+                Some(entry) if entry.hash == hash => fresh_before(i).then_some(&entry.block),
+                _ if raw.is_some() => None,
                 _ => by_hash
-                    .get_or_insert_with(|| reuse.iter().map(|e| (e.hash, &e.block)).collect())
+                    .get_or_insert_with(|| {
+                        reuse
+                            .iter()
+                            .enumerate()
+                            .filter(|(j, _)| fresh_before(*j))
+                            .map(|(_, e)| (e.hash, &e.block))
+                            .collect()
+                    })
                     .get(&hash)
                     .copied(),
-            };
-            let kept = later.as_ref().and_then(|later| {
-                let entry = later.old.get(i)?;
-                let keep = entry.hash == hash
-                    && !later.window.contains(&i)
-                    && reused.is_none()
-                    && std::time::Instant::now() >= later.deadline;
-                keep.then(|| Arc::clone(&entry.block))
-            });
-            if kept.is_some() {
-                stale.resize(parsed.blocks.len(), false);
-                stale[i] = true;
             }
-            // 沿用的结果已经释放了要画的项，而这一块在需要保留的范围内：重新排版。
-            let (margin, _) = margins(block, key.base, false);
-            let top = y + below.map_or(0.0, |below: f32| below.max(margin));
-            let wanted = |laid: &LaidBlock| {
-                let needed = near
-                    .as_ref()
-                    .is_none_or(|near| near.holds(i, top, laid.height));
-                !(needed && laid.is_shed())
-            };
-            let reused = reused.filter(|laid| wanted(laid)).cloned();
-            let kept = kept.filter(|laid| wanted(laid));
+            .or_else(|| measured.get(&hash));
+            let (margin, margin_bottom) = margins(block, key.base, false);
+            let gap = below.map_or(0.0, |below: f32| below.max(margin));
+            let top = y + gap;
+            let old = later.old.get(i).filter(|e| e.hash == hash);
+            let required =
+                |height| raw.is_some() || later.window.contains(&i) || near.holds(i, top, height);
+            let reused = reused
+                .filter(|b| !b.is_shed() || (shed && !required(b.height)))
+                .cloned();
+            // 每帧至少推进一个屏外块，避免仅遍历已完成的前缀就耗尽预算。
+            let mut kept = None;
+            if reused.is_none() && !required(old.map_or(0.0, |e| e.block.height)) {
+                expired = expired || (progressed && std::time::Instant::now() >= later.deadline);
+                if expired {
+                    let pending = old.map_or_else(
+                        || Arc::new(block::estimate(contents.unwrap_or(block), key)),
+                        |e| Arc::clone(&e.block),
+                    );
+                    if !required(pending.height) {
+                        if stale.is_empty() {
+                            stale.resize(parsed.blocks.len(), false);
+                        }
+                        stale[i] = true;
+                        kept = Some(pending);
+                    }
+                } else {
+                    progressed = true;
+                }
+            }
+            let measure = reused.is_none() && kept.is_none();
             let laid = reused.or(kept).unwrap_or_else(|| {
                 // 很长的文档每排完 [`SHED_BLOCKS`] 块清空一次排版缓存，排版期间缓存不随文档增长。
                 fresh += 1;
-                if near.is_some() && fresh.is_multiple_of(SHED_BLOCKS) {
+                if shed && fresh.is_multiple_of(SHED_BLOCKS) {
                     cx.memo.keep_only(std::iter::empty());
                 }
                 let block = contents.unwrap_or(block);
                 Arc::new(lay_block(cx, block, key.width, env, raw, number))
             });
             // 不在需要保留的范围内的块释放要画的项；显示原文的块（光标所在）总是保留。
-            let far = near
-                .as_ref()
-                .is_some_and(|near| !near.holds(i, top, laid.height));
-            let laid = if far && raw.is_none() && !laid.is_shed() {
+            let far = !required(laid.height);
+            let laid = if shed && far && !laid.is_shed() {
                 Arc::new(laid.shed())
             } else {
                 laid
             };
+            if measure && far {
+                measured.insert(hash, Arc::clone(&laid));
+            }
             starts.push(chars);
             chars += laid.chars;
-            let (margin_top, margin_bottom) = margins(block, key.base, false);
-            if let Some(below) = below {
-                y += f32::max(below, margin_top);
-            }
-            tops.push(y);
-            y += laid.height;
+            tops.push(top);
+            y = top + laid.height;
             below = Some(margin_bottom);
             blocks.push(BlockEntry {
                 hash,
+                gap,
+                repeat,
                 content: parsed.hashes[i],
                 block: laid,
             });
@@ -623,8 +653,14 @@ pub(crate) fn lay_out(
         pad: 0.0,
         hscroll: HashMap::new(),
         followed: None,
+        next_stale: stale.iter().position(|&s| s).unwrap_or_default(),
+        measured: if stale.is_empty() {
+            HashMap::new()
+        } else {
+            measured
+        },
+        near: (shed || !stale.is_empty()).then_some(near),
         stale,
-        near,
         sections,
         sections_source: source,
     }
@@ -657,6 +693,126 @@ pub(crate) fn line_box(baseline: f32, size: f32) -> (f32, f32) {
 }
 
 impl Laid {
+    /// 内容、排版条件和保留范围都没有变化，直接在已有布局上补排屏外块。
+    /// 这些块不含光标和折叠隐藏的内容。每帧至少排一块，不重建整篇的索引和哈希表。
+    pub(crate) fn resume(
+        &mut self,
+        app: &mut App,
+        frame: &mut Frame<'_>,
+        parsed: &winc_preview::markdown::Markdown,
+    ) {
+        let deadline = app.preview.markdown.catch_up.deadline();
+        let key = self.key;
+        let numbers = key
+            .headings
+            .then(|| app.heading_numbers(parsed, self.source));
+        let shed = self.blocks.len() > SHED_BLOCKS;
+        let mut height_from = None;
+        let mut chars_from = None;
+        let mut text_changed = false;
+        let wanted = with_cx(app, frame, key, |cx, env| {
+            loop {
+                let i = self.next_stale;
+                let entry = &mut self.blocks[i];
+                let laid = self.measured.entry(entry.hash).or_insert_with(|| {
+                    let number = numbers.as_ref().and_then(|n| n.heading(i));
+                    let contents = numbers.as_ref().and_then(|n| n.contents(i));
+                    cx.repeat = entry.repeat;
+                    let block = contents.unwrap_or(&parsed.blocks[i]);
+                    let laid = lay_block(cx, block, key.width, env, None, number);
+                    Arc::new(if shed { laid.shed() } else { laid })
+                });
+                if entry.block.height != laid.height {
+                    height_from.get_or_insert(i);
+                }
+                if entry.block.chars != laid.chars {
+                    chars_from.get_or_insert(i);
+                }
+                text_changed |= entry.block.text != laid.text;
+                entry.block = Arc::clone(laid);
+                self.stale[i] = false;
+                let Some(skip) = self.stale[i + 1..].iter().position(|&s| s) else {
+                    self.stale.clear();
+                    self.measured = HashMap::new();
+                    break;
+                };
+                self.next_stale = i + 1 + skip;
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
+            std::mem::take(&mut cx.wanted)
+        });
+        for (path, url) in wanted {
+            app.request_markdown_image(&path, &url);
+        }
+        // 只在尺寸变化时更新受影响的坐标。按原顺序累加，避免分帧反复加减浮点差值产生漂移。
+        if let Some(first) = height_from {
+            let scroll = app.preview.markdown.scroll();
+            let held = self.place_at(scroll - self.pad);
+            let mut y = self.tops[first] + self.blocks[first].block.height;
+            for (top, entry) in self.tops[first + 1..]
+                .iter_mut()
+                .zip(&self.blocks[first + 1..])
+            {
+                *top = y + entry.gap;
+                y = *top + entry.block.height;
+            }
+            self.height = y;
+            self.caret.set(None);
+            if let Some((i, off)) = held.filter(|(i, _)| *i > first) {
+                let to = self.tops[i] + off + self.pad;
+                if let Some(near) = &mut self.near {
+                    near.rows.0 += to - scroll;
+                    near.rows.1 += to - scroll;
+                }
+                app.preview.markdown.set_scroll(to);
+            }
+        }
+        if let Some(first) = chars_from {
+            let md = &mut app.preview.markdown;
+            let locate = |at| {
+                let i = self.starts.partition_point(|&s| s <= at).saturating_sub(1);
+                if at >= self.chars {
+                    (self.blocks.len(), 0)
+                } else {
+                    (i, at - self.starts[i])
+                }
+            };
+            let selection = md.selection.map(|(a, b)| (locate(a), locate(b)));
+            let drag = md.drag_unit.map(|(n, (a, b))| (n, locate(a), locate(b)));
+            let mut at = self.starts[first];
+            for (start, entry) in self.starts[first..].iter_mut().zip(&self.blocks[first..]) {
+                *start = at;
+                at += entry.block.chars;
+            }
+            self.chars = at;
+            let offset = |(i, local): (usize, usize)| {
+                self.starts
+                    .get(i)
+                    .map_or(at, |start| start + local.min(self.blocks[i].block.chars))
+            };
+            md.selection = selection.map(|(a, b)| (offset(a), offset(b)));
+            md.drag_unit = drag.map(|(n, a, b)| (n, (offset(a), offset(b))));
+        }
+        let md = &mut app.preview.markdown;
+        if text_changed {
+            md.find_doc = None;
+        }
+        if !shed {
+            if !self.pending() {
+                self.near = None;
+            }
+        } else if !self.pending() || md.memo.len() > SHED_BLOCKS {
+            // 批量回收补排用过的缓存，不为每一帧遍历整篇文档。
+            if let Some(near) = &self.near {
+                let kept = self.near_blocks(near);
+                md.memo
+                    .keep_only(kept.iter().map(|&i| &*self.blocks[i].block.memo));
+            }
+        }
+    }
+
     /// 只滚动、跳转到保留的范围（[`Near`]）之外时就地刷新：离开新范围 `near` 的块释放要画的
     /// 项，进入新范围的已释放的块重新排版，其余的块和各块的位置不变。
     ///
@@ -695,14 +851,10 @@ impl Laid {
                 .then(|| app.heading_numbers(parsed, self.source));
             let wanted = with_cx(app, frame, key, |cx, env| {
                 for i in entering {
-                    let (block, hash) = (&parsed.blocks[i], parsed.hashes[i]);
+                    let block = &parsed.blocks[i];
                     let number = numbers.as_ref().and_then(|n| n.heading(i));
                     let contents = numbers.as_ref().and_then(|n| n.contents(i));
-                    // 与整篇排版相同：有开合状态的块取它在内容相同的块中的序号。
-                    cx.repeat = match has_toggles(block) {
-                        true => parsed.hashes[..i].iter().filter(|&&h| h == hash).count() as u32,
-                        false => 0,
-                    };
+                    cx.repeat = self.blocks[i].repeat;
                     let block = contents.unwrap_or(block);
                     let laid = lay_block(cx, block, key.width, env, None, number);
                     self.blocks[i].block = Arc::new(laid);
@@ -731,7 +883,7 @@ impl Laid {
         blocks
     }
 
-    /// 是否仍有沿用旧结果的块。
+    /// 是否还有未排完的块。
     pub(crate) fn pending(&self) -> bool {
         !self.stale.is_empty()
     }

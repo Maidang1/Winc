@@ -206,3 +206,76 @@ pub(super) fn lay_block(
     laid.preview = out.preview;
     laid
 }
+
+/// 屏外块暂时只保留可查找的文字和估计高度，不进字形测量。正文按半角约半个字号、
+/// 中日韩字符（通常三个字节）约一个字号估算，表格和代码另按行数计。
+pub(super) fn estimate(block: &Block, key: Key) -> LaidBlock {
+    let mut text = String::new();
+    collect_text(block, &mut text);
+    let line = key.base * 1.5;
+    let height = match block {
+        Block::Table(_, rows, _) => rows.len() as f32 * (line + key.base),
+        Block::Code { .. } => text.lines().count() as f32 * line + key.base * 2.0,
+        Block::Heading(level, _) if *level <= 2 => key.base * 2.5,
+        Block::Rule(_) => 1.0,
+        _ => text
+            .lines()
+            .map(|s| {
+                let width = (s.len() + s.chars().count()) as f32 * key.base * 0.25;
+                (width / key.width).ceil().max(1.0) * line
+            })
+            .sum(),
+    };
+    let mut laid = LaidBlock::default().shed();
+    laid.height = height.max(1.0);
+    laid.chars = text.chars().count();
+    laid.text = text.into_boxed_str();
+    laid
+}
+
+/// 和排版一样在段落、单元格之后换行。提示标题、图表等生成的文字在补排时校正。
+fn collect_text(block: &Block, text: &mut String) {
+    let mut push = |s: &str| {
+        use winc_preview::markdown::IMAGE_MARK;
+        if s.contains(IMAGE_MARK) {
+            text.extend(s.chars().filter(|&c| c != IMAGE_MARK));
+        } else {
+            text.push_str(s);
+        }
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+    };
+    match block {
+        Block::Heading(_, inline) | Block::Paragraph(inline) => push(&inline.text),
+        Block::Code { text, .. } | Block::Math(text, _) => push(text),
+        Block::Quote(_, blocks) | Block::Footnote(_, blocks) => {
+            for b in blocks {
+                collect_text(b, text);
+            }
+        }
+        Block::List(_, items) => {
+            for b in items.iter().flat_map(|item| &item.blocks) {
+                collect_text(b, text);
+            }
+        }
+        Block::Table(_, rows, _) => {
+            for cell in rows.iter().flatten() {
+                push(&cell.text);
+            }
+        }
+        Block::Details {
+            open,
+            summary,
+            blocks,
+        } => {
+            push(&summary.text);
+            if *open {
+                for b in blocks {
+                    collect_text(b, text);
+                }
+            }
+        }
+        Block::Rule(_) => {}
+    }
+}

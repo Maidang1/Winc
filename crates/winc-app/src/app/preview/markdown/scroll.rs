@@ -32,7 +32,7 @@ pub struct CatchUp {
     /// 一帧中排版视口之外的块的时限；`None` 时取
     /// [`LAYOUT_BUDGET`](super::laid::LAYOUT_BUDGET)，测试中不设时限。
     pub budget: Option<std::time::Duration>,
-    /// 本帧绘制后是否仍有沿用旧结果的块；为真时逐帧重绘，直到全部排完。
+    /// 本帧绘制后是否仍有未排完的块；为真时逐帧重绘，直到全部排完。
     pub pending: bool,
 }
 
@@ -190,6 +190,16 @@ impl App {
         list.shift += steps as isize;
         self.request_redraw();
         true
+    }
+
+    /// 优先排出待跳转锚点所在块，避免等到全文补排完成。
+    pub(crate) fn pending_anchor_block(&self) -> Option<usize> {
+        let md = &self.preview.markdown;
+        let (id, anchor, _) = md.pending_anchor.as_ref()?;
+        if md.doc != Some(*id) {
+            return None;
+        }
+        folds::anchor_block(md.parsed.as_ref()?, &percent_decode(anchor).to_lowercase())
     }
 
     /// 排版完成后，若有属于该文档的待跳转标题（见 [`App::open_markdown_file`]），滚动到该标题。
@@ -437,7 +447,18 @@ impl App {
     pub(in crate::app) fn jump_to_anchor(&mut self, anchor: &str) {
         let Some((top, height)) = crate::app::preview::markdown::laid::anchor_box(self, anchor)
         else {
-            if !self.unfold_to_anchor(anchor) {
+            if self.unfold_to_anchor(anchor) {
+                return;
+            }
+            let md = &self.preview.markdown;
+            if md.catch_up.pending
+                && let Some(id) = md.doc
+            {
+                self.track_navigation();
+                self.preview.markdown.pending_anchor =
+                    Some((id, anchor.to_owned(), self.markdown_top_line()));
+                self.request_redraw();
+            } else {
                 self.flash(t!("preview-markdown-heading-not-found"));
             }
             return;
