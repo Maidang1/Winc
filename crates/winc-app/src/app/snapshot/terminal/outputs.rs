@@ -85,3 +85,68 @@ fn restored_terminals_replay_and_record_their_output() {
     assert!(session.outputs.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn panel_output_redraws_immediately_and_matches_a_full_frame() {
+    let mut app = blank_app(false);
+    app.config.ui_animations = Some(false);
+    let mut term = show_terminal(&mut app, "");
+    let dir = tempfile::tempdir().unwrap();
+    let log = app.attach_recording_helper(dir.path());
+    app.request_redraw();
+    app.paint_now();
+    let id = app.terminal.tab().unwrap().id;
+    let pixels = |app: &App| {
+        app.frame
+            .renderer
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .pixels
+            .clone()
+    };
+    let before = pixels(&app);
+    app.frame.dirty = false;
+    // 即使刚画完一帧也立即请求绘制。两批输出在同一帧之前到达，第二批会滚动整屏。
+    app.frame.frame_interval = std::time::Duration::from_secs(1);
+    app.schedule_agent_spin(std::time::Instant::now());
+    for batch in 0..2 {
+        for i in 0..20 {
+            term.feed(format!("line {}\r\n", batch * 20 + i).as_bytes());
+        }
+        let frame = term.take_frame().unwrap();
+        let rows: Vec<_> = frame.lines.iter().map(|(row, _)| *row).collect();
+        let in_place = !frame.full && frame.scroll == 0;
+        app.terminal_message(FromHelper::Frame { tab: id, frame });
+        let area = app.terminal_change(id, &rows, in_place).unwrap();
+        assert!(area.1.h <= app.layout.terminal.h);
+        app.request_terminal_redraw(vec![area]);
+        assert!(app.frame.dirty);
+    }
+    app.paint_now();
+    assert!(app.last_frame_was_partial());
+    let partial = pixels(&app);
+    assert!(partial != before);
+    app.frame.renderer.as_mut().unwrap().invalidate();
+    app.request_redraw();
+    app.paint_now();
+    assert!(partial == pixels(&app));
+
+    let (_, lines) = term.lines_between(0, 40);
+    assert_eq!(lines.len(), 40);
+    for (i, line) in lines.iter().enumerate() {
+        assert_eq!(line.trimmed(), format!("line {i}"));
+    }
+    let tab = app.terminal.tab().unwrap();
+    assert_eq!(tab.line(39).unwrap().trimmed(), "line 39");
+
+    // 上翻时新输出不能把视口带走；输入立即发给辅助进程并回到底部。
+    app.scroll_terminal(3);
+    let top = app.terminal.tab().unwrap().top();
+    feed_and_apply(&mut app, &mut term, b"line 40\r\n");
+    assert_eq!(app.terminal.tab().unwrap().top(), top);
+    app.terminal_input(b"x".to_vec());
+    assert_eq!(app.input_sent_to(&log, id), b"x");
+    assert_eq!(app.terminal.tab().unwrap().scroll_position().0, 0.0);
+}

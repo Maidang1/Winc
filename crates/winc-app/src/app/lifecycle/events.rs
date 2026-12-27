@@ -19,6 +19,7 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
 
+        crate::startup::mark("resumed");
         // 背景图层在创建窗口的同时生成，第一帧绘制时通常已经就绪。窗口大小按上次的估计，
         // 缩放系数按主屏幕的估计，图层的大小允许与实际所需的有出入。
         let expected =
@@ -149,6 +150,7 @@ impl ApplicationHandler<UserEvent> for App {
                 .with_fullsize_content_view(true);
         }
 
+        crate::startup::mark("window_start");
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(e) => {
@@ -158,6 +160,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
         };
 
+        crate::startup::mark("window_end");
         let win_proxy = self
             .link
             .proxy
@@ -243,6 +246,7 @@ impl ApplicationHandler<UserEvent> for App {
         })
         .collect();
 
+        crate::startup::mark("renderer_start");
         let fonts = self.frame.fonts.clone();
         let renderer =
             match Renderer::with_font_system(window.clone(), self.palette.frame_bg, fonts) {
@@ -254,6 +258,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             };
 
+        crate::startup::mark("renderer_end");
         #[cfg(test)]
         let renderer = FrameRenderer::unpooled(renderer);
         self.frame.renderer = Some(renderer);
@@ -334,8 +339,10 @@ impl ApplicationHandler<UserEvent> for App {
         // 恢复的视口可以不包含光标；命令行指定的位置由首帧的 run_when_loaded 定位。
         self.clamp_scroll();
 
+        crate::startup::mark("hidden_start");
         // 先在尚未显示（Windows 上为遮蔽）的窗口上绘制第一帧，再显示窗口，避免出现一帧白屏。
         self.redraw();
+        crate::startup::mark("hidden_end");
         #[cfg(windows)]
         self.sync_window_input();
 
@@ -357,6 +364,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.enter_fullscreen();
         }
 
+        crate::startup::mark("shown");
         // 显示链接绑定窗口所在的屏幕，因此在窗口显示之后才创建。
         #[cfg(target_os = "macos")]
         {
@@ -377,6 +385,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
 
         window.request_redraw();
+        crate::startup::mark("requested");
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {

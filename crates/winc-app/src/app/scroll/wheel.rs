@@ -36,10 +36,8 @@ pub(in crate::app) const WHEEL_GESTURE_GAP: Duration = Duration::from_millis(150
 /// 之间暂停；手势结束后在 120 Hz 屏幕上至多多绘制 3 帧。
 const SCROLL_INPUT_HOLD: Duration = Duration::from_millis(20);
 
-/// 鼠标滚轮一段过渡的基础时长，取跳转式滚动的时长。
-///
-/// 同方向连续滚动时，新一段的时长为此值与上一段已运行时间之和，速度从上一段当前的速度开始。
-const WHEEL_GLIDE_DURATION: Duration = crate::app::animation::SCROLL_GLIDE;
+/// 单格滚轮的过渡时长，留出足够时间续接间隔约 80 ms 的慢滚。
+const WHEEL_GLIDE_DURATION: Duration = Duration::from_millis(100);
 
 /// 一段过渡的初速度上限，单位为该段的平均速度。不续接上一段的过渡取该值，此时进度与
 /// `ease_out` 相同。
@@ -94,7 +92,7 @@ pub struct WheelGlide {
     speed: f32,
     /// 本段过渡的开始时刻；同方向续接时为上一帧的时刻。
     started: Instant,
-    /// 本段过渡的时长；同方向续接时随上一段已运行的时间延长。
+    /// 本段过渡的时长；同方向续接时按滚动节奏调整。
     duration: Duration,
     /// 上一帧应用距离的时刻，续接新一段时作为起点。
     sampled: Instant,
@@ -117,15 +115,16 @@ impl WheelGlide {
 
     /// 同方向的新滚动到达时，把尚未完成的距离与新距离合并，并从上一帧的位置继续。
     ///
-    /// 新一段的时长包含上一段已经运行的时间，见 [`WHEEL_GLIDE_DURATION`]。方向相反或上一段
-    /// 已经结束（没有余下的距离）时返回 `false`，由调用方开始一段新的过渡。
+    /// 方向相反或上一段已经结束（没有余下的距离）时返回 `false`，由调用方开始一段新的过渡。
     fn extend(&mut self, delta: (f32, f32)) -> bool {
         let left = self.rest();
         if left.0 * delta.0 + left.1 * delta.1 <= 0.0 {
             return false;
         }
         let ran = self.sampled.saturating_duration_since(self.started);
-        let duration = WHEEL_GLIDE_DURATION + ran;
+        // 用上一段实际绘制的时长估计格间隔。过渡覆盖两个间隔，下一格到来时仍有速度可续接。
+        // 同帧多格也保留约 4 帧（60 Hz）的缓出，偶发长帧最多延到单格时长的两倍。
+        let duration = (ran * 2).clamp(Duration::from_millis(64), WHEEL_GLIDE_DURATION * 2);
         let distance = (left.0 + delta.0, left.1 + delta.1);
         let length = |(x, y): (f32, f32)| x.hypot(y);
         let (_, speed) = glide_curve(self.progress(self.sampled), self.speed);
@@ -529,12 +528,8 @@ impl App {
 mod tests {
     use super::*;
 
-    /// 连续滚动时速度在新的一格到达的时刻不突变，停下后滚完全部距离。
-    #[test]
-    fn repeated_notches_keep_the_speed_of_the_running_glide() {
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-        let mut glide = WheelGlide {
+    fn one_notch(start: Instant) -> WheelGlide {
+        WheelGlide {
             distance: (0.0, 60.0),
             applied: 0.0,
             speed: GLIDE_SPEED,
@@ -545,7 +540,15 @@ mod tests {
             origin: (0.0, 0.0),
             shift: false,
             pane: winc_editor::panes::PaneId(0),
-        };
+        }
+    }
+
+    /// 连续滚动时速度在新的一格到达的时刻不突变，停下后滚完全部距离。
+    #[test]
+    fn repeated_notches_keep_the_speed_of_the_running_glide() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut glide = one_notch(start);
         let mut moved = 0.0;
         let mut steps = Vec::new();
         for ms in (8..=1200).step_by(8) {
@@ -562,6 +565,47 @@ mod tests {
         let slowest = steps.iter().copied().fold(f32::MAX, f32::min);
         let fastest = steps.iter().copied().fold(0.0, f32::max);
         assert!(fastest < slowest * 1.3, "{slowest} {fastest}");
+    }
+
+    /// 与 wheel 基准相同，每 25 ms 一格，输入和刷新不同步。
+    #[test]
+    fn fast_notches_settle_within_100_ms_without_losing_distance() {
+        let start = Instant::now();
+        let last = 59 * 25;
+        for frame_ms in [8, 16] {
+            let mut glide = one_notch(start);
+            let mut moved = 0.0;
+            for ms in 1..last + 100 {
+                if ms <= last && ms % 25 == 0 {
+                    assert!(glide.extend((0.0, 60.0)));
+                }
+                if ms % frame_ms == 0 {
+                    let ((_, dy), done) = glide.take_step(start + Duration::from_millis(ms));
+                    assert!(dy >= 0.0);
+                    moved += dy;
+                    if done {
+                        assert!(ms >= last);
+                        break;
+                    }
+                }
+            }
+            assert_eq!(glide.applied, 1.0);
+            assert!((moved - 60.0 * 60.0).abs() < 0.1, "{moved}");
+        }
+    }
+
+    #[test]
+    fn reversing_the_wheel_discards_the_unfinished_distance() {
+        let mut app = crate::app::snapshot::blank_app(false);
+        app.start_wheel_glide((0.0, 60.0));
+        let glide = app.scroll.wheel.glide.as_mut().unwrap();
+        glide.take_step(glide.started + Duration::from_millis(25));
+        assert!(glide.extend((0.0, 60.0)));
+        app.start_wheel_glide((0.0, -60.0));
+        let glide = app.scroll.wheel.glide.as_mut().unwrap();
+        assert_eq!(glide.rest(), (0.0, -60.0));
+        let ((_, dy), _) = glide.take_step(glide.started + Duration::from_millis(8));
+        assert!(dy < 0.0);
     }
 
     #[test]

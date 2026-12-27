@@ -133,7 +133,10 @@ impl App {
         self.disk.loads.progress.insert(id, job.progress());
         let sender = self.disk.loads.results.0.clone();
         self.spawn_then(UserEvent::Loaded, move || {
-            let _ = sender.send((id, ticket, job.run()));
+            crate::startup::mark("file_start");
+            let loaded = job.run();
+            crate::startup::mark("file_end");
+            let _ = sender.send((id, ticket, loaded));
         });
     }
 
@@ -157,7 +160,9 @@ impl App {
             if self.disk.loads.since.is_some_and(|(s, _)| s == id) {
                 self.disk.loads.since = None;
             }
+            crate::startup::mark("accept_start");
             self.accept_loaded_file(id, loaded);
+            crate::startup::mark("accept_end");
         }
         // 已关闭的标签不再等待读取结果。
         let editor = &self.editor;

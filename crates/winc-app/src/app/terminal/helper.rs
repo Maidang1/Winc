@@ -18,6 +18,14 @@ use super::*;
 use crate::app::NoticeKind;
 use crate::app::terminal::python::TermPython;
 
+impl TerminalPanel {
+    /// 面板终端沿用收到输出就请求重画的时机，编辑区终端按刷新率合并。
+    pub(in crate::app) fn in_panel(&self, id: u16) -> bool {
+        self.group_of(id)
+            .is_some_and(|at| self.editor_at(at).is_none())
+    }
+}
+
 impl App {
     /// 竖向终端列表的区域，包含新建入口和终端条目；分栏时是正在用的一栏的。
     pub(crate) fn terminal_tab_list(&self) -> Option<Rect> {
@@ -1025,7 +1033,7 @@ impl App {
     pub(in crate::app) fn poll_terminal(&mut self) {
         let before = self.terminal.visible_state();
         let mut shown = false;
-        // 只有编辑区里的终端有新输出时，各终端变化的范围。
+        // 只有终端输出有变化时，各终端要重画的范围。
         let mut areas: Option<Vec<(u16, Rect)>> = Some(Vec::new());
         loop {
             let Some(client) = &self.terminal.client else {
@@ -1041,6 +1049,13 @@ impl App {
                         self.terminal.caught_up(*tab);
                         let rows: Vec<u16> = frame.lines.iter().map(|(row, _)| *row).collect();
                         output = Some((*tab, rows, !frame.full && frame.scroll == 0));
+                    } else if let FromHelper::History { tab, id, .. } = &message
+                        && self.terminal.requests.contains(&(*id, *tab, Request::View))
+                        && self.terminal.in_panel(*tab)
+                    {
+                        // 滚屏后补回的历史行可能露在网格上沿或吸顶栏里。重画整个终端内容区，
+                        // 避免这条回包把同批屏幕更新的局部重绘升级为整窗重绘。
+                        output = Some((*tab, Vec::new(), false));
                     }
                     self.terminal_message(message);
                     if visible {

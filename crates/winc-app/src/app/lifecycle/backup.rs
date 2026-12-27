@@ -468,7 +468,7 @@ pub(crate) fn restore_prepared(
     restored
 }
 
-/// 启动时恢复上次的现场，并立即读取当前标签，使第一帧即显示其内容。
+/// 恢复上次的现场，并在确定标签、备份与编码后启动当前文件的预读。
 ///
 /// 当前标签是大文件时不读，留给窗口在后台读取（见 [`App::load_at_launch`]）。
 pub(crate) fn restore_launch(
@@ -476,7 +476,7 @@ pub(crate) fn restore_launch(
     session: Option<&Session>,
     root: Option<&Path>,
     plugins: bool,
-) -> Restored {
+) -> (Restored, Option<crate::startup::FileLoader>) {
     // 命令行文件先于所在目录打开，按目录的写法匹配现场中的标签和备份。
     if let Some(workspace) = &editor.workspace {
         for doc in &mut editor.documents {
@@ -494,11 +494,7 @@ pub(crate) fn restore_launch(
     }
     let prepared = prepare_restore(editor.root(), session, root);
     let restored = restore_prepared(editor, session, prepared, plugins);
-    let path = editor.active().and_then(|d| d.path.as_deref());
-    if !path.is_some_and(winc_editor::opens_as_large) {
-        editor.load_active();
-    }
-    restored
+    (restored, crate::startup::preload(editor))
 }
 
 #[cfg(test)]
@@ -507,7 +503,9 @@ pub(crate) fn restore_at_launch(
     session: Option<&Session>,
     root: Option<&Path>,
 ) -> Restored {
-    restore_launch(editor, session, root, true)
+    let (restored, loader) = restore_launch(editor, session, root, true);
+    crate::startup::finish_preload(editor, loader);
+    restored
 }
 
 /// 恢复之前在后台一并读好的备份正文和对应文件的上限（字节，按文件大小合计 64 MiB）。

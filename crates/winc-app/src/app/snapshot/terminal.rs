@@ -52,6 +52,26 @@ pub(super) fn add_tab(app: &mut App, process: &str, bytes: &str) -> winc_pty::Te
 
 pub(super) use super::click;
 
+#[test]
+fn wheel_and_touchpad_scroll_the_terminal_immediately() {
+    let mut app = blank_app(false);
+    app.config.smooth_scrolling = Some(true);
+    show_terminal(&mut app, &"line\r\n".repeat(100));
+    let grid = app.terminal_grid();
+    app.pointer.mouse = (grid.x + grid.w / 2.0, grid.y + grid.h / 2.0);
+    let notch = MouseScrollDelta::LineDelta(0.0, 1.0);
+    assert!(!app.wheel_glides(notch));
+    app.on_wheel(notch);
+    assert_eq!(app.terminal.tab().unwrap().scroll_position().0, 3.0);
+
+    let half_line = f64::from(app.fonts.terminal_line_height * SCALE / 2.0);
+    let pixel = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, -half_line));
+    assert!(!app.wheel_glides(pixel));
+    app.on_wheel(pixel);
+    assert_eq!(app.terminal.tab().unwrap().scroll_position().0, 2.5);
+    assert!(app.scroll.wheel.glide.is_none());
+}
+
 /// 回归：远端主机的集成脚本和 shell 列表尚未准备完时恢复终端标签。
 #[cfg(unix)]
 #[test]

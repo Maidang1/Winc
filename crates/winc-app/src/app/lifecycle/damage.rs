@@ -1,4 +1,4 @@
-//! 增量重绘：光标闪烁、agent 转圈图标和编辑区终端输出的局部脏区（`damage_next_frame`）。
+//! 增量重绘：光标闪烁、agent 转圈图标和终端输出的局部脏区（`damage_next_frame`）。
 //!
 //! 所有常规 [`App::request_redraw`] 均默认触发整帧重绘（[`FrameDamage::Full`]）；只有明确仅改变
 //! 光标闪烁可见性、转圈角度或终端某几行的路径才会标记局部脏区，且同帧内任何额外重绘请求都会自动升级为
@@ -153,9 +153,12 @@ impl App {
 
     /// 终端的输出改变了 `areas`：重画这些范围。
     ///
-    /// 辅助进程收到额度就发下一帧，画完马上又请求重画，输出不停时会远远超过屏幕的刷新率：离上一
-    /// 帧不到一个刷新间隔时推迟到那时再画。
+    /// 面板收到输出就请求重画。只有编辑区终端更新时，距上一帧不足一个刷新间隔就等到那时再画。
     pub(in crate::app) fn request_terminal_redraw(&mut self, areas: Vec<(u16, Rect)>) {
+        if areas.iter().any(|&(id, _)| self.terminal.in_panel(id)) {
+            self.request_parts(false, areas);
+            return;
+        }
         let now = Instant::now();
         let due = (self.frame.incremental.last_draw).map(|at| at + self.frame.frame_interval);
         match due {
@@ -186,7 +189,7 @@ impl App {
         all.push(drawn);
     }
 
-    /// 编辑区里的终端 `id` 收到输出之后要重画的范围；不能只重画一部分时返回 `None`。
+    /// 终端 `id` 收到输出之后要重画的范围；不能只重画一部分时返回 `None`。
     ///
     /// `rows` 是变化的行（屏幕上的行号）；`in_place` 表示其余的行没有移动，此时只重画这些行和光标
     /// 原来、现在所在的行，否则重画整个终端。
@@ -197,7 +200,7 @@ impl App {
         in_place: bool,
     ) -> Option<(u16, Rect)> {
         let t = &self.terminal;
-        t.editor_at(t.group_of(id)?)?;
+        let editor = t.editor_at(t.group_of(id)?);
         // 查找的匹配、组字和结束说明不只在变化的行里。
         if t.find.is_some() || t.crashed || t.error.is_some() || !self.ime.preedit.is_empty() {
             return None;
@@ -210,9 +213,7 @@ impl App {
             return None;
         }
         // 显示成对话时终端不在画面上，只画一个点：画完才给辅助进程额度。
-        if t.editor_at(t.group_of(id)?)
-            .is_some_and(|doc| self.chat_address(doc).is_some())
-        {
+        if editor.is_some_and(|doc| self.chat_address(doc).is_some()) {
             let at = self.layout.editor;
             return Some((id, Rect::new(at.x, at.y, 1.0, 1.0)));
         }

@@ -729,11 +729,13 @@ impl App {
         // `Document::pending`）。
         self.load_active_in_background();
         // 当前标签在读：先不画，屏幕上留着上一帧，读好了或到时再画（见 `App::holding_frame`）。
-        if self.holding_frame(Instant::now()).is_some() {
+        let frame_started = Instant::now();
+        if self.holding_frame(frame_started).is_some() {
             self.disk.loads.held = true;
             self.skip_frame();
             return;
         }
+        crate::startup::mark("prepare");
         self.prepare_frame();
         // 刚露出来的终端在等最新画面：先不画，屏幕上留着上一帧（见 `App::catch_up_terminals`）。
         if self.terminal.catching_up() {
@@ -748,16 +750,35 @@ impl App {
         let Some(mut renderer) = self.frame.renderer.take() else {
             return;
         };
+        crate::startup::mark("draw");
         let started = Instant::now();
         self.declare_base(&mut renderer);
         let drawn = self.draw_scrolled(&mut renderer);
-        let elapsed = started.elapsed();
+        let submitted = Instant::now();
+        let elapsed = submitted - started;
+        crate::startup::mark("submitted");
         self.frame.renderer = Some(renderer);
         if !drawn {
             self.frame.frame_log.frame_skipped();
             self.retry_frame(started);
             return;
         }
+        // 在帧后回调改变视口前检查已提交的内容。后台解析期间空白帧也有预览区域。
+        let preview_visible = self.frame.bench.waiting_for_preview() && {
+            let md = &self.preview.markdown;
+            md.area.h > 0.0
+                && md.layout.as_ref().is_some_and(|layout| {
+                    let top = md.scroll() - layout.pad;
+                    layout
+                        .blocks_in(top, top + md.area.h)
+                        .any(|i| !layout.blocks[i].block.items.is_empty())
+                })
+                || self
+                    .preview
+                    .picture_cache
+                    .as_ref()
+                    .is_some_and(|cache| cache.sharp.is_some() || cache.base.is_some())
+        };
         #[cfg(windows)]
         if std::mem::take(&mut self.window.cloaked)
             && let Some(window) = &self.window.handle
@@ -798,7 +819,9 @@ impl App {
         // 动画帧按显示器的刷新率安排。winit 在 macOS 上请求重画后立即绘制，不等待屏幕刷新，
         // 因此不能直接置 `dirty`，否则绘制频率会远高于刷新率。
         self.schedule_frame(started);
+        crate::startup::mark("ime_start");
         self.update_ime_area();
+        crate::startup::mark("ime_end");
         #[cfg(target_os = "macos")]
         self.publish_selection();
         #[cfg(target_os = "linux")]
@@ -807,13 +830,21 @@ impl App {
         self.frame.presented += 1;
 
         let loading = self.editor.active().is_some_and(|d| d.is_pending());
-        let next = (self.frame.bench).on_present(self.frame.presented, elapsed, loading);
+        crate::startup::mark("present");
+        let timing = crate::bench::FrameTiming {
+            started: frame_started,
+            draw_started: started,
+            submitted,
+            preview_visible,
+        };
+        let next = (self.frame.bench).on_present(self.frame.presented, timing, loading);
         match next {
             Next::Continue => {}
             // 应用层看到以后结束事件循环（测量时只有一个窗口）。
             Next::Exit => self.finish_bench(),
             // 当前显示 Markdown 预览时滚动预览，到达末尾后回到开头。
             Next::Scroll if self.preview.markdown.area.h > 0.0 => {
+                self.frame.bench.input_started(Instant::now());
                 let before = self.preview.markdown.scroll();
                 self.scroll_markdown(-BENCH_PREVIEW_STEP);
                 if self.preview.markdown.scroll() == before {
@@ -822,6 +853,7 @@ impl App {
                 self.request_redraw();
             }
             Next::Scroll => {
+                self.frame.bench.input_started(Instant::now());
                 let max = self.max_scroll_line();
 
                 if let Some(doc) = self.editor.active_mut() {
@@ -837,6 +869,7 @@ impl App {
             }
             Next::Key { vim, step } => {
                 let started = Instant::now();
+                self.frame.bench.input_started(started);
                 if self.markdown_live() {
                     self.start_live_editing();
                 }
@@ -854,6 +887,7 @@ impl App {
                 // 每 10 帧按一次方向键：先向下 8 次，再向上 8 次。
                 let started = Instant::now();
                 if step % 10 == 0 {
+                    self.frame.bench.input_started(started);
                     self.start_live_editing();
                     let down = (step / 10 / 8) % 2 == 0;
                     let key = match down {
@@ -866,6 +900,7 @@ impl App {
                 self.request_redraw();
             }
             Next::Preview => {
+                self.frame.bench.preview_started();
                 self.set_preview_mode(winc_editor::PreviewMode::Preview);
                 self.request_redraw();
             }

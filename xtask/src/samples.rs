@@ -24,13 +24,18 @@ pub fn samples() -> std::io::Result<()> {
     let dir = samples_dir();
     std::fs::create_dir_all(&dir)?;
 
-    let jobs: [(&str, Writer); 6] = [
+    let jobs: [(&str, Writer); 7] = [
         ("medium.rs", |p| write_source(p, 24_000)),
         ("large.rs", |p| write_source(p, 100_000)),
         ("huge.txt", |p| write_huge(p, 100)),
         ("huge.rs", |p| write_source(p, 4_000_000)),
         ("minified.js", |p| write_minified(p, 5)),
         ("long.md", |p| write_markdown(p, 600)),
+        // 与首次长帧复现实验逐字节一致，连同开头段落和章节编号一起重复。
+        ("long-x4.md", |p| {
+            let markdown = std::fs::read(p.with_file_name("long.md"))?;
+            std::fs::write(p, markdown.repeat(4))
+        }),
     ];
 
     for (name, write) in jobs {

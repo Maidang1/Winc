@@ -496,6 +496,12 @@ impl App {
         if let (Some(area), Some(window)) = (self.ime.cursor, &self.window.handle)
             && self.ime.last_area != Some(area)
         {
+            // macOS 首次设置候选窗位置会同步加载 TextInputUI。尚未成为键盘窗口时
+            // 没有候选窗，保留未同步状态；focus_changed 会在获得焦点时请求重绘。
+            #[cfg(target_os = "macos")]
+            if self.ime.last_area.is_none() && !window.has_focus() {
+                return;
+            }
             self.ime.last_area = Some(area);
             let zoom = f64::from(self.zoom());
             let position = LogicalPosition::new(f64::from(area.x) * zoom, f64::from(area.y) * zoom);

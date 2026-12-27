@@ -5,6 +5,10 @@
 //! 按键、键入字符或在可编辑的预览中键入字符，统计按键到出帧的耗时；`wheel` 送出鼠标滚轮滚动并统计
 //! 帧间隔和画面的跟随情况；`search:<内容>`、`picker` 完成后保持运行，由外部进程采样内存；
 //! `find:<内容>`、`highlight` 输出耗时、帧数和 CPU 时间后退出；其他值只输出时间戳并保持运行。
+//!
+//! 帧号从场景开始后的首次成功提交算起，首帧为 1。原有 `scroll_frames` 统计 300 个绘制样本，
+//! 含同步按键处理。`frame_count` 从准备到提交，包含切换预览的首帧，因此可编辑预览有 301 帧。
+//! `input_count` 只计实际注入的输入，截止到下一次成功提交，不含物理显示延迟。
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -102,11 +106,75 @@ pub enum Next {
     Highlight,
 }
 
+/// 只记录成功提交的帧。绘制计时沿用原来的起点，整帧从 prepare_frame 前开始。
+pub(crate) struct FrameTiming {
+    pub(crate) started: Instant,
+    pub(crate) draw_started: Instant,
+    pub(crate) submitted: Instant,
+    pub(crate) preview_visible: bool,
+}
+
+/// 按采集顺序保留帧号，稀疏输入（方向键、滚轮）也能定位到实际提交帧。
+#[derive(Default)]
+struct Samples(Vec<(usize, Duration)>);
+
+impl Samples {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn record(&mut self, frame: usize, elapsed: Duration) {
+        self.0.push((frame, elapsed));
+    }
+
+    /// 最近秩法。稳定排序使相同峰值取首次出现的帧。
+    fn summary(&mut self) -> Summary {
+        self.0.sort_by_key(|&(_, time)| time);
+        let n = self.0.len();
+        let percentile = |p: usize| ms(self.0[(n * p).div_ceil(100) - 1].1);
+        let max = self.0[n - 1].1;
+        let over = |us| {
+            n - self
+                .0
+                .partition_point(|&(_, t)| t <= Duration::from_micros(us))
+        };
+        Summary {
+            p50: percentile(50),
+            p95: percentile(95),
+            max: ms(max),
+            max_frame: self.0[self.0.partition_point(|&(_, t)| t < max)].0,
+            over_8_33: over(8_330),
+            over_16_67: over(16_670),
+            over_33: over(33_000),
+        }
+    }
+}
+
+struct Summary {
+    p50: f64,
+    p95: f64,
+    max: f64,
+    max_frame: usize,
+    over_8_33: usize,
+    over_16_67: usize,
+    over_33: usize,
+}
+
+fn ms(time: Duration) -> f64 {
+    time.as_secs_f64() * 1000.0
+}
+
 /// 测量钩子的状态。
 pub struct Bench {
     mode: Mode,
-    /// 滚动测量中已采集的每帧耗时；只在 [`Mode::Scroll`] 下使用。
-    frame_times: Vec<Duration>,
+    /// 原有 300 帧指标，绘制耗时加按键处理耗时。
+    frame_times: Samples,
+    /// 从准备到提交，含可编辑预览切换后的第一帧。
+    frames: Samples,
+    /// 每次注入到下一次成功提交。一次提交可以响应多格滚轮输入。
+    inputs: Samples,
+    pending_inputs: Vec<Instant>,
+    preview_started: Option<Instant>,
     /// 按键测量中最近一次按键的处理耗时，计入随后一帧。
     key_time: Duration,
     /// 查找、高亮测量开始的时刻，当时进程已用的 CPU 时间，以及此后绘制的帧数。
@@ -142,7 +210,11 @@ impl Bench {
     pub fn off() -> Self {
         Self {
             mode: Mode::Off,
-            frame_times: Vec::new(),
+            frame_times: Samples::default(),
+            frames: Samples::default(),
+            inputs: Samples::default(),
+            pending_inputs: Vec::new(),
+            preview_started: None,
             key_time: Duration::ZERO,
             progress: None,
             waiting: 0,
@@ -177,12 +249,7 @@ impl Bench {
 
         Self {
             mode,
-            frame_times: Vec::new(),
-            key_time: Duration::ZERO,
-            progress: None,
-            waiting: 0,
-            wheel: None,
-            command: None,
+            ..Self::off()
         }
     }
 
@@ -206,10 +273,11 @@ impl Bench {
     /// 每次呈现之后调用。
     ///
     /// `presented` 是包括当前帧在内的累计呈现次数，从 1 起；第 1 帧绘制在尚未显示的窗口上，
-    /// 因此以第 2 帧作为首次呈现，滚动测量也从第 3 帧起采样。`elapsed` 是当前帧的绘制与呈现耗时。
+    /// 因此以第 2 帧作为首次呈现，滚动测量也从第 3 帧起采样。
     /// `loading` 为当前标签是否还在读取：这样的帧没有内容，不计入，只输出窗口出现的时间戳。
-    pub fn on_present(&mut self, presented: usize, elapsed: Duration, loading: bool) -> Next {
-        if self.mode == Mode::Off {
+    pub fn on_present(&mut self, presented: usize, timing: FrameTiming, loading: bool) -> Next {
+        // 请求退出后事件队列里可能还留着重绘，不能再采样或重复输出。
+        if self.mode == Mode::Off || self.frame_times.len() >= SCROLL_FRAMES {
             return Next::Continue;
         }
         if loading {
@@ -260,20 +328,25 @@ impl Bench {
         let keys = matches!(self.mode, Mode::Vim | Mode::Typing | Mode::LiveTyping);
         let moves = self.mode == Mode::LiveMoves;
         let timed = terminal || keys || moves || matches!(self.mode, Mode::Scroll | Mode::Preview);
+        let wheel = self.wheel.as_ref().is_some_and(|run| run.sent > 0);
+        if (timed || wheel) && presented > 2 && self.command.is_none() {
+            self.record_submission(&timing);
+        }
         // 终端测量只统计命令写入终端之后的帧。
         if !timed || presented < 2 || self.command.is_some() {
             return Next::Continue;
         }
 
-        // 切换到预览之后的第一帧排版整篇，不计入按键的耗时。
+        // 保留原有按键口径，切换预览后的第一帧没有按键。
         let first = if matches!(self.mode, Mode::LiveTyping | Mode::LiveMoves) {
             3
         } else {
             2
         };
         if presented > first {
+            let draw = timing.submitted - timing.draw_started;
             self.frame_times
-                .push(elapsed + std::mem::take(&mut self.key_time));
+                .record(self.frames.len(), draw + std::mem::take(&mut self.key_time));
         }
 
         if self.frame_times.len() < SCROLL_FRAMES {
@@ -293,19 +366,77 @@ impl Bench {
             };
         }
 
-        self.frame_times.sort_unstable();
-        let pick = |q: f64| {
-            self.frame_times[((self.frame_times.len() - 1) as f64 * q) as usize].as_secs_f64()
-                * 1000.0
-        };
+        let stats = self.frame_times.summary();
         println!(
-            "WINC scroll_frames={} p50_ms={:.2} p95_ms={:.2} max_ms={:.2}",
+            "WINC scroll_frames={} p50_ms={:.2} p95_ms={:.2} max_ms={:.2} max_frame={}",
             self.frame_times.len(),
-            pick(0.5),
-            pick(0.95),
-            pick(1.0)
+            stats.p50,
+            stats.p95,
+            stats.max,
+            stats.max_frame
         );
+        self.report_timings();
         Next::Exit
+    }
+
+    /// 在注入命令之前调用，包含命令处理、等待重绘、准备和绘制，截止到提交返回。
+    pub fn input_started(&mut self, now: Instant) {
+        self.pending_inputs.push(now);
+    }
+
+    /// 只在首次预览内容提交前检查可见区域。
+    pub fn waiting_for_preview(&self) -> bool {
+        self.preview_started.is_some()
+    }
+
+    /// 切换预览命令的起点，与后续滚动和按键分开计时。
+    pub fn preview_started(&mut self) {
+        self.preview_started = Some(Instant::now());
+    }
+
+    fn record_submission(&mut self, timing: &FrameTiming) {
+        let frame = self.frames.len() + 1;
+        self.frames.record(frame, timing.submitted - timing.started);
+        for injected in self.pending_inputs.drain(..) {
+            self.inputs.record(frame, timing.submitted - injected);
+        }
+        if timing.preview_visible
+            && let Some(start) = self.preview_started.take()
+        {
+            println!(
+                "WINC preview_ready_ms={:.3} preview_ready_frame={frame}",
+                ms(timing.submitted - start)
+            );
+        }
+    }
+
+    fn report_timings(&mut self) {
+        let f = self.frames.summary();
+        println!(
+            "WINC frame_count={} frame_p50_ms={:.3} frame_p95_ms={:.3} frame_max_ms={:.3} \
+             slowest_frame={} over_8_33_ms={} over_16_67_ms={} over_33_ms={}",
+            self.frames.len(),
+            f.p50,
+            f.p95,
+            f.max,
+            f.max_frame,
+            f.over_8_33,
+            f.over_16_67,
+            f.over_33
+        );
+        if self.inputs.len() > 0 {
+            let i = self.inputs.summary();
+            println!(
+                "WINC input_count={} input_p50_ms={:.3} input_p95_ms={:.3} input_max_ms={:.3} \
+                 input_max_frame={} input_over_33_ms={}",
+                self.inputs.len(),
+                i.p50,
+                i.p95,
+                i.max,
+                i.max_frame,
+                i.over_33
+            );
+        }
     }
 }
 
@@ -342,6 +473,7 @@ impl Bench {
             run.target += f64::from(lines);
             run.notch = lines;
             run.last = Some(now);
+            self.input_started(now);
         }
     }
 
@@ -388,6 +520,8 @@ impl Bench {
             pick(&lags, 1.0).unwrap_or(0.0),
             if settled { ms(now - last) } else { f64::NAN },
         );
+        self.wheel = None;
+        self.report_timings();
         true
     }
 
@@ -438,4 +572,76 @@ fn epoch_ms() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_long_frame_survives_normal_p95() {
+        let mut bench = Bench {
+            mode: Mode::Scroll,
+            ..Bench::off()
+        };
+        let started = Instant::now();
+        let timing = |millis| FrameTiming {
+            started,
+            draw_started: started,
+            submitted: started + Duration::from_millis(millis),
+            preview_visible: false,
+        };
+        for frame in 1..=300 {
+            let next =
+                bench.on_present(frame + 2, timing(if frame == 137 { 200 } else { 1 }), false);
+            assert_eq!(matches!(next, Next::Exit), frame == 300);
+        }
+        // 退出前又来一帧，不能污染已完成的 300 帧统计。
+        assert!(matches!(
+            bench.on_present(303, timing(500), false),
+            Next::Continue
+        ));
+        assert_eq!((bench.frame_times.len(), bench.frames.len()), (300, 300));
+        let s = bench.frames.summary();
+        assert_eq!((s.p50, s.p95, s.max, s.max_frame), (1.0, 1.0, 200.0, 137));
+        assert_eq!((s.over_8_33, s.over_16_67, s.over_33), (1, 1, 1));
+    }
+
+    #[test]
+    fn counts_strictly_above_unrounded_budgets() {
+        let mut samples = Samples::default();
+        for us in [8330, 8331, 16670, 16671, 33000, 33001] {
+            samples.record(samples.len() + 1, Duration::from_micros(us));
+        }
+        let s = samples.summary();
+        assert_eq!((s.over_8_33, s.over_16_67, s.over_33), (5, 3, 1));
+    }
+
+    #[test]
+    fn input_includes_wait_and_preparation_and_blank_preview_is_not_ready() {
+        let mut bench = Bench::off();
+        let start = Instant::now();
+        bench.preview_started = Some(start);
+        let mut timing = FrameTiming {
+            started: start,
+            draw_started: start,
+            submitted: start + Duration::from_millis(1),
+            preview_visible: false,
+        };
+        bench.record_submission(&timing);
+        assert!(bench.waiting_for_preview());
+        bench.input_started(timing.submitted);
+        timing.started = start + Duration::from_millis(38);
+        timing.draw_started = start + Duration::from_millis(40);
+        timing.submitted = start + Duration::from_millis(41);
+        timing.preview_visible = true;
+        bench.record_submission(&timing);
+        assert!(!bench.waiting_for_preview());
+        assert_eq!(bench.frames.summary().max, 3.0);
+        let input = bench.inputs.summary();
+        assert_eq!(
+            (bench.inputs.len(), input.max, input.max_frame),
+            (1, 40.0, 2)
+        );
+    }
 }

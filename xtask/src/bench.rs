@@ -58,85 +58,69 @@ pub fn bench(runs: usize) -> Result<bool, String> {
         startup.push(startup_once(&exe, &large)?);
         std::thread::sleep(Duration::from_millis(200));
     }
-    startup.sort_by(f64::total_cmp);
-    let median = startup[startup.len() / 2];
-    ok &= report(
-        &format!("启动中位数（{runs} 次，large.rs）"),
-        median,
-        BUDGET_STARTUP_MS,
-        "ms",
-    );
+    ok &= report_startup("large.rs", &mut startup);
 
-    // 大文件：启动时先建行索引，高亮从可见区域附近开始推算。
     for name in ["huge.txt", "huge.rs"] {
         let path = dir.join(name);
         let mut times: Vec<f64> = (0..5)
             .map(|_| startup_once(&exe, &path))
             .collect::<Result<_, _>>()?;
-        times.sort_by(f64::total_cmp);
-        ok &= report(
-            &format!("启动中位数（5 次，{name}）"),
-            times[2],
-            BUDGET_STARTUP_MS,
-            "ms",
-        );
+        ok &= report_startup(name, &mut times);
     }
 
-    let (p50, p95) = scroll_once(&exe, &large, "scroll")?;
-    println!("{:<34} {:>8.2}ms", "滚动 p50（large.rs）", p50);
-    ok &= report("滚动 p95（large.rs）", p95, BUDGET_SCROLL_P95_MS, "ms");
-
-    for name in ["huge.txt", "huge.rs"] {
-        let (_, p95) = scroll_once(&exe, &dir.join(name), "scroll")?;
-        ok &= report(
-            &format!("滚动 p95（{name}）"),
-            p95,
-            BUDGET_SCROLL_P95_MS,
-            "ms",
+    // 旧口径的 P95 预算保持不变。完整帧和输入延迟单独判定。
+    for (mode, name, label, budget) in [
+        ("scroll", "large.rs", "滚动", Some(BUDGET_SCROLL_P95_MS)),
+        ("scroll", "huge.txt", "滚动", Some(BUDGET_SCROLL_P95_MS)),
+        ("scroll", "huge.rs", "滚动", Some(BUDGET_SCROLL_P95_MS)),
+        ("vim", "large.rs", "Vim 按键到出帧", Some(BUDGET_KEY_P95_MS)),
+        ("typing", "large.rs", "键入到出帧", Some(BUDGET_KEY_P95_MS)),
+        ("live-typing", "long.md", "预览中键入到出帧", None),
+        ("live-moves", "README.md", "预览中移动光标出帧", None),
+        (
+            "preview",
+            "README.md",
+            "预览滚动",
+            Some(BUDGET_PREVIEW_P95_MS),
+        ),
+        (
+            "preview",
+            "long-x4.md",
+            "预览滚动",
+            Some(BUDGET_PREVIEW_P95_MS),
+        ),
+        ("live-typing", "long-x4.md", "预览中键入到出帧", None),
+    ] {
+        let path = if name == "README.md" {
+            root().join(name)
+        } else {
+            dir.join(name)
+        };
+        let output = frame_run(&exe, &path, mode)?;
+        let metric = |key| measurement(&output, key);
+        let p50 = metric("p50_ms")?;
+        let p95 = metric("p95_ms")?;
+        println!("{:<34} {p50:>8.2}ms", format!("{label} p50（{name}）"));
+        if let Some(limit) = budget {
+            ok &= report(&format!("{label} p95（{name}）"), p95, limit, "ms");
+        } else {
+            println!(
+                "{:<34} {p95:>8.2}ms",
+                format!("{label} p95（{name}，仅供参考）")
+            );
+        }
+        println!(
+            "  原口径最大 {:.2}ms（第 {} 帧）",
+            metric("max_ms")?,
+            metric("max_frame")?
         );
+        ok &= report_timings(&output, mode).map_err(|e| format!("{mode} {name}：{e}"))?;
     }
-
-    // Vim 模式：按键处理加随后一帧的耗时；键入的耗时用于核对关闭 Vim 模式时没有额外开销。
-    let (p50, p95) = scroll_once(&exe, &large, "vim")?;
-    println!("{:<34} {:>8.2}ms", "Vim 按键到出帧 p50（large.rs）", p50);
-    ok &= report(
-        "Vim 按键到出帧 p95（large.rs）",
-        p95,
-        BUDGET_KEY_P95_MS,
-        "ms",
-    );
-    let (p50, p95) = scroll_once(&exe, &large, "typing")?;
-    println!("{:<34} {:>8.2}ms", "键入到出帧 p50（large.rs）", p50);
-    ok &= report("键入到出帧 p95（large.rs）", p95, BUDGET_KEY_P95_MS, "ms");
-
-    let (p50, p95) = scroll_once(&exe, &dir.join("long.md"), "live-typing")?;
-    println!("{:<34} {:>8.2}ms", "预览中键入到出帧 p50（long.md）", p50);
-    println!(
-        "{:<34} {:>8.2}ms",
-        "预览中键入到出帧 p95（long.md，仅供参考）", p95
-    );
-
-    let (p50, p95) = scroll_once(&exe, &root().join("README.md"), "live-moves")?;
-    println!(
-        "{:<34} {:>8.2}ms",
-        "预览中移动光标出帧 p50（README.md）", p50
-    );
-    println!(
-        "{:<34} {:>8.2}ms",
-        "预览中移动光标出帧 p95（README.md，仅供参考）", p95
-    );
-
-    let (_, p95) = scroll_once(&exe, &root().join("README.md"), "preview")?;
-    ok &= report(
-        "预览滚动 p95（README.md）",
-        p95,
-        BUDGET_PREVIEW_P95_MS,
-        "ms",
-    );
 
     // 快速转动鼠标滚轮：帧间隔、画面落后于滚轮的格数、最后一格之后画面停止的耗时。只列出，
     // 不对照预算。
-    let wheel = wheel_once(&exe, &large)?;
+    let wheel = frame_run(&exe, &large, "wheel")?;
+    measurement(&wheel, "wheel_frames")?;
     for (name, key, unit) in [
         (
             "滚轮帧间隔 p50（large.rs，仅供参考）",
@@ -163,6 +147,8 @@ pub fn bench(runs: usize) -> Result<bool, String> {
         let value = field(&wheel, key).unwrap_or(f64::NAN);
         println!("{name:<34} {value:>8.2}{unit}");
     }
+
+    ok &= report_timings(&wheel, "wheel")?;
 
     // 分帧完成的任务：大文件查找（每帧一个时间片）、跳到末尾后推算高亮。只列出，不对照预算。
     for (name, mode, file) in [
@@ -215,6 +201,29 @@ pub fn bench(runs: usize) -> Result<bool, String> {
     Ok(ok)
 }
 
+/// 保留启动预算原有的上中位数。P95 同启动诊断脚本，最近秩法，5 次时即最大值。
+fn startup_stats(times: &mut [f64]) -> (f64, f64) {
+    times.sort_by(f64::total_cmp);
+    let n = times.len();
+    (times[n / 2], times[(95 * n).div_ceil(100) - 1])
+}
+
+fn report_startup(name: &str, times: &mut [f64]) -> bool {
+    let runs = times.len();
+    let (median, p95) = startup_stats(times);
+    let pass = report(
+        &format!("启动中位数（{runs} 次，{name}）"),
+        median,
+        BUDGET_STARTUP_MS,
+        "ms",
+    );
+    println!(
+        "{:<34} {p95:>8.2}ms",
+        format!("启动 p95（{runs} 次，{name}，仅供参考）")
+    );
+    pass
+}
+
 fn report(name: &str, value: f64, budget: f64, unit: &str) -> bool {
     let pass = value <= budget;
     println!(
@@ -262,50 +271,80 @@ fn app(exe: &Path, mode: &str) -> Command {
 ///
 /// 进程启动失败，或输出里没有首帧时间戳 `first_present_epoch_ms` 时返回错误描述。
 fn startup_once(exe: &Path, file: &Path) -> Result<f64, String> {
+    let mut command = app(exe, "startup");
+    command.arg(file).stderr(Stdio::null());
     let started = epoch_ms();
-    let output = app(exe, "startup")
-        .arg(file)
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
+    let output = command.output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!("启动测量失败：{}", output.status));
+    }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let present = field(&stdout, "first_present_epoch_ms").ok_or("plyra 没有输出首帧时间戳")?;
+    let present = measurement(&stdout, "first_present_epoch_ms")?;
     Ok(present - started)
 }
 
-/// 启动后连续滚动，返回（单帧耗时的 p50，毫秒；p95，毫秒）。
-///
-/// `mode` 是测量模式：`scroll` 滚动文本，`preview` 先切换到只显示预览再滚动。
-///
-/// # Errors
-///
-/// 进程启动失败，或输出里缺少滚动耗时与帧率时返回错误描述。
-fn scroll_once(exe: &Path, file: &Path, mode: &str) -> Result<(f64, f64), String> {
+fn measurement(output: &str, key: &str) -> Result<f64, String> {
+    field(output, key)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .ok_or_else(|| format!("plyra 没有输出有效的 {key}"))
+}
+
+fn frame_run(exe: &Path, file: &Path, mode: &str) -> Result<String, String> {
     let output = app(exe, mode)
         .arg(file)
         .stderr(Stdio::null())
         .output()
         .map_err(|e| e.to_string())?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let p50 = field(&stdout, "p50_ms").ok_or("plyra 没有输出滚动耗时")?;
-    let p95 = field(&stdout, "p95_ms").ok_or("plyra 没有输出滚动耗时")?;
-    Ok((p50, p95))
+    if !output.status.success() {
+        return Err(format!(
+            "{mode} {} 测量失败：{}",
+            file.display(),
+            output.status
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// 以滚轮测量模式打开 `file`，返回 plyra 的输出（含 `WINC wheel_frames=…` 一行）。
-///
-/// # Errors
-///
-/// 进程启动失败，或输出里缺少滚轮测量的结果时返回错误描述。
-fn wheel_once(exe: &Path, file: &Path) -> Result<String, String> {
-    let output = app(exe, "wheel")
-        .arg(file)
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    field(&stdout, "wheel_frames").ok_or("plyra 没有输出滚轮测量结果")?;
-    Ok(stdout)
+/// 按未舍入的计数判定，避免 33.0001 ms 被显示精度掩盖。
+fn report_timings(output: &str, mode: &str) -> Result<bool, String> {
+    let metric = |key| measurement(output, key);
+    let long = metric("over_33_ms")?;
+    let slow_inputs = metric("input_over_33_ms")?;
+    println!(
+        "  准备到提交 {} 帧  p50 {:.2}ms  p95 {:.2}ms  最大 {:.3}ms（第 {} 帧）",
+        metric("frame_count")?,
+        metric("frame_p50_ms")?,
+        metric("frame_p95_ms")?,
+        metric("frame_max_ms")?,
+        metric("slowest_frame")?
+    );
+    println!(
+        "  >8.33 / >16.67 / >33 ms 帧数  {} / {} / {long}  {}",
+        metric("over_8_33_ms")?,
+        metric("over_16_67_ms")?,
+        if long > 0.0 { "✗ 长帧" } else { "✓" }
+    );
+    println!(
+        "  输入注入到提交 {} 次  p50 {:.2}ms  p95 {:.2}ms  最大 {:.3}ms（第 {} 帧）  >33 ms {slow_inputs} 次  {}",
+        metric("input_count")?,
+        metric("input_p50_ms")?,
+        metric("input_p95_ms")?,
+        metric("input_max_ms")?,
+        metric("input_max_frame")?,
+        if slow_inputs > 0.0 {
+            "✗ 输入延迟超出"
+        } else {
+            "✓"
+        }
+    );
+    if matches!(mode, "preview" | "live-typing" | "live-moves") {
+        println!(
+            "  首次预览内容就绪 {:.3}ms（第 {} 帧）",
+            metric("preview_ready_ms")?,
+            metric("preview_ready_frame")?
+        );
+    }
+    Ok(long == 0.0 && slow_inputs == 0.0)
 }
 
 /// 以测量模式 `mode`（`find:…`、`highlight`）打开 `file`，返回（做完用的毫秒数，帧数）。
@@ -381,4 +420,40 @@ fn memory_samples(pid: &str) -> Result<(f64, f64), String> {
     samples.sort_by_key(|&(bytes, _)| bytes);
     let (bytes, rss_kb) = samples[1];
     Ok((bytes as f64 / 1_048_576.0, rss_kb as f64 / 1024.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_uses_upper_median_and_nearest_rank_p95() {
+        let mut times: Vec<_> = (1..=30).rev().map(f64::from).collect();
+        assert_eq!(startup_stats(&mut times), (16.0, 29.0));
+        assert_eq!(startup_stats(&mut times[..5]), (3.0, 5.0));
+    }
+
+    #[test]
+    fn isolated_frame_and_input_spikes_each_fail_the_run() {
+        let normal = "WINC frame_count=300 frame_p50_ms=1 frame_p95_ms=1 frame_max_ms=1 slowest_frame=1 \
+                      over_8_33_ms=0 over_16_67_ms=0 over_33_ms=0 \
+                      input_count=300 input_p50_ms=1 input_p95_ms=1 input_max_ms=1 input_max_frame=1 input_over_33_ms=0";
+        assert_eq!(report_timings(normal, "typing"), Ok(true));
+        let spike = normal
+            .replace(
+                "frame_max_ms=1 slowest_frame=1",
+                "frame_max_ms=200 slowest_frame=137",
+            )
+            .replace(
+                "over_8_33_ms=0 over_16_67_ms=0 over_33_ms=0",
+                "over_8_33_ms=1 over_16_67_ms=1 over_33_ms=1",
+            );
+        assert_eq!(report_timings(&spike, "typing"), Ok(false));
+        let delayed = normal
+            .replace("input_max_ms=1", "input_max_ms=200")
+            .replace("input_over_33_ms=0", "input_over_33_ms=1");
+        assert_eq!(report_timings(&delayed, "typing"), Ok(false));
+        assert!(report_timings(normal, "preview").is_err());
+        assert!(report_timings("WINC p50_ms=1 p95_ms=1", "typing").is_err());
+    }
 }

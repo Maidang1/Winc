@@ -36,6 +36,7 @@ mod relaunch;
 mod release_notes;
 mod shell_command;
 mod shell_integration;
+mod startup;
 mod system;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod trash;
@@ -71,6 +72,7 @@ use winc::{Envelope, Winc};
 ///
 /// 无需窗口的情形（输出用法或版本、把目标交给已在运行的 winc、参数有误）直接返回或退出进程。
 pub fn run() {
+    startup::begin();
     // 作为 `git`、`ssh` 的 askpass 程序启动时不创建窗口。
     if let Some(code) = askpass::helper() {
         std::process::exit(code);
@@ -135,6 +137,7 @@ pub fn run() {
 
     let bench = Bench::from_env();
     bench.on_start();
+    startup::mark("args");
 
     // 便携版首次运行时导入用户目录中的配置和状态，须在读取配置之前；测量时不读写状态，不导入。
     if !bench.silent() {
@@ -180,6 +183,7 @@ pub fn run() {
     // 必须在打开文件之前设置。
     set_encoding_region();
 
+    startup::mark("config");
     // 在创建窗口之前读入文件，使第一帧即可显示内容。
     let mut editor = Editor::default();
     editor.tab_width = config.tab_width.unwrap_or(editor.tab_width);
@@ -275,7 +279,12 @@ pub fn run() {
         let set = app::font_set(&config);
         std::thread::Builder::new()
             .name("winc-fonts-load".to_owned())
-            .spawn(move || cpui_render::FontPreload::new(&set))
+            .spawn(move || {
+                startup::mark("fonts_start");
+                let preload = cpui_render::FontPreload::new(&set);
+                startup::mark("fonts_end");
+                preload
+            })
     };
 
     let opened = open_launch_targets(
@@ -326,7 +335,7 @@ pub fn run() {
     let restored_folder = session.is_some();
     let restored_standalone = standalone.is_some();
     // 从命令行打开的目录没有现场，只恢复其未保存的内容；临时打开时不恢复任何内容。
-    let restored = if args.one_off() {
+    let (restored, file_loader) = if args.one_off() {
         Default::default()
     } else {
         app::restore_launch(
@@ -357,6 +366,7 @@ pub fn run() {
             .with_default_menu(false);
     }
 
+    startup::mark("loop_start");
     let event_loop = match builder.build() {
         Ok(event_loop) => event_loop,
         Err(e) => {
@@ -368,6 +378,7 @@ pub fn run() {
         }
     };
 
+    startup::mark("loop_end");
     // X11、Wayland 上经门户读取系统的外观，在建窗口之前开始。
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -431,6 +442,7 @@ pub fn run() {
     winc.watch_themes(themes_dir);
     let (key, proxy) = winc.reserve();
     // 字体在建窗口之前加载，界面状态一开始就按真实的字体度量排版。
+    startup::mark("join_start");
     let preloaded = match font_loader {
         Ok(worker) => worker
             .join()
@@ -444,6 +456,8 @@ pub fn run() {
             std::process::exit(1);
         }
     };
+    startup::mark("fonts_ready");
+    startup::finish_preload(&mut editor, file_loader);
     let mut app = App::new(editor, proxy, bench, config, fonts, themes);
     // 第一个窗口出示启动本进程时给出的激活令牌，合成器随之结束启动通知。
     app.set_activation(tokens.for_window(is_wayland(&event_loop)));
@@ -523,6 +537,7 @@ pub fn run() {
     // 指定了 `--new-instance` 的进程不接收之后启动的 winc 交来的目录和文件，这些仍交给原来
     // 运行着的 winc。
     winc.listen_for_launches(!args.new_instance, app_lock);
+    startup::mark("run_app");
     let run_error = event_loop.run_app(&mut winc).err();
     let failed = run_error.is_some() || winc.fails_on_exit();
     if let Some(e) = run_error {
