@@ -82,7 +82,7 @@ pub fn app_resources(ico: &[u8], group: u16, version: &str) -> Option<Vec<u8>> {
 /// 构造 `VS_VERSIONINFO` 二进制结构（`VS_FIXEDFILEINFO` + `StringFileInfo` + `VarFileInfo`）。
 ///
 /// Windows Explorer 在「打开方式」等菜单中优先读取 `FileDescription` 作为应用显示名称
-/// （未通过安装包写入注册表 `FriendlyAppName` 的 Scoop/便携版同样生效），避免回退显示 `winc.exe`。
+/// （未通过安装包写入注册表 `FriendlyAppName` 的 Scoop/便携版同样生效），避免回退显示 `plyra.exe`。
 fn build_version_info(version: &str) -> Vec<u8> {
     let version = version.trim();
     let (major, minor, patch, build) = parse_version_quad(version);
@@ -111,12 +111,12 @@ fn build_version_info(version: &str) -> Vec<u8> {
 
     let strings = [
         ("CompanyName", "DEEIX"),
-        ("FileDescription", "Winc"),
+        ("FileDescription", "Plyra"),
         ("FileVersion", version),
-        ("InternalName", "winc"),
+        ("InternalName", "plyra"),
         ("LegalCopyright", "DEEIX"),
-        ("OriginalFilename", "winc.exe"),
-        ("ProductName", "Winc"),
+        ("OriginalFilename", "plyra.exe"),
+        ("ProductName", "Plyra"),
         ("ProductVersion", version),
     ];
 

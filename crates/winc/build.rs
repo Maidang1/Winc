@@ -1,4 +1,4 @@
-//! 构建脚本：把应用图标和版本信息嵌入 Windows 的 `winc.exe`，文件管理器、右键「打开方式」、
+//! 构建脚本：把应用图标和版本信息嵌入 Windows 的 `plyra.exe`，文件管理器、右键「打开方式」、
 //! 文件关联和任务栏都从这里读取图标与应用名称。
 
 #[path = "build_icon.rs"]
@@ -31,5 +31,5 @@ fn main() {
         build_icon::app_resources(&ico, ICON_GROUP, version.trim()).expect("生成 Windows 资源");
     let out = Path::new(&var("OUT_DIR").expect("Cargo 总是设置 OUT_DIR")).join("winc.res");
     std::fs::write(&out, res).expect("写入资源文件");
-    println!("cargo:rustc-link-arg-bin=winc={}", out.display());
+    println!("cargo:rustc-link-arg-bin=plyra={}", out.display());
 }

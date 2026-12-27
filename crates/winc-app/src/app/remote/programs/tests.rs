@@ -6,7 +6,7 @@ use super::*;
 #[test]
 fn a_program_is_used_only_when_it_matches_the_manifest() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("winc-server-Linux-x86_64");
+    let path = dir.path().join("plyra-server-Linux-x86_64");
     std::fs::write(&path, b"server").unwrap();
     let listed = Listed {
         system: "Linux-x86_64".to_owned(),
@@ -34,13 +34,15 @@ fn manual_import_verifies_checksum_and_stores_in_cache() {
     std::fs::write(&wrong, b"wrong-bytes").unwrap();
     assert!(import_listed(&listed, &wrong, Some(&cache)).is_err());
 
-    // 任意文件名的正确文件通过校验并写入 `<cache>/<digest>/winc-server-Linux-x86_64`。
-    let good = dir.path().join("winc-server-9.9.9-Linux-x86_64");
+    // 任意文件名的正确文件通过校验并写入 `<cache>/<digest>/plyra-server-Linux-x86_64`。
+    let good = dir.path().join("plyra-server-9.9.9-Linux-x86_64");
     std::fs::write(&good, b"winc-binary").unwrap();
     let stored = import_listed(&listed, &good, Some(&cache)).unwrap();
     assert_eq!(
         stored,
-        cache.join(listed.digest()).join("winc-server-Linux-x86_64")
+        cache
+            .join(listed.digest())
+            .join("plyra-server-Linux-x86_64")
     );
     assert_eq!(read(&stored, &listed).as_deref(), Some(&b"winc-binary"[..]));
 }

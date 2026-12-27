@@ -74,7 +74,7 @@ impl Registry for Fake {
 fn menu() -> Menu<'static> {
     let (file, folder) = menu_labels(Locale::ZhCn);
     Menu {
-        exe: Path::new(r"C:\Program Files\Winc\winc.exe"),
+        exe: Path::new(r"C:\Program Files\Plyra\plyra.exe"),
         file,
         folder,
     }
@@ -120,11 +120,11 @@ fn listing_the_file_types_keeps_other_programs_entries() {
     }
     assert_eq!(registry.value(CHOICES, "FileTypes"), Some("1"));
 
-    // 去掉：只删 Winc 的那一项，别的程序的留着；空了的项一并去掉。
+    // 去掉：只删 Plyra 的那一项，别的程序的留着；空了的项一并去掉。
     set_types(&mut registry, false);
     assert!(!types_on(&registry));
     assert_eq!(registry.value(json, "other.json"), Some(""));
-    assert_eq!(registry.value(json, "winc.JSON"), None);
+    assert_eq!(registry.value(json, "plyra.JSON"), None);
     assert!(!registry.has_key(false, r"Software\Classes\.MD\OpenWithProgids"));
     assert!(!registry.has_key(false, r"Software\Classes\.MD"));
     // 记为关：安装程序默认会列入，升级时据此保持关着。
@@ -134,7 +134,7 @@ fn listing_the_file_types_keeps_other_programs_entries() {
 #[test]
 fn registering_default_apps_writes_no_default_program() {
     let mut registry = Fake::default();
-    let exe = Path::new(r"C:\Portable\winc.exe");
+    let exe = Path::new(r"C:\Portable\plyra.exe");
     register_default_apps(&mut registry, exe, capability_description(Locale::EnUs));
 
     // 默认程序记在 `Software\Classes\.<扩展名>` 下，登记不能写到那里。
@@ -145,7 +145,7 @@ fn registering_default_apps_writes_no_default_program() {
             .all(|(_, key)| !key.starts_with(r"Software\Classes\."))
     );
     let files = format!(r"{CAPABILITIES}\FileAssociations");
-    assert_eq!(registry.value(&files, ".txt"), Some("winc.file"));
-    let command = registry.value(r"Software\Classes\winc.file\shell\open\command", "");
-    assert_eq!(command, Some(r#""C:\Portable\winc.exe" "%1""#));
+    assert_eq!(registry.value(&files, ".txt"), Some("plyra.file"));
+    let command = registry.value(r"Software\Classes\plyra.file\shell\open\command", "");
+    assert_eq!(command, Some(r#""C:\Portable\plyra.exe" "%1""#));
 }

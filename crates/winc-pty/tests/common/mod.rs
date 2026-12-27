@@ -77,12 +77,12 @@ impl Client {
 
     /// 同 [`Client::start`]，辅助进程的环境另外加上 `vars`。
     pub fn start_with(vars: &[(&str, &str)]) -> Client {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_winc-pty"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_plyra-pty"))
             .envs(vars.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .expect("启动 winc-pty");
+            .expect("启动 plyra-pty");
         let mut stdout = child.stdout.take().unwrap();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {

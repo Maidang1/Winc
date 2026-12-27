@@ -213,7 +213,7 @@ impl App {
                     request(template.as_deref(), &language, branch, &subjects, &changes);
                 // 以本应用的名称和版本表明客户端；`ai.headers` 中的同名请求头优先。
                 let mut curl = crate::web::ai_curl();
-                curl.args(["--user-agent", &format!("Winc/{}", winc_version::VERSION)]);
+                curl.args(["--user-agent", &format!("Plyra/{}", winc_version::VERSION)]);
                 // 可能等待用户解锁钥匙串，只在这个后台线程中读取。
                 endpoint.api_key = ai_key::effective(endpoint.api_key.take());
                 let reply = ai::complete(&endpoint, &system, &input, curl, &cancel);

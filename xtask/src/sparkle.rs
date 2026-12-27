@@ -161,7 +161,7 @@ impl UpdateConfig {
              \t<key>SUPublicEDKey</key>\n\t<string>{}</string>\n\
              \t<key>SURequireSignedFeed</key>\n\t<true/>\n\
              \t<key>SUVerifyUpdateBeforeExtraction</key>\n\t<true/>\n\
-             \t<key>WincUpdateFeeds</key>\n\t<array>\n{feeds}\t</array>\n",
+             \t<key>PlyraUpdateFeeds</key>\n\t<array>\n{feeds}\t</array>\n",
             xml_escape(&first),
             xml_escape(&self.public_key),
         )

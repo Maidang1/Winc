@@ -1185,7 +1185,7 @@ fn tool_failed(
     output: String,
 ) -> FormatError {
     for line in stderr.lines() {
-        eprintln!("winc: {tool}: {line}");
+        eprintln!("plyra: {tool}: {line}");
     }
     let message = summary(stderr, tool, name).unwrap_or_else(|| match status.code() {
         Some(code) => t!("format-tool-error", tool = tool, code = code),

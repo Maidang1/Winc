@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $env:WINDOWS_CERTIFICATE_THUMBPRINT) { return }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 if (-not $FilePath.Count) {
-    $FilePath = @("$root/target/$Target/release/winc.exe", "$root/target/$Target/release/winc-pty.exe")
+    $FilePath = @("$root/target/$Target/release/plyra.exe", "$root/target/$Target/release/plyra-pty.exe")
 }
 $arches = if ($Target -eq 'aarch64-pc-windows-msvc') { @('arm64', 'x64') } else { @('x64', 'arm64') }
 $signtool = foreach ($arch in $arches) {
@@ -17,6 +17,6 @@ $signtool = foreach ($arch in $arches) {
 $signtool = $signtool | Select-Object -First 1
 if (-not $signtool) { throw 'signtool.exe not found' }
 foreach ($file in $FilePath) {
-    & $signtool.FullName sign /fd sha256 /sha1 $env:WINDOWS_CERTIFICATE_THUMBPRINT /t http://timestamp.digicert.com /d winc $file
+    & $signtool.FullName sign /fd sha256 /sha1 $env:WINDOWS_CERTIFICATE_THUMBPRINT /t http://timestamp.digicert.com /d Plyra $file
     if ($LASTEXITCODE -ne 0) { throw "signtool failed with $LASTEXITCODE" }
 }

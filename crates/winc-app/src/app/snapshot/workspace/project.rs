@@ -27,7 +27,7 @@ fn a_project_file_opens_its_folders_and_records_changes() {
     let main = canonical(sample_folder("project-main"));
     let docs = canonical(sample_folder("project-docs"));
     let extra = canonical(sample_folder("project-extra"));
-    let file = main.join("team.winc-project");
+    let file = main.join("team.plyra-project");
     let text = "{\n    // 团队项目\n    \"folders\": [\n        { \"path\": \".\" },\n        { \"path\": \"../project-docs\", \"name\": \"文档\" }\n    ],\n    \"settings\": {}\n}\n";
     std::fs::write(&file, text).unwrap();
 
@@ -144,7 +144,7 @@ fn foreign_project_files_open_read_only() {
     assert_eq!(session.folders, [docs.clone(), extra.clone()]);
     assert_eq!(session.project, None);
     app.save_project_as(main.join("team"));
-    let saved = winc_config::read_project(&main.join("team.winc-project")).unwrap();
+    let saved = winc_config::read_project(&main.join("team.plyra-project")).unwrap();
     assert_eq!(saved.len(), 3);
     for dir in [&main, &docs, &extra] {
         let _ = std::fs::remove_dir_all(dir);
@@ -156,7 +156,7 @@ fn foreign_project_files_open_read_only() {
 fn unavailable_folders_stay_in_the_project_file() {
     let main = canonical(sample_folder("project-kept-main"));
     let extra = canonical(sample_folder("project-kept-extra"));
-    let file = main.join("team.winc-project");
+    let file = main.join("team.plyra-project");
     let gone = "{ \"path\": \"../project-kept-gone\", \"name\": \"web\" }";
     let text = format!("{{\n    \"folders\": [{{ \"path\": \".\" }}, {gone}]\n}}\n");
     std::fs::write(&file, &text).unwrap();

@@ -178,7 +178,7 @@ impl Output {
     }
 }
 
-/// 把扩展目录 `folder` 转换为插件目录 `output`（未给出时为当前目录中的 `<标识>-winc`），
+/// 把扩展目录 `folder` 转换为插件目录 `output`（未给出时为当前目录中的 `<标识>-plyra`），
 /// 检查转换结果，返回退出码。
 pub(super) fn run(
     folder: &Path,
@@ -200,7 +200,7 @@ pub(super) fn run(
         }
     };
     let id = plugin_id(&extension);
-    let output = output.map_or_else(|| PathBuf::from(format!("{id}-winc")), Path::to_path_buf);
+    let output = output.map_or_else(|| PathBuf::from(format!("{id}-plyra")), Path::to_path_buf);
     if let Err(message) = vacant(&output) {
         let _ = writeln!(err, "{message}");
         return EXIT_UNREADABLE;

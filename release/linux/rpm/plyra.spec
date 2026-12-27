@@ -1,11 +1,11 @@
 # RPM package for Fedora, RHEL 8 and newer, and openSUSE Tumbleweed: wraps the binaries already built on the
-# release runner, it does not compile. `package.sh` passes `winc_version` and `winc_files`.
-Name:           winc
-Version:        %{winc_version}
+# release runner, it does not compile. `package.sh` passes `plyra_version` and `plyra_files`.
+Name:           plyra
+Version:        %{plyra_version}
 Release:        1
 Summary:        A lighter, faster desktop code editor
 License:        GPL-3.0-or-later
-URL:            https://winc.si
+URL:            https://github.com/Maidang1/Winc
 ExclusiveArch:  x86_64 aarch64
 
 # Libraries linked at build time (glibc and its symbol versions, libgcc) are found by rpmbuild. The
@@ -37,28 +37,28 @@ Recommends:     (poppler-utils or poppler-tools)
 A native Rust editor with its own rendering engine, Git integration and terminal.
 
 %install
-src=%{winc_files}
-install -Dm755 "$src/winc" "$src/winc-pty" -t %{buildroot}%{_bindir}
-install -Dm644 "$src/winc.desktop" "$src/winc-url-handler.desktop" \
+src=%{plyra_files}
+install -Dm755 "$src/plyra" "$src/plyra-pty" -t %{buildroot}%{_bindir}
+install -Dm644 "$src/plyra.desktop" "$src/plyra-url-handler.desktop" \
   -t %{buildroot}%{_datadir}/applications
-install -Dm644 "$src/winc.png" %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/winc.png
-install -Dm644 "$src/winc.xml" %{buildroot}%{_datadir}/mime/packages/winc.xml
+install -Dm644 "$src/plyra.png" %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/plyra.png
+install -Dm644 "$src/plyra.xml" %{buildroot}%{_datadir}/mime/packages/plyra.xml
 install -Dm644 "$src/project.svg" \
-  %{buildroot}%{_datadir}/icons/hicolor/scalable/mimetypes/application-x-winc-project.svg
-install -Dm644 "$src/winc-open-file.desktop" "$src/winc-open-folder.desktop" \
+  %{buildroot}%{_datadir}/icons/hicolor/scalable/mimetypes/application-x-plyra-project.svg
+install -Dm644 "$src/plyra-open-file.desktop" "$src/plyra-open-folder.desktop" \
   -t %{buildroot}%{_datadir}/kio/servicemenus
-install -Dm644 "$src"/winc-open-*.nemo_action -t %{buildroot}%{_datadir}/nemo/actions
-install -Dm644 "$src/LICENSE" "$src/NOTICE" -t %{buildroot}%{_datadir}/licenses/winc
+install -Dm644 "$src"/plyra-open-*.nemo_action -t %{buildroot}%{_datadir}/nemo/actions
+install -Dm644 "$src/LICENSE" "$src/NOTICE" -t %{buildroot}%{_datadir}/licenses/plyra
 
 %files
-%{_bindir}/winc
-%{_bindir}/winc-pty
-%{_datadir}/applications/winc.desktop
-%{_datadir}/applications/winc-url-handler.desktop
-%{_datadir}/icons/hicolor/256x256/apps/winc.png
-%{_datadir}/mime/packages/winc.xml
-%{_datadir}/icons/hicolor/scalable/mimetypes/application-x-winc-project.svg
-%{_datadir}/kio/servicemenus/winc-open-file.desktop
-%{_datadir}/kio/servicemenus/winc-open-folder.desktop
-%{_datadir}/nemo/actions/winc-open-*.nemo_action
-%{_datadir}/licenses/winc
+%{_bindir}/plyra
+%{_bindir}/plyra-pty
+%{_datadir}/applications/plyra.desktop
+%{_datadir}/applications/plyra-url-handler.desktop
+%{_datadir}/icons/hicolor/256x256/apps/plyra.png
+%{_datadir}/mime/packages/plyra.xml
+%{_datadir}/icons/hicolor/scalable/mimetypes/application-x-plyra-project.svg
+%{_datadir}/kio/servicemenus/plyra-open-file.desktop
+%{_datadir}/kio/servicemenus/plyra-open-folder.desktop
+%{_datadir}/nemo/actions/plyra-open-*.nemo_action
+%{_datadir}/licenses/plyra

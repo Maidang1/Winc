@@ -231,7 +231,7 @@ pub(super) fn remove_temp_dir(path: &Path) {
     if let Err(error) = fs::remove_all(path)
         && !fs::is_absent(&error)
     {
-        eprintln!("winc: {error}");
+        eprintln!("plyra: {error}");
     }
 }
 

@@ -252,7 +252,7 @@ impl Pty {
             if !self.all.load(Ordering::Relaxed)
                 && let Err(error) = set_limits(&self.job, limit_flags(false))
             {
-                eprintln!("winc-pty: 无法撤销作业的限制：{error}");
+                eprintln!("plyra-pty: 无法撤销作业的限制：{error}");
             }
             // SAFETY: 伪终端由 `self.api` 创建；值已经从 `Mutex` 中取走，只关闭一次，
             // `resize` 之后拿不到它。
@@ -665,7 +665,7 @@ fn start(command: &Command<'_>, console: HPCON) -> io::Result<(OwnedHandle, Owne
     if !assigned {
         // 放不进作业（例如所在的作业不允许嵌套）：进程仍然运行，只是不受作业约束，关掉时只能靠
         // 关闭伪终端让它退出。
-        eprintln!("winc-pty: 无法把终端里的进程放进作业");
+        eprintln!("plyra-pty: 无法把终端里的进程放进作业");
     }
     Ok((process, job?))
 }

@@ -70,7 +70,7 @@ impl Kind {
 
 /// 读取主程序旁的标记；没有标记或类型不认识时视为便携版。
 fn kind_at(exe: &Path) -> Option<Kind> {
-    let marker = std::fs::read_to_string(exe.parent()?.join("winc-installation")).ok()?;
+    let marker = std::fs::read_to_string(exe.parent()?.join("plyra-installation")).ok()?;
     match marker.trim() {
         "nsis" => Some(Kind::Nsis),
         "msi" => Some(Kind::Msi),
@@ -101,7 +101,7 @@ pub fn prepare(
     progress: &dyn Fn(u8),
 ) -> Result<PathBuf, String> {
     let kind = kind_at(exe).ok_or_else(|| t!("settings-updates-error-location").to_owned())?;
-    let dir = std::env::temp_dir().join("winc-update");
+    let dir = std::env::temp_dir().join("plyra-update");
     prepare_in(&dir, item, key, kind, progress)
 }
 
@@ -115,7 +115,7 @@ fn prepare_in(
 ) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| cannot_write(dir, &e))?;
-    let setup = dir.join(format!("winc-setup.{}", kind.extension()));
+    let setup = dir.join(format!("plyra-setup.{}", kind.extension()));
     let result = download(&item.url, &setup, item.length, progress).and_then(|()| {
         let bytes = std::fs::read(&setup).map_err(|e| e.to_string())?;
         verify(item, &bytes, key)?;
@@ -138,7 +138,7 @@ fn prepare_in(
 ///
 /// 避免安装失败后静默重启旧版又立刻进入下一轮更新死循环。
 pub fn take_last_error() -> Option<String> {
-    let dir = std::env::temp_dir().join("winc-update");
+    let dir = std::env::temp_dir().join("plyra-update");
     take_last_error_in(&dir)
 }
 
@@ -213,7 +213,7 @@ pub fn after_exit(setup: &Path, relaunch: bool) -> bool {
             if let Some(dir) = setup.parent() {
                 let _ = std::fs::write(dir.join("install-error.log"), &e);
             }
-            eprintln!("winc: 无法运行安装包：{e}");
+            eprintln!("plyra: 无法运行安装包：{e}");
             false
         }
     }

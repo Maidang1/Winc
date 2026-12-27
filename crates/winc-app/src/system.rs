@@ -59,7 +59,7 @@ pub fn open_with_default_app(path: &Path) -> io::Result<()> {
                 .name("winc-open".to_owned())
                 .spawn(move || {
                     if let Err(e) = crate::windows::shell_open(&path, None) {
-                        eprintln!("winc: 无法用默认应用打开：{e}");
+                        eprintln!("plyra: 无法用默认应用打开：{e}");
                     }
                 })?;
         }
@@ -485,7 +485,7 @@ pub fn reveal_in_file_manager(path: &Path) -> io::Result<()> {
                 if show_items(&path).is_err() {
                     let folder = path.parent().unwrap_or(&path);
                     if let Err(e) = spawn(Command::new("xdg-open").arg(folder)) {
-                        eprintln!("winc: 无法打开文件管理器：{e}");
+                        eprintln!("plyra: 无法打开文件管理器：{e}");
                     }
                 }
             });

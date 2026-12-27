@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[[bin]]
+name = "plyra-server"
+path = "src/main.rs"
+
 [dependencies]
 winc-backend.workspace = true
 # 远端搜索：服务进程以 `search` 为参数再次运行自身，在远端遍历目录并匹配。

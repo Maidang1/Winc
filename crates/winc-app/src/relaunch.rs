@@ -27,7 +27,7 @@ pub fn after_exit() {
         return;
     }
     if let Err(e) = spawn_waiter() {
-        eprintln!("winc: 无法重新启动：{e}");
+        eprintln!("plyra: 无法重新启动：{e}");
     }
 }
 

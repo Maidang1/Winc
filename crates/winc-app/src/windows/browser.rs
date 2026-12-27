@@ -37,7 +37,7 @@ pub(crate) fn open_in_browser(path: &Path) -> io::Result<()> {
         && Path::new(&exe)
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case("winc.exe"))
+            .is_some_and(|name| name.eq_ignore_ascii_case("plyra.exe"))
     {
         return Err(crate::system::no_browser());
     }

@@ -33,13 +33,13 @@ export function releaseAssets(platform, version) {
   if (!specifications[platform]) throw new Error(`unsupported release platform: ${platform}`);
   const assets = specifications[platform].map(([directory, suffix, role]) => ({
     directory, extension: suffix, update: role === "update", feed: role === "feed",
-    name: role === "feed" ? suffix : `Winc-${version}-${platform}${suffix}`,
+    name: role === "feed" ? suffix : `Plyra-${version}-${platform}${suffix}`,
   }));
   const archMachine = { "linux-x64": "x86_64", "linux-arm64": "aarch64" }[platform];
   if (archMachine && /^\d+\.\d+\.\d+$/.test(version)) {
     assets.push({
       directory: "arch", extension: ".pkg.tar.zst", update: false, feed: false,
-      name: `winc-${version}-1-${archMachine}.pkg.tar.zst`,
+      name: `plyra-${version}-1-${archMachine}.pkg.tar.zst`,
     });
   }
   return assets;

@@ -87,7 +87,7 @@ fn persist(file: &Path, data: &str) -> bool {
         winc_config::files::write_private(file, data)
     };
     if let Err(err) = result {
-        eprintln!("winc: chat draft: {err}");
+        eprintln!("plyra: chat draft: {err}");
         return false;
     }
     true

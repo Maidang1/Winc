@@ -3,13 +3,13 @@
 [Desktop Entry]
 Type=Service
 MimeType=inode/directory;
-Actions=openInWinc;
+Actions=openInPlyra;
 X-KDE-Priority=TopLevel
 
-[Desktop Action openInWinc]
-Name=Open in Winc
-Name[zh_CN]=在 Winc 中打开
-Name[zh_TW]=在 Winc 中開啟
-Name[zh_HK]=在 Winc 中開啟
-Icon=winc
-Exec=winc %F
+[Desktop Action openInPlyra]
+Name=Open in Plyra
+Name[zh_CN]=在 Plyra 中打开
+Name[zh_TW]=在 Plyra 中開啟
+Name[zh_HK]=在 Plyra 中開啟
+Icon=plyra
+Exec=plyra %F

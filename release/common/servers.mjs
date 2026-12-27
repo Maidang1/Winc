@@ -1,6 +1,6 @@
-// The remote servers: Winc uploads one of them to an SSH host. They are not inside the packages;
+// The remote servers: Plyra uploads one of them to an SSH host. They are not inside the packages;
 // each build records them in WINC_REMOTE_SERVERS (system, size and SHA-256), and the app downloads
-// the one a host needs from the update channel, as `winc-server-<version>-<system>`.
+// the one a host needs from the update channel, as `plyra-server-<version>-<system>`.
 //
 //   node release/common/servers.mjs manifest --dir target/remote-server
 //     Prints WINC_REMOTE_SERVERS=... and, on GitHub Actions, adds it to the job's environment, so
@@ -24,10 +24,10 @@ export const serverSystems = [
   "Windows-aarch64",
 ];
 
-export const serverAsset = (version, system) => `winc-server-${version}-${system}`;
+export const serverAsset = (version, system) => `plyra-server-${version}-${system}`;
 
 function built(dir, system) {
-  const file = join(dir, `winc-server-${system}`);
+  const file = join(dir, `plyra-server-${system}`);
   requireFile(file);
   return file;
 }

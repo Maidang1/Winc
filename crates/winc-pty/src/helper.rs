@@ -449,7 +449,7 @@ impl Helper {
                 Ok(Some(message)) => self.handle(message),
                 Ok(None) => return Ok(true),
                 Err(error) => {
-                    eprintln!("winc-pty: {error}");
+                    eprintln!("plyra-pty: {error}");
                     return Ok(false);
                 }
             }
@@ -994,7 +994,7 @@ fn record(tab: &Tab) {
         .and_then(|()| options.open(&partial)?.write_all(&bytes))
         .and_then(|()| std::fs::rename(&partial, path));
     if let Err(error) = result {
-        eprintln!("winc-pty: {}: {error}", path.display());
+        eprintln!("plyra-pty: {}: {error}", path.display());
     }
 }
 
@@ -1003,7 +1003,7 @@ fn remove(path: &std::path::Path) {
     if let Err(error) = std::fs::remove_file(path)
         && error.kind() != io::ErrorKind::NotFound
     {
-        eprintln!("winc-pty: {}: {error}", path.display());
+        eprintln!("plyra-pty: {}: {error}", path.display());
     }
 }
 
@@ -1335,7 +1335,7 @@ fn environment(env: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<(Vec<u8>, Vec<u8>)> {
     env.extend([
         (b"TERM".to_vec(), b"xterm-256color".to_vec()),
         (b"COLORTERM".to_vec(), b"truecolor".to_vec()),
-        (b"TERM_PROGRAM".to_vec(), b"winc".to_vec()),
+        (b"TERM_PROGRAM".to_vec(), b"plyra".to_vec()),
         (
             b"TERM_PROGRAM_VERSION".to_vec(),
             winc_version::VERSION.as_bytes().to_vec(),

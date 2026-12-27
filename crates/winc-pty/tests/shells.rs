@@ -1,5 +1,5 @@
 //! shell 集成的端到端测试：启动真实的 zsh、bash、fish，检查注入之后用户自己的配置仍然生效、
-//! 环境里不留 winc 的变量，以及命令块的边界、退出码、命令行、目录和时长。
+//! 环境里不留 plyra 的变量，以及命令块的边界、退出码、命令行、目录和时长。
 //!
 //! 机器上没有安装的 shell 跳过对应测试。
 
@@ -205,7 +205,7 @@ impl Shell {
             .join("\n")
     }
 
-    /// 检查退出码、命令行、目录、时长，以及环境中没有残留 winc 的变量。
+    /// 检查退出码、命令行、目录、时长，以及环境中没有残留 plyra 的变量。
     ///
     /// `expected_cwd` 是 shell 报告的当前目录；未注入时 shell 恢复的用户目录为 `none`。
     fn check(&mut self, expected_cwd: &str) {
@@ -295,13 +295,13 @@ fn bash_as_a_login_shell_reads_the_profile() {
 }
 
 #[test]
-fn only_ssh_shells_offer_winc_and_send_ordered_open_requests() {
+fn only_ssh_shells_offer_plyra_and_send_ordered_open_requests() {
     use winc_pty::scripts::{REMOTE_DIR, REMOTE_NONCE, remote, remote_command, single_quoted};
 
     for (shell, has_function) in [
-        ("bash", "declare -F winc >/dev/null"),
-        ("zsh", "(( $+functions[winc] ))"),
-        ("fish", "functions -q winc"),
+        ("bash", "declare -F plyra >/dev/null"),
+        ("zsh", "(( $+functions[plyra] ))"),
+        ("fish", "functions -q plyra"),
     ] {
         let Some(program) = find(shell) else { continue };
         let t = Temp::new(&format!("open-{shell}"));
@@ -314,7 +314,7 @@ fn only_ssh_shells_offer_winc_and_send_ordered_open_requests() {
         t.write("work/existing.rs:42:5", "");
         std::os::unix::fs::symlink("dir", t.0.join("work/link")).unwrap();
 
-        // 1. 本机集成没有 winc；为共享的 WSL 启动脚本准备同样的环境，再启动真实 shell。
+        // 1. 本机集成没有 plyra；为共享的 WSL 启动脚本准备同样的环境，再启动真实 shell。
         let mut local = Shell::start(&program, false, env(&t.home(), &[]), &t.0.join("shell"));
         assert_eq!(local.run(has_function).exit, Some(1), "本机 {shell}");
         drop(local);
@@ -375,9 +375,9 @@ fn only_ssh_shells_offer_winc_and_send_ordered_open_requests() {
         // 2. 远端函数依次发送目录、原文件、行列号、特殊文件名和新文件。
         let mut ssh = start_ssh(true);
         assert_eq!(ssh.run(has_function).exit, Some(0), "SSH {shell}");
-        let usage = ssh.run("winc");
+        let usage = ssh.run("plyra");
         assert_eq!(usage.exit, Some(0));
-        assert_eq!(ssh.output(&usage), "Usage: winc <path[:line[:col]]|-> ...");
+        assert_eq!(ssh.output(&usage), "Usage: plyra <path[:line[:col]]|-> ...");
         assert!(ssh.opens.is_empty());
         let open = |path: PathBuf, directory, line, col| Event::Open {
             path: path.as_os_str().as_bytes().to_vec(),
@@ -388,7 +388,7 @@ fn only_ssh_shells_offer_winc_and_send_ordered_open_requests() {
         if shell == "zsh" {
             ssh.run("hook_log=$PWD/hook.log; chpwd() { print -r -- \"$PATH\" >> \"$hook_log\"; }; before=$PATH");
             assert_eq!(
-                ssh.run("winc dir && [[ $PATH == $before && ! -e $hook_log ]]")
+                ssh.run("plyra dir && [[ $PATH == $before && ! -e $hook_log ]]")
                     .exit,
                 Some(0)
             );
@@ -397,7 +397,7 @@ fn only_ssh_shells_offer_winc_and_send_ordered_open_requests() {
                 [open(work.join("dir"), true, 0, 0)]
             );
         }
-        let command = "winc . dir:5 b.rs dir/a.rs:42 dir/a.rs:42:5 '中文 空格;%.rs' existing.rs:42:5 link/fresh.rs > log";
+        let command = "plyra . dir:5 b.rs dir/a.rs:42 dir/a.rs:42:5 '中文 空格;%.rs' existing.rs:42:5 link/fresh.rs > log";
         assert_eq!(ssh.run(command).exit, Some(0), "{shell}");
         assert_eq!(
             std::mem::take(&mut ssh.opens),
@@ -421,17 +421,17 @@ fn only_ssh_shells_offer_winc_and_send_ordered_open_requests() {
         assert_eq!(ssh.output(&after), work.display().to_string());
 
         // 3. 目录错误走 stderr，后续参数仍照常发送；检查只含位置后缀的边界情况。
-        let missing = ssh.run("winc missing/ > log 2> err");
+        let missing = ssh.run("plyra missing/ > log 2> err");
         assert_eq!(missing.exit, Some(1));
         assert!(ssh.opens.is_empty());
         assert!(std::fs::read(work.join("log")).unwrap().is_empty());
         assert_eq!(
             std::fs::read_to_string(work.join("err")).unwrap(),
-            "winc: no such directory: missing/\n"
+            "plyra: no such directory: missing/\n"
         );
         assert_eq!(
             ssh.run(
-                "winc missing/ 'nonexistent/../new:010' 'a:0:5' 'a:10:0' 'a:18446744073709551616'"
+                "plyra missing/ 'nonexistent/../new:010' 'a:0:5' 'a:10:0' 'a:18446744073709551616'"
             )
             .exit,
             Some(1)
@@ -446,7 +446,7 @@ fn only_ssh_shells_offer_winc_and_send_ordered_open_requests() {
             ],
             "{shell}"
         );
-        assert_eq!(ssh.run("winc '~' '~/new.rs'").exit, Some(0));
+        assert_eq!(ssh.run("plyra '~' '~/new.rs'").exit, Some(0));
         assert_eq!(
             std::mem::take(&mut ssh.opens),
             [
@@ -455,9 +455,9 @@ fn only_ssh_shells_offer_winc_and_send_ordered_open_requests() {
             ]
         );
         let bad = if shell == "fish" {
-            r"winc name\n"
+            r"plyra name\n"
         } else {
-            r"winc $'name\n'"
+            r"plyra $'name\n'"
         };
         assert_eq!(ssh.run(bad).exit, Some(1), "{shell}");
         assert!(ssh.opens.is_empty(), "{shell}");

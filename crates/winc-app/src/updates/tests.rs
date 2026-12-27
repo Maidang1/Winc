@@ -61,7 +61,7 @@ pub(super) fn has_curl() -> bool {
 fn appcast(items: &[String]) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\" \
-         xmlns:sparkle=\"{SPARKLE}\"><channel><title>winc</title>{}</channel></rss>\n",
+         xmlns:sparkle=\"{SPARKLE}\"><channel><title>plyra</title>{}</channel></rss>\n",
         items.concat()
     )
 }
@@ -113,10 +113,10 @@ fn the_newest_item_for_this_architecture_wins() {
 fn a_verified_download_replaces_the_appimage() {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = std::env::temp_dir().join(format!("winc-update-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("plyra-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let appimage = dir.join("winc.AppImage");
+    let appimage = dir.join("plyra.AppImage");
     std::fs::write(&appimage, b"old version").unwrap();
     std::fs::set_permissions(&appimage, std::fs::Permissions::from_mode(0o700)).unwrap();
     let new = dir.join("served.bin");
@@ -201,7 +201,7 @@ fn the_first_verified_feed_wins() {
     if !has_curl() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("winc-feeds-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("plyra-feeds-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let key = signing_key();
@@ -235,7 +235,7 @@ fn demo_feed() {
     std::fs::create_dir_all(&dir).unwrap();
     let key = signing_key();
     let arch = std::env::consts::ARCH;
-    let name = format!("winc-9.9.9-{arch}.AppImage");
+    let name = format!("plyra-9.9.9-{arch}.AppImage");
     std::fs::write(dir.join(&name), &payload).unwrap();
     let signature = encode_base64(&key.sign(&payload).to_bytes());
     let url = file_url(&dir.join(&name));

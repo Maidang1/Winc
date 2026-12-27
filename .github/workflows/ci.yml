@@ -438,8 +438,8 @@ jobs:
             cargo test ${{ needs.changes.outputs.packages }} --test windows_host --locked -- --ignored
             if ($LASTEXITCODE -ne 0) {
               $failed += $name
-              # What reached the host: a partial upload is left as winc-server.exe.<pid>.
-              Get-ChildItem (Join-Path $HOME .winc-server-test) -Recurse -File -ErrorAction Ignore |
+              # What reached the host: a partial upload is left as plyra-server.exe.<pid>.
+              Get-ChildItem (Join-Path $HOME .plyra-server-test) -Recurse -File -ErrorAction Ignore |
                 Format-Table Directory, Name, Length -AutoSize | Out-String | Write-Host
             }
             Write-Host '::endgroup::'

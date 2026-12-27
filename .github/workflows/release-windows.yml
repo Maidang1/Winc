@@ -243,8 +243,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $root = "target/$env:TARGET/release"
           $files = @(
-            "$root/winc.exe"
-            "$root/winc-pty.exe"
+            "$root/plyra.exe"
+            "$root/plyra-pty.exe"
             "$root/conpty.dll"
             "$root/OpenConsole.exe"
           )

@@ -232,8 +232,8 @@ pub(super) fn list_types(on: bool) {
     notify();
 }
 
-/// Windows 设置中的「默认应用」页，带上应用名时 Windows 11 直接打开 Winc 的页面。
-const DEFAULT_APPS_PAGE: &str = "ms-settings:defaultapps?registeredAppUser=Winc";
+/// Windows 设置中的「默认应用」页，带上应用名时 Windows 11 直接打开 Plyra 的页面。
+const DEFAULT_APPS_PAGE: &str = "ms-settings:defaultapps?registeredAppUser=Plyra";
 
 pub(super) fn open_default_apps() -> std::io::Result<()> {
     let exe = std::env::current_exe()?;

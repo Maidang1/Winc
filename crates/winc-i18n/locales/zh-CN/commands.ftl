@@ -389,12 +389,12 @@ cmd-terminal-8 = 终端：聚焦第 8 个标签页
 cmd-terminal-9 = 终端：聚焦第 9 个标签页
 cmd-find-in-terminal = 终端：查找
 cmd-toggle-terminal-position = 终端：切换面板位置
-cmd-install-shell-command = Shell 命令：安装 winc 命令
-cmd-uninstall-shell-command = Shell 命令：卸载 winc 命令
-shell-command-installed = 已安装 winc 命令：{ $path }
-shell-command-installed-hint = 已安装 winc 命令：{ $path }。终端找不到该命令时，请将 { $dir } 加入 PATH。
-shell-command-uninstalled = 已卸载 winc 命令
-shell-command-not-installed = 尚未安装 winc 命令
+cmd-install-shell-command = Shell 命令：安装 plyra 命令
+cmd-uninstall-shell-command = Shell 命令：卸载 plyra 命令
+shell-command-installed = 已安装 plyra 命令：{ $path }
+shell-command-installed-hint = 已安装 plyra 命令：{ $path }。终端找不到该命令时，请将 { $dir } 加入 PATH。
+shell-command-uninstalled = 已卸载 plyra 命令
+shell-command-not-installed = 尚未安装 plyra 命令
 shell-command-occupied = { $path } 已被其他程序占用，未做修改
 shell-command-failed = 无法修改 { $path }：{ $error }
 cmd-maximize-terminal = 终端：最大化面板
@@ -417,7 +417,7 @@ cmd-show-preview-only = 仅显示预览
 cmd-preview-with = 选择预览方式…
 cmd-preview-reveal = 在预览中显示
 cmd-preview-source = 转到源代码
-cmd-preview-builtin = Noel 内置预览
+cmd-preview-builtin = Plyra 内置预览
 
 ## 执行命令时的提示
 
@@ -433,37 +433,37 @@ cmd-one-off-no-new-window = 临时窗口无法新建窗口
 ## 命令行：用法说明和错误输出
 
 cmd-cli-usage =
-    用法：winc [选项] [文件或目录 ...]
+    用法：plyra [选项] [文件或目录 ...]
 
-      winc                  恢复上次打开的目录
-      winc .                打开当前目录
-      winc 文件:行[:列]     打开文件并转到指定行，也可写范围（文件:10-20）
-      winc 文件 行 [列]     跳到指定行和列，数字与已有文件或目录同名时按路径打开
-      winc 新文件           打开尚不存在的文件，保存时创建
-      winc ssh://主机/目录 [ssh://主机/文件:行[:列]]
+      plyra                  恢复上次打开的目录
+      plyra .                打开当前目录
+      plyra 文件:行[:列]     打开文件并转到指定行，也可写范围（文件:10-20）
+      plyra 文件 行 [列]     跳到指定行和列，数字与已有文件或目录同名时按路径打开
+      plyra 新文件           打开尚不存在的文件，保存时创建
+      plyra ssh://主机/目录 [ssh://主机/文件:行[:列]]
                             打开远端主机上的目录和其中的文件（需要启用远程模块）
-      winc -                读取标准输入（例如 cargo build 2>&1 | winc -）
-      winc plugin new [--code] 插件标识 [-o 目录]
+      plyra -                读取标准输入（例如 cargo build 2>&1 | plyra -）
+      plyra plugin new [--code] 插件标识 [-o 目录]
                             创建含示例命令、插件栏按钮和翻译的插件目录（默认以标识命名）。加上 --code 则创建代码插件：页面由 Python 脚本绘制，含标签栏按钮、选项和键盘动作
-      winc plugin check [目录]
+      plyra plugin check [目录]
                             检查插件目录（默认为当前目录）并列出问题
-      winc plugin pack [目录] [-o 文件.zip]
-                            检查插件目录并打包为 Noel 可以安装的压缩包（默认为「标识-版本.zip」）
-      winc plugin import-vscode 扩展目录 [-o 目录]
-                            将 VS Code 扩展的代码片段、语言和配色主题转换为新的插件目录（默认为「发布者.名称-winc」）
+      plyra plugin pack [目录] [-o 文件.zip]
+                            检查插件目录并打包为 Plyra 可以安装的压缩包（默认为「标识-版本.zip」）
+      plyra plugin import-vscode 扩展目录 [-o 目录]
+                            将 VS Code 扩展的代码片段、语言和配色主题转换为新的插件目录（默认为「发布者.名称-plyra」）
       -g, --goto 文件:行[:列]
                             与直接写「文件:行[:列]」相同，供以此写法调用编辑器的工具使用
       -d, --diff 文件1 文件2
-                            并排比较两个文件，可多次给出（例如 git difftool：winc -w -d "$LOCAL" "$REMOTE"）
+                            并排比较两个文件，可多次给出（例如 git difftool：plyra -w -d "$LOCAL" "$REMOTE"）
       -m, --merge 当前 对方 共同祖先 结果
-                            三路合并，在结果文件中解决冲突（例如 git mergetool：winc -w -m "$LOCAL" "$REMOTE" "$BASE" "$MERGED"）
-      -a, --add             将目录添加到当前窗口的项目中（例如 winc -a .）
-      -w, --wait            文件的标签页全部关闭后再退出（例如 git config core.editor "winc -w"）
-      -n, --new-instance    不复用正在运行的 Noel，启动新进程（例如在 Noel 的终端中运行开发版本）
+                            三路合并，在结果文件中解决冲突（例如 git mergetool：plyra -w -m "$LOCAL" "$REMOTE" "$BASE" "$MERGED"）
+      -a, --add             将目录添加到当前窗口的项目中（例如 plyra -a .）
+      -w, --wait            文件的标签页全部关闭后再退出（例如 git config core.editor "plyra -w"）
+      -n, --new-instance    不复用正在运行的 Plyra，启动新进程（例如在 Plyra 的终端中运行开发版本）
       -h, --help            显示帮助
       -v, --version         显示版本号
 cmd-cli-unknown-option = 无法识别的选项「{ $flag }」
-cmd-cli-bad-link = 无法打开链接「{ $link }」：应为 winc://file/ 加绝对路径
+cmd-cli-bad-link = 无法打开链接「{ $link }」：应为 plyra://file/ 加绝对路径
 cmd-cli-bad-ssh = 无法打开「{ $link }」：应为 ssh://[用户@]主机[:端口]/绝对路径
 cmd-cli-ssh-mixed = ssh:// 参数必须指向同一台主机，且不能与本机路径一起使用
 cmd-cli-ssh-one-off = --wait 和 - 不能用于 ssh:// 参数
@@ -482,7 +482,7 @@ cmd-cli-wait-folder = 「{ $path }」是目录，--wait 只能打开文件
 cmd-cli-open-failed = 无法打开「{ $path }」：{ $error }
 cmd-cli-no-such-folder = 目录不存在
 cmd-cli-event-loop-failed = 无法创建事件循环：{ $error }
-cmd-cli-plugin-needs-command = winc plugin 需要指定命令：new、check、pack 或 import-vscode
+cmd-cli-plugin-needs-command = plyra plugin 需要指定命令：new、check、pack 或 import-vscode
 cmd-cli-plugin-unknown-command = 无法识别的插件命令「{ $command }」，应为 new、check、pack 或 import-vscode
 cmd-cli-plugin-extra-argument = 多余的参数「{ $arg }」，只能指定一个插件目录
 cmd-cli-plugin-output-needs-file = -o 需要指定文件名
@@ -494,7 +494,7 @@ cmd-cli-plugin-summary = { $errors } 个错误，{ $warnings } 个警告
 cmd-cli-plugin-pack-stopped = 插件存在错误，未打包
 cmd-cli-plugin-pack-several = 此目录包含多个插件，请分别打包每个插件目录
 cmd-cli-plugin-checking = 检查 { $path }
-cmd-cli-plugin-entry-uncertain = main.command 中的选项使 Noel 无法确定脚本入口。如果插件需要「{ $file }」，请在 main.files 中列出该文件。
+cmd-cli-plugin-entry-uncertain = main.command 中的选项使 Plyra 无法确定脚本入口。如果插件需要「{ $file }」，请在 main.files 中列出该文件。
 cmd-cli-plugin-entry-file = 「{ $file }」必须是插件目录内的普通文件。请在 main.command 中写明脚本路径，在 main.files 中列出依赖文件。
 cmd-cli-plugin-pack-unpackable = 无法打包「{ $file }」：以点号开头的文件、符号链接和插件目录之外的文件不会打包
 cmd-cli-plugin-pack-case = 「{ $file }」与「{ $other }」仅大小写不同，安装时会被拒绝
@@ -507,7 +507,7 @@ cmd-cli-plugin-packed = 已将 { $count } 个文件打包到 { $path }
 cmd-cli-plugin-new-needs-id = new 需要指定插件标识，例如 acme.tools
 cmd-cli-plugin-new-invalid-id = 插件标识「{ $id }」无效：只能使用小写字母、数字、「.」「-」和「_」，不能以「.」结尾，也不能以 con、aux、com1 等 Windows 设备名开头
 cmd-cli-plugin-new-extra-argument = 多余的参数「{ $arg }」，new 只接受一个插件标识
-cmd-cli-plugin-new-created = 已创建 { $path }。在 Noel 中选择「设置 → 插件 → 添加插件 → 加载开发插件」以加载它。
+cmd-cli-plugin-new-created = 已创建 { $path }。在 Plyra 中选择「设置 → 插件 → 添加插件 → 加载开发插件」以加载它。
 cmd-cli-plugin-import-needs-folder = import-vscode 需要指定 VS Code 扩展目录
 cmd-cli-plugin-import-unreadable = 无法读取扩展目录「{ $path }」：{ $error }
 cmd-cli-plugin-import-no-manifest = package.json 不是 JSON 对象
@@ -515,10 +515,10 @@ cmd-cli-plugin-import-outside = 不是扩展目录中的文件
 cmd-cli-plugin-import-too-large = 超过 { $limit } MiB
 cmd-cli-plugin-import-occupied = 输出目录「{ $path }」不为空
 cmd-cli-plugin-import-file-skipped = 已跳过 { $file }：{ $error }
-cmd-cli-plugin-import-snippet-syntax = 已跳过 { $file } 中的代码片段「{ $name }」：使用了 Noel 不支持的片段语法
+cmd-cli-plugin-import-snippet-syntax = 已跳过 { $file } 中的代码片段「{ $name }」：使用了 Plyra 不支持的片段语法
 cmd-cli-plugin-import-snippet-fields = 已跳过 { $file } 中的代码片段「{ $name }」：前缀或正文缺失或无效
 cmd-cli-plugin-import-language = 已跳过 { $file }：语言「{ $language }」既不是内置语言，也不是扩展定义的语言
-cmd-cli-plugin-import-extension = 已跳过语言「{ $language }」的扩展名「{ $extension }」：Noel 只匹配单段扩展名
+cmd-cli-plugin-import-extension = 已跳过语言「{ $language }」的扩展名「{ $extension }」：Plyra 只匹配单段扩展名
 cmd-cli-plugin-import-not-converted = 未转换：{ $items }
 cmd-cli-plugin-import-converted = 已写入 { $path }：{ $snippets } 个代码片段、{ $languages } 个语言条目、{ $themes } 个主题
 

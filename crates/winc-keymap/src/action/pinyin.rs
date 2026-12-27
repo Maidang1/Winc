@@ -474,10 +474,10 @@ impl Action {
                 "zhongduanqiehuanmianbanweizhi zdqhmbwz qiehuanmianbanweizhi qhmbwz"
             }
             InstallShellCommand => {
-                "shellminglinganzhuangwincmingling shellmlazwincml anzhuangwincmingling azwincml"
+                "shellminglinganzhuangplyramingling shellmlazplyraml anzhuangplyramingling azplyraml"
             }
             UninstallShellCommand => {
-                "shellminglingxiezaiwincmingling shellmlxzwincml xiezaiwincmingling xzwincml"
+                "shellminglingxiezaiplyramingling shellmlxzplyraml xiezaiplyramingling xzplyraml"
             }
             RenameTerminal => "zhongduanchongmingming zdcmm chongmingming cmm",
             PreviousCommand => "zhongduanshangyitiaomingling zdsytml shangyitiaomingling sytml",

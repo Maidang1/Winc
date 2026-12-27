@@ -323,7 +323,7 @@ impl App {
             );
         } else {
             for problem in &problems {
-                eprintln!("winc: {problem}");
+                eprintln!("plyra: {problem}");
             }
         }
         self.snippet_layers_changed();

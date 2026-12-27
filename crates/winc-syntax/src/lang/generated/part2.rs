@@ -369,6 +369,7 @@ pub(in crate::lang) static JSON: Language = Language {
         "geojson",
         "webmanifest",
         "code-workspace",
+        "plyra-project",
         "winc-project",
         "sublime-project",
     ],

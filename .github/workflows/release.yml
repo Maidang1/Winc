@@ -103,11 +103,11 @@ jobs:
         run: cargo xtask server
       - name: Check the remote servers
         run: |
-          for binary in target/remote-server/winc-server-Linux-x86_64 target/remote-server/winc-server-Linux-aarch64; do
+          for binary in target/remote-server/plyra-server-Linux-x86_64 target/remote-server/plyra-server-Linux-aarch64; do
             # ELF: cross-built for Linux and only uploaded to hosts.
             file -b "$binary" | grep -q '^ELF 64-bit'
           done
-          darwin=target/remote-server/winc-server-Darwin
+          darwin=target/remote-server/plyra-server-Darwin
           file -b "$darwin-arm64" | grep -q 'Mach-O 64-bit executable arm64'
           file -b "$darwin-x86_64" | grep -q 'Mach-O 64-bit executable x86_64'
           # An empty input ends the server at once; a killed or failed process would not exit 0.
@@ -115,7 +115,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: remote-servers
-          path: target/remote-server/winc-server-*
+          path: target/remote-server/plyra-server-*
           compression-level: 0
           if-no-files-found: error
           overwrite: true
@@ -143,18 +143,18 @@ jobs:
         run: cargo xtask server windows
       - name: Check the remote servers
         run: |
-          for binary in target/remote-server/winc-server-Windows-x86_64 target/remote-server/winc-server-Windows-aarch64; do
+          for binary in target/remote-server/plyra-server-Windows-x86_64 target/remote-server/plyra-server-Windows-aarch64; do
             # PE executables start with "MZ".
             [ "$(head -c 2 "$binary")" = MZ ]
           done
           # Windows starts only files named .exe. An empty input ends the server at once; a killed
           # or failed process would not exit 0.
-          cp target/remote-server/winc-server-Windows-x86_64 "$RUNNER_TEMP/winc-server.exe"
-          "$RUNNER_TEMP/winc-server.exe" </dev/null
+          cp target/remote-server/plyra-server-Windows-x86_64 "$RUNNER_TEMP/plyra-server.exe"
+          "$RUNNER_TEMP/plyra-server.exe" </dev/null
       - uses: actions/upload-artifact@v7
         with:
           name: remote-servers-windows
-          path: target/remote-server/winc-server-*
+          path: target/remote-server/plyra-server-*
           compression-level: 0
           if-no-files-found: error
           overwrite: true

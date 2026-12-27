@@ -35,7 +35,7 @@ const MANIFEST: Option<&str> = option_env!("WINC_REMOTE_SERVERS");
 const SERVER_DIR: &str = "WINC_SERVER_DIR";
 
 /// 服务进程的文件名前缀，其后是它所运行的系统（写法见 [`Program::system`]）。
-const SERVER_PREFIX: &str = "winc-server-";
+const SERVER_PREFIX: &str = "plyra-server-";
 
 /// 下载一个服务进程最多等待的时间（秒）：程序有 1 到 3 MB。
 const DOWNLOAD_TIMEOUT: u64 = 300;
@@ -124,7 +124,7 @@ pub(super) fn is_system(name: &str) -> bool {
 ///
 /// 环境变量 [`SERVER_DIR`] 指定时只看它。否则是本程序所在的目录（Windows 的安装目录和便携版、
 /// 开发时的构建目录），以及各系统安装包中放置数据文件的位置：macOS 应用包的 `Resources`，
-/// Linux 上与 `bin` 并列的 `lib/winc`。
+/// Linux 上与 `bin` 并列的 `lib/plyra`。
 fn server_dirs() -> Vec<PathBuf> {
     if let Some(dir) = std::env::var_os(SERVER_DIR) {
         return vec![PathBuf::from(dir)];
@@ -138,7 +138,7 @@ fn server_dirs() -> Vec<PathBuf> {
         if cfg!(target_os = "macos") {
             dirs.push(prefix.join("Resources"));
         } else if cfg!(unix) {
-            dirs.push(prefix.join("lib/winc"));
+            dirs.push(prefix.join("lib/plyra"));
         }
     }
     dirs
@@ -371,7 +371,7 @@ fn download(listed: &Listed, on_progress: Option<&Progress>) -> Result<Vec<u8>, 
 }
 
 /// 返回系统 `system` 的服务进程在更新通道中的地址：通道（`channels` 中的第一个，写法见
-/// `updates::feeds`）下的 `winc-server-<版本>-<系统>`。没有通道时返回 `None`。
+/// `updates::feeds`）下的 `plyra-server-<版本>-<系统>`。没有通道时返回 `None`。
 fn server_url(channels: &str, system: &str) -> Option<String> {
     let (_, base) = channels.split_whitespace().next()?.split_once('=')?;
     let base = base.trim_end_matches('/');

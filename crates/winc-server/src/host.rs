@@ -41,7 +41,7 @@ pub fn run(command: Command, args: Vec<OsString>) -> ExitCode {
     match command(args, &mut out).and_then(|code| out.flush().map(|()| code)) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("winc-server: {error}");
+            eprintln!("plyra-server: {error}");
             ExitCode::FAILURE
         }
     }

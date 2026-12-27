@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Types winc can open, listed under Applications\winc.exe\SupportedTypes: winc appears in
+<!-- Types plyra can open, listed under Applications\plyra.exe\SupportedTypes: plyra appears in
      "Open with" > "Choose another app" for them. Nothing is written under the types themselves
      unless the optional FileTypes feature is installed, so Windows keeps their default program and
      icon and does not ask which program to use. Keep this
@@ -32,36 +32,36 @@
 <?define SqlTypes = SQL?>
 <?define LuaTypes = LUA;LUAU?>
 <?define ZigTypes = ZIG;ZON?>
-<?define ProjectTypes = CODE-WORKSPACE;IPR;SUBLIME-PROJECT;WINC-PROJECT?>
+<?define ProjectTypes = CODE-WORKSPACE;IPR;SUBLIME-PROJECT;PLYRA-PROJECT?>
 <?define CodeTypes = ADA;ADB;ADS;ASD;ASL;ASM;BAS;BB;CJ;CL;CLJ;CLJC;CLJS;CMAKE;COMP;CUE;D;DART;DI;DPK;DPR;DTS;DTSI;EDN;EL;ELM;ERL;ESCRIPT;ETS;EX;EXS;F;F03;F08;F18;F77;F90;F95;FOR;FRAG;FS;FSI;FSX;FX;FXH;G4;GD;GEOM;GLEAM;GLSL;GQL;GRADLE;GRAPHQL;GRAPHQLS;GROOVY;HCL;HLSL;HLSLI;HRL;HS;HSC;HTTP;JAI;JBUILDER;JL;JQ;LEAN;LISP;LL;LPR;LSP;M;MBT;MBTI;MERMAID;ML;MLI;MLL;MLY;MM;MMD;NASM;NIM;NIMBLE;NIMS;NIX;NOMAD;ODIN;PAS;PL;PLG;PM;POD;PODSPEC;PP;PRISMA;PROLOG;PROTO;PSGI;QML;QMLTYPES;R;REST;RKT;ROCKSPEC;RPROFILE;RQ;S;SBT;SC;SCALA;SCM;SLD;SOL;SPARQL;SS;SV;SVH;T;TCL;TESC;TESE;TF;TFTEST;TFVARS;THRIFT;TK;TYP;V;VALA;VAPI;VB;VERT;VH;VHD;VHDL;WAST;WAT;WGSL;WXS?>
 <?define IconNames = markdown;json;config;yaml;markup;vue;style;script;table;text;javascript;typescript;python;rust;go;c;cpp;csharp;java;kotlin;swift;php;ruby;sql;lua;zig;code;project;file?>
 <?define FileTypes = $(var.MarkdownTypes);$(var.JsonTypes);$(var.ConfigTypes);$(var.YamlTypes);$(var.MarkupTypes);$(var.VueTypes);$(var.StyleTypes);$(var.ScriptTypes);$(var.TableTypes);$(var.TextTypes);$(var.JavascriptTypes);$(var.TypescriptTypes);$(var.PythonTypes);$(var.RustTypes);$(var.GoTypes);$(var.CTypes);$(var.CppTypes);$(var.CsharpTypes);$(var.JavaTypes);$(var.KotlinTypes);$(var.SwiftTypes);$(var.PhpTypes);$(var.RubyTypes);$(var.SqlTypes);$(var.LuaTypes);$(var.ZigTypes);$(var.CodeTypes);$(var.ProjectTypes)?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
      xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
-  <!-- UUIDv5(DNS, com.deeix.winc); keep this product family stable across releases. -->
-  <Product Id="*" Name="Winc" Language="1033" Version="$(var.Version)" Manufacturer="DEEIX"
-           UpgradeCode="00FDC6A5-D527-59AE-B4A5-E051B25222F3">
+  <!-- UUIDv5(DNS, com.maidang1.plyra); keep this product family stable across releases. -->
+  <Product Id="*" Name="Plyra" Language="1033" Version="$(var.Version)" Manufacturer="DEEIX"
+           UpgradeCode="329304B7-0A33-5F78-80BC-B85876749C76">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"/>
     <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallInitialize"/>
-    <!-- Gracefully close running Winc windows (WM_CLOSE) before InstallValidate and wait for
-         winc-pty.exe to finish exiting so neither file is deferred until reboot. -->
-    <util:CloseApplication Id="CloseWinc" CloseMessage="yes" Target="winc.exe" RebootPrompt="no" Timeout="10"/>
-    <util:CloseApplication Id="WaitWincPty" Target="winc-pty.exe" RebootPrompt="no" Timeout="5"/>
+    <!-- Gracefully close running Plyra windows (WM_CLOSE) before InstallValidate and wait for
+         plyra-pty.exe to finish exiting so neither file is deferred until reboot. -->
+    <util:CloseApplication Id="ClosePlyra" CloseMessage="yes" Target="plyra.exe" RebootPrompt="no" Timeout="10"/>
+    <util:CloseApplication Id="WaitPlyraPty" Target="plyra-pty.exe" RebootPrompt="no" Timeout="5"/>
     <Property Id="REINSTALLMODE" Value="amus"/>
     <MediaTemplate EmbedCab="yes"/>
-    <Icon Id="WincIcon" SourceFile="$(var.Source)\winc.ico"/>
-    <Property Id="ARPPRODUCTICON" Value="WincIcon"/>
+    <Icon Id="PlyraIcon" SourceFile="$(var.Source)\plyra.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="PlyraIcon"/>
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER"/>
     <WixVariable Id="WixUILicenseRtf" Value="$(var.Source)\license.rtf"/>
     <UIRef Id="WixUI_InstallDir"/>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
-        <Directory Id="INSTALLFOLDER" Name="winc">
+        <Directory Id="INSTALLFOLDER" Name="plyra">
           <Component Id="Application" Guid="*" Win64="yes">
-            <File Id="WincExe" Source="$(var.Source)\winc.exe" KeyPath="yes"/>
+            <File Id="PlyraExe" Source="$(var.Source)\plyra.exe" KeyPath="yes"/>
           </Component>
           <Component Id="TerminalHelper" Guid="*" Win64="yes">
-            <File Source="$(var.Source)\winc-pty.exe" KeyPath="yes"/>
+            <File Source="$(var.Source)\plyra-pty.exe" KeyPath="yes"/>
           </Component>
           <Component Id="ConptyLibrary" Guid="*" Win64="yes">
             <File Source="$(var.Source)\conpty.dll" KeyPath="yes"/>
@@ -70,178 +70,178 @@
             <File Source="$(var.Source)\OpenConsole.exe" KeyPath="yes"/>
           </Component>
           <Component Id="WslServer" Guid="*" Win64="yes">
-            <File Id="WincServer" Source="$(var.Source)\$(var.WslServer)" KeyPath="yes"/>
+            <File Id="PlyraServer" Source="$(var.Source)\$(var.WslServer)" KeyPath="yes"/>
           </Component>
           <Component Id="InstallationKind" Guid="*" Win64="yes">
-            <File Source="$(var.Source)\msi\winc-installation" KeyPath="yes"/>
+            <File Source="$(var.Source)\msi\plyra-installation" KeyPath="yes"/>
           </Component>
           <Component Id="FileAssociations" Guid="*" Win64="yes">
-            <RegistryValue Root="HKLM" Key="Software\Classes\Applications\winc.exe" Name="FriendlyAppName" Value="Winc" Type="string" KeyPath="yes"/>
-            <!-- .winc-project is Winc's own project file: the extension opens with winc by default. -->
-            <RegistryValue Root="HKLM" Key="Software\Classes\.winc-project" Value="winc.WINC-PROJECT" Type="string"/>
-            <!-- Files opened with winc through "Open with" show this plain document icon, not the
+            <RegistryValue Root="HKLM" Key="Software\Classes\Applications\plyra.exe" Name="FriendlyAppName" Value="Plyra" Type="string" KeyPath="yes"/>
+            <!-- .plyra-project is Plyra's own project file: the extension opens with plyra by default. -->
+            <RegistryValue Root="HKLM" Key="Software\Classes\.plyra-project" Value="plyra.PLYRA-PROJECT" Type="string"/>
+            <!-- Files opened with plyra through "Open with" show this plain document icon, not the
                  program icon. -->
-            <RegistryValue Root="HKLM" Key="Software\Classes\Applications\winc.exe\DefaultIcon" Value="[#Icon_file]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\Applications\winc.exe\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Applications\plyra.exe\DefaultIcon" Value="[#Icon_file]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Applications\plyra.exe\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <!-- The shell reads only the value names of SupportedTypes. An empty value means Null to
-                 Windows Installer, so these hold a placeholder. The winc.<type> ProgID is not listed
-                 under any type; it stays for users who chose winc as the default program while
+                 Windows Installer, so these hold a placeholder. The plyra.<type> ProgID is not listed
+                 under any type; it stays for users who chose plyra as the default program while
                  earlier versions listed it, whose choice names this ProgID. -->
             <?foreach Type in $(var.FileTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\Applications\winc.exe\SupportedTypes" Name=".$(var.Type)" Value="winc" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Applications\plyra.exe\SupportedTypes" Name=".$(var.Type)" Value="plyra" Type="string"/>
             <?endforeach?>
             <!-- Each ProgID carries its type's document icon. Explorer shows it for a type whose
-                 chosen program is this ProgID; a choice made through "Open with" names winc.exe
+                 chosen program is this ProgID; a choice made through "Open with" names plyra.exe
                  instead and shows its icon. -->
             <?foreach Type in $(var.MarkdownTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_markdown]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_markdown]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.JsonTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_json]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_json]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.ConfigTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_config]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_config]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.YamlTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_yaml]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_yaml]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.MarkupTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_markup]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_markup]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.VueTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_vue]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_vue]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.StyleTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_style]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_style]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.ScriptTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_script]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_script]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.TableTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_table]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_table]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.TextTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_text]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_text]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.JavascriptTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_javascript]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_javascript]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.TypescriptTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_typescript]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_typescript]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.PythonTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_python]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_python]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.RustTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_rust]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_rust]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.GoTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_go]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_go]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.CTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_c]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_c]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.CppTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_cpp]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_cpp]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.CsharpTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_csharp]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_csharp]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.JavaTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_java]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_java]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.KotlinTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_kotlin]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_kotlin]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.SwiftTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_swift]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_swift]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.PhpTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_php]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_php]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.RubyTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_ruby]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_ruby]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.SqlTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_sql]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_sql]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.LuaTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_lua]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_lua]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.ZigTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_zig]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_zig]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.CodeTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_code]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_code]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
             <?foreach Type in $(var.ProjectTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)" Value="$(var.Type) File" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\DefaultIcon" Value="[#Icon_project]" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc.$(var.Type)\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)" Value="$(var.Type) File" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\DefaultIcon" Value="[#Icon_project]" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra.$(var.Type)\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
             <?endforeach?>
           </Component>
           <!-- Optional, on by default: lists the ProgIDs under the types. A handler listed there
                makes Windows ask once which program to use. Install with ADDLOCAL=Main to leave it
                out; an upgrade keeps the earlier choice. -->
           <Component Id="FileTypeListing" Guid="*" Win64="yes">
-            <RegistryValue Root="HKLM" Key="Software\DEEIX\winc\MSI" Name="File Types" Type="integer" Value="1" KeyPath="yes"/>
+            <RegistryValue Root="HKLM" Key="Software\DEEIX\plyra\MSI" Name="File Types" Type="integer" Value="1" KeyPath="yes"/>
             <!-- The shell reads only the value names; the data is a placeholder, as above. -->
             <?foreach Type in $(var.FileTypes)?>
-            <RegistryValue Root="HKLM" Key="Software\Classes\.$(var.Type)\OpenWithProgids" Name="winc.$(var.Type)" Value="winc" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\.$(var.Type)\OpenWithProgids" Name="plyra.$(var.Type)" Value="plyra" Type="string"/>
             <?endforeach?>
           </Component>
           <Directory Id="ICONSFOLDER" Name="icons">
@@ -251,46 +251,46 @@
             </Component>
             <?endforeach?>
           </Directory>
-          <!-- Explorer context menu: one "Open with Winc" for every file, under the * class, which
-               leaves each type's default program alone, and "Open in Winc" on a folder and on the
+          <!-- Explorer context menu: one "Open with Plyra" for every file, under the * class, which
+               leaves each type's default program alone, and "Open in Plyra" on a folder and on the
                empty space inside one (also the desktop), where %V is that folder. Windows 11 shows
                these under "Show more options". Its own feature, off by default: install with
                ADDLOCAL=ALL to add it, or add it later with ADDLOCAL=ContextMenu and the same
                INSTALLFOLDER. An upgrade from a version that always added it keeps it. The program
                is named through its folder: a feature may not refer to a file of another one. -->
           <Component Id="ContextMenu" Guid="*" Win64="yes">
-            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\winc" Value="Open in Winc" Type="string" KeyPath="yes"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\winc" Name="Icon" Value="[INSTALLFOLDER]winc.exe,0" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\winc\command" Value="&quot;[INSTALLFOLDER]winc.exe&quot; &quot;%V&quot;" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\winc" Value="Open in Winc" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\winc" Name="Icon" Value="[INSTALLFOLDER]winc.exe,0" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\winc\command" Value="&quot;[INSTALLFOLDER]winc.exe&quot; &quot;%V&quot;" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\winc" Value="Open with Winc" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\winc" Name="Icon" Value="[INSTALLFOLDER]winc.exe,0" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\winc\command" Value="&quot;[INSTALLFOLDER]winc.exe&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\plyra" Value="Open in Plyra" Type="string" KeyPath="yes"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\plyra" Name="Icon" Value="[INSTALLFOLDER]plyra.exe,0" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\plyra\command" Value="&quot;[INSTALLFOLDER]plyra.exe&quot; &quot;%V&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\plyra" Value="Open in Plyra" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\plyra" Name="Icon" Value="[INSTALLFOLDER]plyra.exe,0" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\plyra\command" Value="&quot;[INSTALLFOLDER]plyra.exe&quot; &quot;%V&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\plyra" Value="Open with Plyra" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\plyra" Name="Icon" Value="[INSTALLFOLDER]plyra.exe,0" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\plyra\command" Value="&quot;[INSTALLFOLDER]plyra.exe&quot; &quot;%1&quot;" Type="string"/>
           </Component>
-          <!-- The winc: URL scheme: winc://file/<absolute path>[:line[:column]] opens a file or
-               folder in winc, which receives the whole link as its argument. The shell checks only
+          <!-- The plyra: URL scheme: plyra://file/<absolute path>[:line[:column]] opens a file or
+               folder in plyra, which receives the whole link as its argument. The shell checks only
                that "URL Protocol" exists; an empty value means Null to Windows Installer, so it
                holds a placeholder. -->
           <Component Id="UrlScheme" Guid="*" Win64="yes">
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc" Value="URL:Winc" Type="string" KeyPath="yes"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc" Name="URL Protocol" Value="winc" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc\DefaultIcon" Value="[#WincExe],0" Type="string"/>
-            <RegistryValue Root="HKLM" Key="Software\Classes\winc\shell\open\command" Value="&quot;[#WincExe]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra" Value="URL:Plyra" Type="string" KeyPath="yes"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra" Name="URL Protocol" Value="plyra" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra\DefaultIcon" Value="[#PlyraExe],0" Type="string"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\plyra\shell\open\command" Value="&quot;[#PlyraExe]&quot; &quot;%1&quot;" Type="string"/>
           </Component>
-          <!-- App Paths lets Explorer's address bar and the Run dialog resolve winc to winc.exe.
+          <!-- App Paths lets Explorer's address bar and the Run dialog resolve plyra to plyra.exe.
                Omit the Path value to preserve the launched process's PATH. -->
           <Component Id="AppPath" Guid="*" Win64="yes">
-            <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\winc.exe" Value="[#WincExe]" Type="string" KeyPath="yes"/>
+            <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\plyra.exe" Value="[#PlyraExe]" Type="string" KeyPath="yes"/>
           </Component>
           <Directory Id="BINFOLDER" Name="bin">
             <Component Id="CommandLine" Guid="*" Win64="yes">
-              <File Id="WincLauncher" Source="$(var.Source)\bin\winc" KeyPath="yes"/>
-              <Environment Id="WincPath" Name="PATH" Value="[BINFOLDER]" Action="set" Part="last" System="yes" Permanent="no"/>
+              <File Id="PlyraLauncher" Source="$(var.Source)\bin\plyra" KeyPath="yes"/>
+              <Environment Id="PlyraPath" Name="PATH" Value="[BINFOLDER]" Action="set" Part="last" System="yes" Permanent="no"/>
             </Component>
             <Component Id="CommandLineCmd" Guid="*" Win64="yes">
-              <File Id="WincLauncherCmd" Source="$(var.Source)\bin\winc.cmd" KeyPath="yes"/>
+              <File Id="PlyraLauncherCmd" Source="$(var.Source)\bin\plyra.cmd" KeyPath="yes"/>
             </Component>
           </Directory>
           <Component Id="License" Guid="*" Win64="yes"><File Source="$(var.Source)\LICENSE" KeyPath="yes"/></Component>
@@ -298,18 +298,18 @@
         </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder">
-        <Directory Id="ApplicationProgramsFolder" Name="Winc">
+        <Directory Id="ApplicationProgramsFolder" Name="Plyra">
           <Component Id="StartMenu" Guid="*" Win64="yes">
-            <Shortcut Id="StartMenuShortcut" Name="Winc" Target="[#WincExe]" WorkingDirectory="INSTALLFOLDER" Icon="WincIcon">
-              <ShortcutProperty Key="System.AppUserModel.ID" Value="DEEIX.Winc"/>
+            <Shortcut Id="StartMenuShortcut" Name="Plyra" Target="[#PlyraExe]" WorkingDirectory="INSTALLFOLDER" Icon="PlyraIcon">
+              <ShortcutProperty Key="System.AppUserModel.ID" Value="Maidang1.Plyra"/>
             </Shortcut>
             <RemoveFolder Id="ApplicationProgramsFolder" On="uninstall"/>
-            <RegistryValue Root="HKCU" Key="Software\DEEIX\winc\MSI" Name="Start Menu Shortcut" Type="integer" Value="1" KeyPath="yes"/>
+            <RegistryValue Root="HKCU" Key="Software\DEEIX\plyra\MSI" Name="Start Menu Shortcut" Type="integer" Value="1" KeyPath="yes"/>
           </Component>
         </Directory>
       </Directory>
     </Directory>
-    <Feature Id="Main" Title="winc" Level="1">
+    <Feature Id="Main" Title="plyra" Level="1">
       <ComponentRef Id="Application"/><ComponentRef Id="TerminalHelper"/><ComponentRef Id="InstallationKind"/>
       <ComponentRef Id="ConptyLibrary"/><ComponentRef Id="ConsoleHost"/>
       <ComponentRef Id="FileAssociations"/><ComponentRef Id="UrlScheme"/><ComponentRef Id="AppPath"/>

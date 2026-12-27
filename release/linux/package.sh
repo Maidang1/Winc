@@ -11,40 +11,40 @@ deb_version="$(printf '%s' "$version" | tr '-' '~')"
 release="$root/target/$target/release"
 bundle="$release/bundle"
 tools="$root/target/release-tools"
-stem="Winc-$version-$platform"
+stem="Plyra-$version-$platform"
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
-appdir="$workdir/winc.AppDir"
+appdir="$workdir/plyra.AppDir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps"
-install -m755 "$release/winc" "$release/winc-pty" "$appdir/usr/bin/"
-install -m644 "$bundle/icons/winc.png" "$appdir/usr/share/icons/hicolor/256x256/apps/winc.png"
-install -m644 release/linux/winc.desktop "$appdir/usr/share/applications/winc.desktop"
-desktop-file-validate "$appdir/usr/share/applications/winc.desktop"
+install -m755 "$release/plyra" "$release/plyra-pty" "$appdir/usr/bin/"
+install -m644 "$bundle/icons/plyra.png" "$appdir/usr/share/icons/hicolor/256x256/apps/plyra.png"
+install -m644 release/linux/plyra.desktop "$appdir/usr/share/applications/plyra.desktop"
+desktop-file-validate "$appdir/usr/share/applications/plyra.desktop"
 
 # Keep the deb independent of AppImage's patched RPATHs and bundled libraries.
 deb="$workdir/deb"
-mkdir -p "$deb/DEBIAN" "$deb/usr/share/doc/winc" "$bundle/deb" "$bundle/appimage"
+mkdir -p "$deb/DEBIAN" "$deb/usr/share/doc/plyra" "$bundle/deb" "$bundle/appimage"
 cp -a "$appdir/usr" "$deb/"
-# File manager context menus and the winc:// link handler belong to the installed package only: the
+# File manager context menus and the plyra:// link handler belong to the installed package only: the
 # AppImage installs nothing.
-install -m644 release/linux/winc-url-handler.desktop "$deb/usr/share/applications/"
-# The .winc-project type; the shared-mime-info trigger updates the database.
-install -Dm644 release/linux/winc.xml "$deb/usr/share/mime/packages/winc.xml"
+install -m644 release/linux/plyra-url-handler.desktop "$deb/usr/share/applications/"
+# The .plyra-project type; the shared-mime-info trigger updates the database.
+install -Dm644 release/linux/plyra.xml "$deb/usr/share/mime/packages/plyra.xml"
 install -Dm644 crates/winc-app/assets/file-icons/project.svg \
-  "$deb/usr/share/icons/hicolor/scalable/mimetypes/application-x-winc-project.svg"
-desktop-file-validate "$deb/usr/share/applications/winc-url-handler.desktop"
-install -Dm644 release/linux/file-manager/winc-open-file.desktop release/linux/file-manager/winc-open-folder.desktop \
+  "$deb/usr/share/icons/hicolor/scalable/mimetypes/application-x-plyra-project.svg"
+desktop-file-validate "$deb/usr/share/applications/plyra-url-handler.desktop"
+install -Dm644 release/linux/file-manager/plyra-open-file.desktop release/linux/file-manager/plyra-open-folder.desktop \
   -t "$deb/usr/share/kio/servicemenus"
 install -Dm644 release/linux/file-manager/*.nemo_action -t "$deb/usr/share/nemo/actions"
-install -m644 LICENSE NOTICE "$deb/usr/share/doc/winc/"
+install -m644 LICENSE NOTICE "$deb/usr/share/doc/plyra/"
 cat > "$deb/DEBIAN/control" <<EOF
-Package: winc
+Package: plyra
 Version: $deb_version
 Section: editors
 Priority: optional
 Architecture: $deb_arch
 Maintainer: DEEIX-AI <41963680+Noxiven@users.noreply.github.com>
-Homepage: https://winc.si
+Homepage: https://github.com/Maidang1/Winc
 Depends: libc6 (>= $GLIBC_FLOOR), libgcc-s1, fontconfig, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrandr2, libwayland-client0
 Recommends: fonts-dejavu-core, poppler-utils
 Description: A lighter, faster desktop code editor
@@ -53,9 +53,9 @@ EOF
 dpkg-deb --root-owner-group --build "$deb" "$bundle/deb/$stem.deb"
 
 APPIMAGE_EXTRACT_AND_RUN=1 "$tools/linuxdeploy.AppImage" --appimage-extract-and-run \
-  --appdir "$appdir" --executable "$appdir/usr/bin/winc" --executable "$appdir/usr/bin/winc-pty" \
-  --desktop-file "$appdir/usr/share/applications/winc.desktop" \
-  --icon-file "$appdir/usr/share/icons/hicolor/256x256/apps/winc.png" \
+  --appdir "$appdir" --executable "$appdir/usr/bin/plyra" --executable "$appdir/usr/bin/plyra-pty" \
+  --desktop-file "$appdir/usr/share/applications/plyra.desktop" \
+  --icon-file "$appdir/usr/share/icons/hicolor/256x256/apps/plyra.png" \
   --exclude-library 'libwayland-*' 2>&1 | tee "${LINUXDEPLOY_DEBUG_LOG:-$workdir/linuxdeploy.log}"
 rm -f "$appdir/AppRun"
 install -m755 release/linux/AppRun "$appdir/AppRun"

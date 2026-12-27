@@ -91,7 +91,7 @@ impl App {
         waiting.extend(opened);
         if self.one_off.pending == 0 && waiting.is_empty() {
             let reason = winc_i18n::t!("cmd-cli-wait-needs-openable-file");
-            eprintln!("winc: {reason}");
+            eprintln!("plyra: {reason}");
             self.link.shared.fail_on_exit();
             self.one_off.waiting = None;
             self.one_off.waited = true;

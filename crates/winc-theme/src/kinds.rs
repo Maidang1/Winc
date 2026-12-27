@@ -379,7 +379,9 @@ fn by_extension(ext: &str) -> Option<(FileGlyph, [u32; 2])> {
         "applescript" | "scpt" | "ahk" | "ahk2" | "ah2" => (Shell, GREY),
 
         // 项目文件：Winc 及其他编辑器。
-        "winc-project" | "code-workspace" | "sublime-project" | "ipr" => (Project, PROJECT),
+        "plyra-project" | "winc-project" | "code-workspace" | "sublime-project" | "ipr" => {
+            (Project, PROJECT)
+        }
         // 配置和数据。
         "json" | "jsonc" | "json5" | "jsonl" | "ndjson" | "geojson" | "topojson" | "jsonld"
         | "har" | "webmanifest" => (Json, YELLOW),

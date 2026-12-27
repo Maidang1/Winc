@@ -52,7 +52,7 @@ fn main() -> ExitCode {
         return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("winc-server: {error}");
+                eprintln!("plyra-server: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -95,7 +95,7 @@ fn from_stdin(run: winc_search::host::Command) -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("winc-server: {error}");
+            eprintln!("plyra-server: {error}");
             ExitCode::FAILURE
         }
     }

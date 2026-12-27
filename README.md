@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="./crates/winc-app/assets/icon.svg" alt="winc" width="128" />
+  <img src="./crates/winc-app/assets/icon.svg" alt="Plyra" width="128" />
 </p>
 
-<h1 align="center">Winc</h1>
+<h1 align="center">Plyra</h1>
 
 <p align="center">
   A lighter, faster, more comfortable desktop editor.
@@ -13,9 +13,6 @@
 </p>
 
 <p align="center">
-  <a href="https://winc.si"><img alt="Website" src="https://img.shields.io/badge/Website-winc.si-black" /></a>
-  <a href="https://discord.gg/6jd567tUkH"><img alt="Discord" src="https://img.shields.io/badge/Discord-Join-5865f2?logo=discord&logoColor=white" /></a>
-  <a href="https://winc.si/sponsor"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue" /></a>
   <a href="https://github.com/DEEIX-AI/cpui"><img alt="Built with CPUI" src="https://img.shields.io/badge/Built%20with-CPUI-6e40c9" /></a>
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-b7410e" />
@@ -23,16 +20,12 @@
 </p>
 
 <p align="center">
-  <a href="https://winc.si/downloads"><img alt="Download Winc" src="./.github/assets/download-en.svg" /></a>
+  <a href="https://github.com/Maidang1/Winc/releases"><img alt="Download Plyra" src="./.github/assets/download-en.svg" /></a>
 </p>
 
 ## Overview
 
-winc is a desktop editor built with Rust and [CPUI](https://github.com/DEEIX-AI/cpui), our own UI toolkit. It starts in about a tenth of a second, stays light with large files open, and responds to every keystroke and scroll at once.
-
-Winc is pronounced /wɪŋk/, like *wink*. 
-
-A blink takes 100–400 ms; Winc goes from a cold start to its first frame in 95 ms, ready in the wink of an eye.
+Plyra is a desktop editor built with Rust and [CPUI](https://github.com/DEEIX-AI/cpui), our own UI toolkit. It starts in about a tenth of a second, stays light with large files open, and responds to every keystroke and scroll at once.
 
 | Measure | Result |
 | --- | --- |
@@ -66,9 +59,9 @@ On touchscreens, tap to press buttons and place the caret, double-tap to select 
 
 Image, SVG, and PDF previews zoom with Ctrl (⌘ on macOS) and the wheel, a pinch, or Ctrl/⌘ with `+`, `-`, and `0`, keeping the point under the pointer in place. Scroll or drag to pan, and double-click to fit the window again.
 
-To use Pyright for Python in one project, put `{"lsp":{"select":{"python":"pyright-langserver"}}}` in that folder’s `.winc/config.json`. Choose a program name from the language’s configured commands, or from its built-in servers if no commands are configured. To use the server installed in the project’s own environment (`.venv`, `node_modules/.bin`, and similar), use `"environment"` as the value. Winc asks for confirmation before starting the selected server. If the name isn’t recognised, Winc falls back to the default server and shows a warning.
+To use Pyright for Python in one project, put `{"lsp":{"select":{"python":"pyright-langserver"}}}` in that folder’s `.winc/config.json`. Choose a program name from the language’s configured commands, or from its built-in servers if no commands are configured. To use the server installed in the project’s own environment (`.venv`, `node_modules/.bin`, and similar), use `"environment"` as the value. Plyra asks for confirmation before starting the selected server. If the name isn’t recognised, Plyra falls back to the default server and shows a warning.
 
-Open **Settings › Plugins › Browse** to get the official Winc plugin list. Winc downloads the listed commit from GitHub, verifies the selected plugin’s files, and installs only that plugin. Updates follow the versions in the list.
+Open **Settings › Plugins › Browse** to get the upstream plugin list. Plyra downloads the listed commit from GitHub, verifies the selected plugin’s files, and installs only that plugin. Updates follow the versions in the list.
 
 For manual installation, choose **Add Plugin** and select a Git URL, a folder or a ZIP archive. A repository keeps its plugins in `plugins/<directory>/plugin.json`. You can select the repository, its `plugins/` folder or an individual plugin folder. GitHub source ZIPs are also supported. When a source contains several plugins, choose which ones to install. Plugins installed from a Git URL check for updates on the repository’s default branch. Folder and ZIP installations are updated by installing a new copy.
 
@@ -76,65 +69,41 @@ For manual installation, choose **Add Plugin** and select a Git URL, a folder or
 
 | Platform | Requirements | Package |
 | --- | --- | --- |
-| macOS | macOS 11 or later, Apple silicon or Intel | Disk image, Homebrew |
+| macOS | macOS 11 or later, Apple silicon or Intel | Disk image |
 | Linux | x86_64 or ARM64, glibc 2.28 or later, X11 or Wayland | AppImage, deb, rpm, Arch repository |
-| Windows | Windows 10 1809 or later, x86_64 or ARM64 | NSIS, MSI, portable ZIP, winget, Scoop |
+| Windows | Windows 10 1809 or later, x86_64 or ARM64 | NSIS, MSI, portable ZIP |
 
-Download winc from [winc.si](https://winc.si/downloads); every version is on [GitHub Releases](https://github.com/DEEIX-AI/Winc/releases). winc is developed and tested mainly on macOS.
+Look for installers starting with `Plyra-` on [GitHub Releases](https://github.com/Maidang1/Winc/releases), or build from source below.
 
-On macOS, winc is also available through Homebrew, and Homebrew installs update in the app.
-
-```sh
-brew install --cask winc
-```
-
-On Windows, winc is also available through winget and Scoop. winget installs update in the app; Scoop installs update with `scoop update winc`.
-
-```powershell
-winget install DEEIX-AI.Winc
-scoop bucket add extras; scoop install extras/winc
-```
-
-On Arch Linux and Arch-based distributions such as CachyOS and Omarchy (x86_64), install winc from the official repository; it then updates with `sudo pacman -Syu`.
-
-```bash
-sudo pacman -S winc
-```
-
-To use the signed winc repository instead, which also serves Arch Linux ARM (aarch64), run this command. It adds the repository ahead of the others so that pacman installs and updates winc from it; running it again reorders an earlier setup.
-
-```bash
-curl --proto '=https' --tlsv1.2 -fLO https://winc.si/releases/arch/install-arch.sh && sudo bash install-arch.sh
-```
-
-The portable ZIP keeps settings and state in the `data` folder beside `winc.exe`. Without that folder, they are kept in the user profile.
+The portable ZIP keeps settings and state in the `data` folder beside `plyra.exe`. Without that folder, they are kept in the user profile.
 
 ## Command Line
 
 ```bash
-winc .                  # open the current folder
-winc -a .               # add the current folder to the current window
-winc file.rs:12:5       # open a file at a line and column
-winc file.rs 12 5       # line and column as separate arguments (existing paths take priority)
-winc --wait file        # wait until the tab closes, for example as the Git editor
-cargo build 2>&1 | winc -   # read standard input
+plyra .                  # open the current folder
+plyra -a .               # add the current folder to the current window
+plyra file.rs:12:5       # open a file at a line and column
+plyra file.rs 12 5       # line and column as separate arguments (existing paths take priority)
+plyra --wait file        # wait until the tab closes, for example as the Git editor
+cargo build 2>&1 | plyra -   # read standard input
 ```
 
-Homebrew, the Windows installers, winget, Scoop, and the deb, rpm, and Arch packages put `winc` on `PATH`; the portable ZIP does not. On macOS, choose **Winc → Install winc Command…** in the menu bar or run **Shell Command: Install winc Command** from the command palette; for the AppImage, use the command palette.
+On macOS, choose **Plyra → Install plyra Command…**. For AppImage, run **Shell Command: Install plyra Command** from the command palette.
 
-On macOS the app is launched by the system and does not inherit the environment of your shell. Run `winc --new-instance` to keep it.
+On macOS the app is launched by the system and does not inherit the environment of your shell. Run `plyra --new-instance` to keep it.
 
 ## Building from Source
 
-winc builds with Rust 1.99.1. `rust-toolchain.toml` selects the toolchain automatically. Terminal and Agent sessions use the `winc-pty` executable next to `winc`. Rebuild both after updating the source.
+Plyra builds with Rust 1.99.1. `rust-toolchain.toml` selects the toolchain automatically. Terminal and Agent sessions use the `plyra-pty` executable next to `plyra`. Rebuild both after updating the source.
 
 ```bash
 cargo build --release -p winc -p winc-pty
+cargo xtask dmg                    # macOS installer
 cargo run --release                 # run
 cargo run --release -- <path>       # open a file or folder
 ```
 
-For versioning, signing configuration and release workflows, see [Releasing winc](release/README.md).
+For versioning, signing configuration and release workflows, see [Releasing Plyra](release/README.md).
 
 ## Development
 
@@ -178,7 +147,7 @@ The workspace is split into crates by responsibility:
 
 Contributions are welcome. Please read [CONTRIBUTING.md](.github/CONTRIBUTING.md) before you open a pull request, and open it against the `dev` branch. All contributors sign the [Contributor License Agreement](.github/CLA.md) and follow the [Code of Conduct](.github/CODE_OF_CONDUCT.md). To report a vulnerability, see [SECURITY.md](.github/SECURITY.md).
 
-## Sponsorship
+## Upstream sponsorship and community
 
 Winc is free and open source. Thank you to every sponsor: your support goes into developing and maintaining Winc.
 
@@ -204,7 +173,7 @@ Windows code signing is provided by [SignPath.io](https://signpath.io), with a c
 
 Want to be listed as a sponsor? Email [support@deeix.com](mailto:support@deeix.com) your name, and a message if you like.
 
-## Contact
+## Upstream contacts
 
 - Website: [winc.si](https://winc.si)
 - Email: [support@deeix.com](mailto:support@deeix.com)
@@ -224,4 +193,4 @@ Want to be listed as a sponsor? Email [support@deeix.com](mailto:support@deeix.c
 
 ## License
 
-winc is licensed under the [GNU General Public License, version 3](LICENSE) or (at your option) any later version. Versions before 0.2.0 were released under the Apache License, Version 2.0. See [NOTICE](NOTICE).
+Plyra is licensed under the [GNU General Public License, version 3](LICENSE) or (at your option) any later version. Versions before 0.2.0 were released under the Apache License, Version 2.0. See [NOTICE](NOTICE).

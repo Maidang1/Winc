@@ -88,10 +88,15 @@ and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate lea
 }
 
 verify_app() {
-  local app="$1" plist minimum executable binary archs minos
+  local app="$1" plist minimum executable binary archs minos key
   plist="$app/Contents/Info.plist"
   minimum="$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")" || fail "$plist has no LSMinimumSystemVersion"
   executable="$(plutil -extract CFBundleExecutable raw -o - "$plist")" || fail "$plist has no CFBundleExecutable"
+  [[ "$(basename "$app")" == Plyra.app && "$executable" == plyra ]] || fail "unexpected app or executable name"
+  for key in CFBundleName CFBundleDisplayName; do
+    [[ "$(plutil -extract "$key" raw -o - "$plist")" == Plyra ]] || fail "unexpected $key"
+  done
+  [[ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" == com.maidang1.plyra ]] || fail "unexpected bundle ID"
   dev_region="$(plutil -extract CFBundleDevelopmentRegion raw -o - "$plist")" || fail "$plist has no CFBundleDevelopmentRegion"
   [[ "$dev_region" == en ]] || fail "CFBundleDevelopmentRegion is '$dev_region', expected en"
   for lang in en zh-Hans zh-Hant; do
@@ -99,7 +104,7 @@ verify_app() {
   done
 
   # The app itself and the terminal helper (the terminal helper).
-  for binary in "$app/Contents/MacOS/$executable" "$app/Contents/MacOS/winc-pty"; do
+  for binary in "$app/Contents/MacOS/$executable" "$app/Contents/MacOS/plyra-pty"; do
     [[ -f "$binary" ]] || fail "$binary is missing"
     archs="$(lipo -archs "$binary" 2>/dev/null)" || fail "$binary is not a Mach-O executable"
     [[ "$archs" == "$arch" ]] || fail "$binary is built for '$archs', expected $arch"
@@ -111,7 +116,7 @@ verify_app() {
 
   # The remote servers are not in the app: it records them (WINC_REMOTE_SERVERS) and downloads
   # the one an SSH host needs.
-  ! compgen -G "$app/Contents/Resources/winc-server-*" >/dev/null \
+  ! compgen -G "$app/Contents/Resources/plyra-server-*" >/dev/null \
     || fail "the app carries remote servers"
   LC_ALL=C grep -aqE 'Linux-x86_64:[0-9]+:[0-9a-f]{64}' "$app/Contents/MacOS/$executable" \
     || fail "the app does not record the remote servers"
@@ -149,7 +154,7 @@ for artifact in "${artifacts[@]}"; do
   [[ -f "$artifact" ]] || fail "$artifact does not exist"
   echo "--- $artifact"
   case "$artifact" in
-    *.dmg)
+    Plyra-*-macos-*.dmg)
       if $signed; then
         verify_dmg_signature "$artifact"
         xcrun stapler validate "$artifact"
@@ -161,7 +166,7 @@ for artifact in "${artifacts[@]}"; do
       app="$(the_app "$mount" "$artifact")"
       verify_app "$app"
       ;;
-    *) fail "$artifact is not a .dmg" ;;
+    *) fail "$artifact does not match the Plyra installer naming scheme" ;;
   esac
 done
 echo "verified ${#artifacts[@]} macOS artifact(s)"

@@ -568,8 +568,8 @@ mod tests {
             String::from_utf16(&out).unwrap()
         };
         assert_eq!(
-            quoted(r"C:\Program Files\Winc\winc.exe"),
-            r#""C:\Program Files\Winc\winc.exe""#
+            quoted(r"C:\Program Files\Plyra\plyra.exe"),
+            r#""C:\Program Files\Plyra\plyra.exe""#
         );
         assert_eq!(quoted(r"C:\dir\"), r#""C:\dir\\""#);
         assert_eq!(quoted(r#"a"b"#), r#""a\"b""#);

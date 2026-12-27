@@ -15,7 +15,7 @@ impl App {
         let new = &self.config;
         if old.keymap != new.keymap || old.shortcuts != new.shortcuts {
             for problem in winc_keymap::install_from(new) {
-                eprintln!("winc: {problem}");
+                eprintln!("plyra: {problem}");
             }
             self.keymap_changed();
         }

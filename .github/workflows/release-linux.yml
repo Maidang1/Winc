@@ -73,7 +73,7 @@ jobs:
           bash release/linux/baseline.sh cargo build --release --locked --target "$TARGET" -p winc -p winc-pty
           bash release/linux/baseline.sh cargo xtask icons "target/$TARGET/release/bundle/icons"
       - name: Verify glibc baseline
-        run: bash release/linux/verify-baseline.sh "target/$TARGET/release/winc" "target/$TARGET/release/winc-pty"
+        run: bash release/linux/verify-baseline.sh "target/$TARGET/release/plyra" "target/$TARGET/release/plyra-pty"
       - name: Bundle and verify Arch package
         run: bash release/linux/arch/package.sh "$TARGET"
       - name: Bundle and verify RPM package
@@ -107,9 +107,9 @@ jobs:
           (cd "$workdir" && "$GITHUB_WORKSPACE/${images[0]}" --appimage-extract >/dev/null 2>&1)
           test -d "$workdir/squashfs-root/usr/lib"
           # The remote servers are downloaded when a host needs one; the app records them.
-          test ! -e "$workdir/squashfs-root/usr/lib/winc"
+          test ! -e "$workdir/squashfs-root/usr/lib/plyra"
           LC_ALL=C grep -aqE 'Linux-x86_64:[0-9]+:[0-9a-f]{64}' \
-            "$workdir/squashfs-root/usr/bin/winc"
+            "$workdir/squashfs-root/usr/bin/plyra"
           if find "$workdir/squashfs-root/usr/lib" -name 'libwayland*' -print -quit | grep -q .; then
             echo "::error::AppImage still bundles Wayland libraries"
             exit 1
@@ -118,10 +118,10 @@ jobs:
         run: |
           dpkg-deb --info target/"$TARGET"/release/bundle/deb/*.deb
           dpkg-deb --contents target/"$TARGET"/release/bundle/deb/*.deb | tee "$RUNNER_TEMP/deb-contents"
-          grep -q ./usr/bin/winc-pty "$RUNNER_TEMP/deb-contents"
-          grep -q ./usr/bin/winc "$RUNNER_TEMP/deb-contents"
+          grep -q ./usr/bin/plyra-pty "$RUNNER_TEMP/deb-contents"
+          grep -q ./usr/bin/plyra "$RUNNER_TEMP/deb-contents"
           # The remote servers are downloaded when a host needs one, as in the AppImage.
-          if grep -q ./usr/lib/winc "$RUNNER_TEMP/deb-contents"; then
+          if grep -q ./usr/lib/plyra "$RUNNER_TEMP/deb-contents"; then
             echo "::error::Debian package still bundles the remote servers"
             exit 1
           fi

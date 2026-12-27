@@ -207,7 +207,7 @@ impl Winc {
         {
             Ok(fonts) => fonts,
             Err(e) => {
-                eprintln!("winc: 无法初始化设置窗口渲染：{e}");
+                eprintln!("plyra: 无法初始化设置窗口渲染：{e}");
                 return None;
             }
         };

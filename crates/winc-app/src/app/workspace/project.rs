@@ -1,4 +1,4 @@
-//! 项目文件（`.winc-project`，见 [`winc_config::read_project`]）：打开、另存为，以及项目目录
+//! 项目文件（`.plyra-project`，见 [`winc_config::read_project`]）：打开、另存为，以及项目目录
 //! 变化后写回。
 //!
 //! 第一个目录作为打开的目录，其余作为附加目录。从窗口外打开项目文件时打开项目，在窗口内打开时

@@ -1,0 +1,9 @@
+#!/usr/bin/env sh
+# Starts plyra from a shell. WSL finds this script through the Windows Path; plyra receives the
+# distribution so that absolute paths given here resolve inside it. --launcher lets plyra.exe start its
+# window in the background, so the command returns instead of waiting for plyra to exit.
+dir="$(dirname "$(dirname "$(realpath "$0")")")"
+if [ -n "$WSL_DISTRO_NAME" ]; then
+    exec "$dir/plyra.exe" --launcher --wsl "$WSL_DISTRO_NAME" "$@"
+fi
+exec "$dir/plyra.exe" --launcher "$@"

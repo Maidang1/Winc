@@ -177,7 +177,7 @@ impl Session {
             stale: false,
         };
         let arguments = format!(
-            r#"{{"clientID":"winc","clientName":"Winc","adapterID":{},"pathFormat":"path","linesStartAt1":true,"columnsStartAt1":true,"supportsRunInTerminalRequest":true,"supportsStartDebuggingRequest":true,"supportsVariableType":true}}"#,
+            r#"{{"clientID":"plyra","clientName":"Plyra","adapterID":{},"pathFormat":"path","linesStartAt1":true,"columnsStartAt1":true,"supportsRunInTerminalRequest":true,"supportsStartDebuggingRequest":true,"supportsVariableType":true}}"#,
             quoted(&session.adapter.declared.name)
         );
         session.ask(Request::Initialize, &arguments, Purpose::Initialize);

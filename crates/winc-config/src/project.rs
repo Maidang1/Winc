@@ -1,4 +1,4 @@
-//! 项目文件（`.winc-project`）：一组目录的定义，可提交到版本库。
+//! 项目文件（`.plyra-project`）：一组目录的定义，可提交到版本库。
 //!
 //! 文件为 JSONC，`folders` 列出各目录：`path` 为相对项目文件所在目录的路径或绝对路径，`name`
 //! 为可选的显示名；远端目录另写 `host`（`ssh` 主机名），`path` 为远端绝对路径。第一项为打开的
@@ -21,7 +21,7 @@ use crate::Json;
 use crate::files::write_atomic;
 
 /// 项目文件的扩展名，不含点。
-pub const PROJECT_EXTENSION: &str = "winc-project";
+pub const PROJECT_EXTENSION: &str = "plyra-project";
 
 /// 项目文件中的一个目录。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +44,7 @@ pub enum ProjectError {
 /// 项目文件属于哪个编辑器。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectKind {
-    /// Winc 的 `.winc-project`，可以改写。
+    /// Winc 的 `.plyra-project`，可以改写。
     Winc,
     /// VS Code 的 `.code-workspace`。
     VsCode,
@@ -66,7 +66,7 @@ pub const PROJECT_EXTENSIONS: &[&str] = &[
 pub fn project_kind(path: &Path) -> Option<ProjectKind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
-        PROJECT_EXTENSION => Some(ProjectKind::Winc),
+        PROJECT_EXTENSION | "winc-project" => Some(ProjectKind::Winc),
         "code-workspace" => Some(ProjectKind::VsCode),
         "sublime-project" => Some(ProjectKind::Sublime),
         "ipr" => Some(ProjectKind::Idea),

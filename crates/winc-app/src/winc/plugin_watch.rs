@@ -200,12 +200,12 @@ fn update_watches(
         let added = watcher.watch(path, *mode);
         match added {
             Ok(()) => drop(now.insert(path.clone(), *mode)),
-            Err(error) => eprintln!("winc: {error}"),
+            Err(error) => eprintln!("plyra: {error}"),
         }
     }
     #[cfg(not(windows))]
     if let Err(error) = paths.commit() {
-        eprintln!("winc: {error}");
+        eprintln!("plyra: {error}");
     }
     let changed = now != *watched;
     *watched = now;

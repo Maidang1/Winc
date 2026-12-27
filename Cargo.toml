@@ -8,8 +8,8 @@ edition = "2024"
 rust-version = "1.91"
 publish = false
 license = "GPL-3.0-or-later"
-repository = "https://github.com/DEEIX-AI/Winc"
-homepage = "https://winc.si"
+repository = "https://github.com/Maidang1/Winc"
+homepage = "https://github.com/Maidang1/Winc"
 
 [workspace.dependencies]
 winc-agent = { path = "crates/winc-agent" }

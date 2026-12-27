@@ -4,7 +4,7 @@ use std::path::Path;
 
 use winc_i18n::Locale;
 
-/// 安装程序登记的、Winc 能打开的文件类型（扩展名，写法同 `installer.nsi` 的
+/// 安装程序登记的、Plyra 能打开的文件类型（扩展名，写法同 `installer.nsi` 的
 /// `ForEachFileType`，测试核对两处一致）。
 pub(super) const FILE_TYPES: &[&str] = &[
     "ADA",
@@ -299,7 +299,7 @@ pub(super) const FILE_TYPES: &[&str] = &[
     "WAT",
     "WEBMANIFEST",
     "WGSL",
-    "WINC-PROJECT",
+    "PLYRA-PROJECT",
     "WSDL",
     "WXML",
     "WXS",
@@ -323,17 +323,17 @@ pub(super) const FILE_TYPES: &[&str] = &[
 pub(super) const MENU_CLASSES: [&str; 3] = ["*", "Directory", r"Directory\Background"];
 
 /// 安装程序记下用户选择的注册表项，静默升级时沿用。
-pub(super) const CHOICES: &str = r"Software\DEEIX\winc";
+pub(super) const CHOICES: &str = r"Software\DEEIX\plyra";
 
 /// 返回类 `class` 下右键菜单的注册表项。
 pub(super) fn menu_key(class: &str) -> String {
-    format!(r"Software\Classes\{class}\shell\winc")
+    format!(r"Software\Classes\{class}\shell\plyra")
 }
 
-/// 返回类型 `kind` 的候选程序列表所在的注册表项，以及 Winc 在其中的名字。
+/// 返回类型 `kind` 的候选程序列表所在的注册表项，以及 Plyra 在其中的名字。
 pub(super) fn listing(kind: &str) -> (String, String) {
     let key = format!(r"Software\Classes\.{kind}\OpenWithProgids");
-    (key, format!("winc.{kind}"))
+    (key, format!("plyra.{kind}"))
 }
 
 /// 读写注册表的接口：`machine` 为真时读全机之下的项，其余都在当前用户之下。
@@ -368,8 +368,8 @@ pub(super) struct Menu<'a> {
 /// 中文有译文，其他语言用英文，安装程序也按系统的语言选。
 pub(super) fn menu_labels(locale: Locale) -> (&'static str, &'static str) {
     match locale {
-        Locale::ZhCn => ("通过 Noel 打开", "在 Noel 中打开"),
-        Locale::EnUs => ("Open with Noel", "Open in Noel"),
+        Locale::ZhCn => ("通过 Plyra 打开", "在 Plyra 中打开"),
+        Locale::EnUs => ("Open with Plyra", "Open in Plyra"),
     }
 }
 
@@ -411,7 +411,7 @@ pub(super) fn set_menu(registry: &mut impl Registry, menu: Option<&Menu<'_>>, re
     }
 }
 
-/// Winc 是否列在各文件类型的候选程序中。
+/// Plyra 是否列在各文件类型的候选程序中。
 pub(super) fn types_on(registry: &impl Registry) -> bool {
     FILE_TYPES.iter().any(|kind| {
         let (key, name) = listing(kind);
@@ -419,7 +419,7 @@ pub(super) fn types_on(registry: &impl Registry) -> bool {
     })
 }
 
-/// 把 Winc 列入各文件类型的候选程序，或从中去掉，并记下这一选择。
+/// 把 Plyra 列入各文件类型的候选程序，或从中去掉，并记下这一选择。
 pub(super) fn set_types(registry: &mut impl Registry, on: bool) {
     for kind in FILE_TYPES {
         let (key, name) = listing(kind);
@@ -435,15 +435,15 @@ pub(super) fn set_types(registry: &mut impl Registry, on: bool) {
 }
 
 /// 「默认应用」页读取的能力描述所在的注册表项。
-pub(super) const CAPABILITIES: &str = r"Software\DEEIX\winc\Capabilities";
+pub(super) const CAPABILITIES: &str = r"Software\DEEIX\plyra\Capabilities";
 
 /// 各应用登记能力描述位置的注册表项，值名是 Windows 设置中的应用名。
 const REGISTERED_APPLICATIONS: &str = r"Software\RegisteredApplications";
 
 /// 没有对应类型的 `ProgID` 时，各文件类型共用的 `ProgID`。
-const SHARED_CLASS: &str = "winc.file";
+const SHARED_CLASS: &str = "plyra.file";
 
-/// 返回「默认应用」页中 Winc 的说明文字，其他语言用英文。
+/// 返回「默认应用」页中 Plyra 的说明文字，其他语言用英文。
 pub(super) fn capability_description(locale: Locale) -> &'static str {
     match locale {
         Locale::ZhCn => "更轻、更快、更舒适的桌面编辑器",
@@ -451,17 +451,17 @@ pub(super) fn capability_description(locale: Locale) -> &'static str {
     }
 }
 
-/// 在当前用户之下把 Winc 登记为 Windows 的「默认应用」页中可选的应用，不改变任何默认程序。
+/// 在当前用户之下把 Plyra 登记为 Windows 的「默认应用」页中可选的应用，不改变任何默认程序。
 ///
-/// 每个文件类型指向 `winc.<类型>`（安装程序在当前用户或全机之下登记了它的打开命令时），否则
-/// 指向共用的 `winc.file`，后者以 `exe` 为打开命令和图标，重复登记时更新路径。
+/// 每个文件类型指向 `plyra.<类型>`（安装程序在当前用户或全机之下登记了它的打开命令时），否则
+/// 指向共用的 `plyra.file`，后者以 `exe` 为打开命令和图标，重复登记时更新路径。
 pub(super) fn register_default_apps(registry: &mut impl Registry, exe: &Path, description: &str) {
     let associations = format!(r"{CAPABILITIES}\FileAssociations");
     registry.set_text(CAPABILITIES, "ApplicationName", winc_layout::PRODUCT_NAME);
     registry.set_text(CAPABILITIES, "ApplicationDescription", description);
     let mut shared = false;
     for kind in FILE_TYPES {
-        let class = format!("winc.{kind}");
+        let class = format!("plyra.{kind}");
         let command = format!(r"Software\Classes\{class}\shell\open\command");
         let own = registry.has_key(false, &command) || registry.has_key(true, &command);
         shared |= !own;
@@ -471,10 +471,10 @@ pub(super) fn register_default_apps(registry: &mut impl Registry, exe: &Path, de
     if shared {
         let key = format!(r"Software\Classes\{SHARED_CLASS}");
         let exe = exe.display();
-        registry.set_text(&key, "", "Noel File");
+        registry.set_text(&key, "", "Plyra File");
         registry.set_text(&format!(r"{key}\DefaultIcon"), "", &format!("{exe},0"));
         let command = format!(r#""{exe}" "%1""#);
         registry.set_text(&format!(r"{key}\shell\open\command"), "", &command);
     }
-    registry.set_text(REGISTERED_APPLICATIONS, "Winc", CAPABILITIES);
+    registry.set_text(REGISTERED_APPLICATIONS, "Plyra", CAPABILITIES);
 }

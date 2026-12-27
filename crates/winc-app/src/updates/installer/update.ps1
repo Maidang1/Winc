@@ -16,9 +16,9 @@ function Get-Sha256([IO.Stream]$stream) {
 function Wait-Unlocked([string]$directory, [string[]]$paths, [int]$timeoutSeconds = 10) {
     $deadline = [DateTime]::UtcNow.AddSeconds($timeoutSeconds)
     $prefix = [IO.Path]::GetFullPath($directory).TrimEnd([char]92) + [char]92
-    # Wait for sibling processes (winc-pty.exe, OpenConsole.exe) in the install folder, works even un-elevated for MSI.
+    # Wait for sibling processes (plyra-pty.exe, OpenConsole.exe) in the install folder, works even un-elevated for MSI.
     while ([DateTime]::UtcNow -lt $deadline) {
-        $alive = @(Get-Process -Name winc,winc-pty,OpenConsole -ErrorAction SilentlyContinue | Where-Object {
+        $alive = @(Get-Process -Name plyra,plyra-pty,OpenConsole -ErrorAction SilentlyContinue | Where-Object {
             $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
         })
         if ($alive.Count -eq 0) { break }
@@ -53,7 +53,7 @@ try {
     $directory = Split-Path -Parent $Executable
     $watched = @(
         $Executable,
-        (Join-Path $directory 'winc-pty.exe'),
+        (Join-Path $directory 'plyra-pty.exe'),
         (Join-Path $directory 'OpenConsole.exe'),
         (Join-Path $directory 'conpty.dll')
     )
@@ -81,7 +81,7 @@ try {
         $process = Start-Process -FilePath $Setup -ArgumentList "/S /D=$directory" -Wait -PassThru
     }
     if ($process.ExitCode -notin @(0, 1641, 3010)) { throw "installer failed with $($process.ExitCode)" }
-    # Silent NSIS installers can report success without replacing a locked winc.exe, and either
+    # Silent NSIS installers can report success without replacing a locked plyra.exe, and either
     # installer can exit 1641/3010 when replacement is deferred until reboot. A same-version MSI
     # maintenance run exits 0 without touching files, so only fail exit-0 unchanged for NSIS.
     $after = (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash

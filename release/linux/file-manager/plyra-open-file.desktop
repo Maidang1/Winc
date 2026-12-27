@@ -3,13 +3,13 @@
 [Desktop Entry]
 Type=Service
 MimeType=text/plain;
-Actions=openWithWinc;
+Actions=openWithPlyra;
 X-KDE-Priority=TopLevel
 
-[Desktop Action openWithWinc]
-Name=Open with Winc
-Name[zh_CN]=通过 Winc 打开
-Name[zh_TW]=透過 Winc 開啟
-Name[zh_HK]=透過 Winc 開啟
-Icon=winc
-Exec=winc %F
+[Desktop Action openWithPlyra]
+Name=Open with Plyra
+Name[zh_CN]=通过 Plyra 打开
+Name[zh_TW]=透過 Plyra 開啟
+Name[zh_HK]=透過 Plyra 開啟
+Icon=plyra
+Exec=plyra %F

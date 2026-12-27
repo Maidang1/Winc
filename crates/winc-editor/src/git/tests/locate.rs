@@ -5,12 +5,12 @@
 fn the_credential_helper_value_quotes_the_program_for_the_shell() {
     use crate::git::locate::credential_helper_value;
     assert_eq!(
-        credential_helper_value("/Applications/Winc.app/Contents/MacOS/winc"),
-        "!'/Applications/Winc.app/Contents/MacOS/winc' git-credential"
+        credential_helper_value("/Applications/Plyra.app/Contents/MacOS/plyra"),
+        "!'/Applications/Plyra.app/Contents/MacOS/plyra' git-credential"
     );
     assert_eq!(
-        credential_helper_value(r"C:\Program Files\Winc\winc.exe"),
-        "!'C:/Program Files/Winc/winc.exe' git-credential"
+        credential_helper_value(r"C:\Program Files\Plyra\plyra.exe"),
+        "!'C:/Program Files/Plyra/plyra.exe' git-credential"
     );
     assert_eq!(
         credential_helper_value("/home/o'neil/winc"),

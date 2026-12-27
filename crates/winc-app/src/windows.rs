@@ -63,9 +63,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 /// 本应用在 Windows 任务栏与快捷方式中使用的显式应用用户模型标识（AppUserModelID）。
 ///
-/// 显式声明后，无论从 Scoop 联接目录（`current\winc.exe`）、版本目录、文件关联还是右键菜单启动，
+/// 显式声明后，无论从 Scoop 联接目录（`current\plyra.exe`）、版本目录、文件关联还是右键菜单启动，
 /// 任务栏都会把运行中的窗口归并到同一个固定图标下，而不会按进程路径拆出第二个图标。
-pub const APP_USER_MODEL_ID: &str = "DEEIX.Winc";
+pub const APP_USER_MODEL_ID: &str = "Maidang1.Plyra";
 
 /// 返回目录 `dir` 的散列（64 位 FNV-1a），不区分大小写：Windows 上路径不区分大小写。
 ///
@@ -80,7 +80,7 @@ pub(crate) fn path_tag(dir: &Path) -> u64 {
 /// 返回当前进程应使用的显式 `AppUserModelID`。
 ///
 /// 安装版固定为 [`APP_USER_MODEL_ID`]；便携版按规范化后的便携数据目录派生
-/// （`DEEIX.Winc.Portable.<hash>`），使不同目录中的便携副本在任务栏各自独立分组，同时在
+/// （`Maidang1.Plyra.Portable.<hash>`），使不同目录中的便携副本在任务栏各自独立分组，同时在
 /// Scoop 联接目录升级后仍保持不变。
 pub fn app_user_model_id() -> Cow<'static, str> {
     let Some(dir) = winc_config::files::portable_dir() else {

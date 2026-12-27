@@ -142,7 +142,7 @@ impl App {
     /// 按配置重新安装键位表。
     fn reinstall_keymap(&mut self) {
         for problem in winc_keymap::install_from(&self.config) {
-            eprintln!("winc: {problem}");
+            eprintln!("plyra: {problem}");
         }
         self.keymap_changed();
     }

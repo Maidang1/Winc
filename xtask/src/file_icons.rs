@@ -298,7 +298,7 @@ fn large_svg(spec: &Spec) -> String {
         s,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">"#,
     );
-    let _ = writeln!(s, "  <title>Winc {} document</title>", spec.name);
+    let _ = writeln!(s, "  <title>Plyra {} document</title>", spec.name);
     s.push_str(
         r##"  <defs>
     <linearGradient id="paper" x1="128" y1="14" x2="128" y2="242" gradientUnits="userSpaceOnUse">
@@ -318,15 +318,15 @@ fn large_svg(spec: &Spec) -> String {
       <stop offset="0" stop-color="#D4DBE5"/>
       <stop offset="1" stop-color="#B8C1CE"/>
     </linearGradient>
-    <linearGradient id="wincBody" x1="480" y1="397" x2="480" y2="731" gradientUnits="userSpaceOnUse">
+    <linearGradient id="ribbonBody" x1="480" y1="397" x2="480" y2="731" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#353841"/>
       <stop offset="1" stop-color="#1A1C22"/>
     </linearGradient>
-    <linearGradient id="wincMid" x1="382" y1="548" x2="491" y2="583" gradientUnits="userSpaceOnUse">
+    <linearGradient id="ribbonMid" x1="382" y1="548" x2="491" y2="583" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#4A4E59"/>
       <stop offset="1" stop-color="#2B2E36"/>
     </linearGradient>
-    <linearGradient id="wincAccent" x1="773" y1="437" x2="686" y2="668" gradientUnits="userSpaceOnUse">
+    <linearGradient id="ribbonAccent" x1="773" y1="437" x2="686" y2="668" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#7EA6FF"/>
       <stop offset="1" stop-color="#2F5CF0"/>
     </linearGradient>
@@ -349,9 +349,9 @@ fn large_svg(spec: &Spec) -> String {
             let _ = writeln!(
                 s,
                 r#"  <g transform="translate(128 134) scale(0.132) translate(-502.5 -563.5)">
-    <path d="{WINC_RIBBON_BODY}" fill="url(#wincBody)"/>
-    <path d="{WINC_RIBBON_FOLD}" fill="url(#wincMid)"/>
-    <path d="{WINC_RIBBON_ACCENT}" fill="url(#wincAccent)"/>
+    <path d="{WINC_RIBBON_BODY}" fill="url(#ribbonBody)"/>
+    <path d="{WINC_RIBBON_FOLD}" fill="url(#ribbonMid)"/>
+    <path d="{WINC_RIBBON_ACCENT}" fill="url(#ribbonAccent)"/>
   </g>"#,
             );
         }
@@ -366,9 +366,9 @@ fn large_svg(spec: &Spec) -> String {
             let _ = writeln!(
                 s,
                 r#"  <g transform="translate(128 212) scale(0.068) translate(-502.5 -563.5)">
-    <path d="{WINC_RIBBON_BODY}" fill="url(#wincBody)"/>
-    <path d="{WINC_RIBBON_FOLD}" fill="url(#wincMid)"/>
-    <path d="{WINC_RIBBON_ACCENT}" fill="url(#wincAccent)"/>
+    <path d="{WINC_RIBBON_BODY}" fill="url(#ribbonBody)"/>
+    <path d="{WINC_RIBBON_FOLD}" fill="url(#ribbonMid)"/>
+    <path d="{WINC_RIBBON_ACCENT}" fill="url(#ribbonAccent)"/>
   </g>"#,
             );
         }
@@ -383,9 +383,9 @@ fn large_svg(spec: &Spec) -> String {
             let _ = writeln!(
                 s,
                 r#"  <g transform="translate(128 212) scale(0.068) translate(-502.5 -563.5)">
-    <path d="{WINC_RIBBON_BODY}" fill="url(#wincBody)"/>
-    <path d="{WINC_RIBBON_FOLD}" fill="url(#wincMid)"/>
-    <path d="{WINC_RIBBON_ACCENT}" fill="url(#wincAccent)"/>
+    <path d="{WINC_RIBBON_BODY}" fill="url(#ribbonBody)"/>
+    <path d="{WINC_RIBBON_FOLD}" fill="url(#ribbonMid)"/>
+    <path d="{WINC_RIBBON_ACCENT}" fill="url(#ribbonAccent)"/>
   </g>"#,
             );
         }
@@ -402,7 +402,7 @@ fn small_svg(spec: &Spec) -> String {
         s,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">"#,
     );
-    let _ = writeln!(s, "  <title>Winc {} document, small</title>", spec.name);
+    let _ = writeln!(s, "  <title>Plyra {} document, small</title>", spec.name);
     s.push_str(
         r##"  <defs>
     <clipPath id="p"><path d="M7.5 1.5h12.5l6.5 6.5v20a2.5 2.5 0 0 1-2.5 2.5h-16.5a2.5 2.5 0 0 1-2.5-2.5v-24a2.5 2.5 0 0 1 2.5-2.5z"/></clipPath>

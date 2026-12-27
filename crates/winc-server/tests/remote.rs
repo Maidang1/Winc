@@ -31,7 +31,7 @@ const BATCH: remote::Ssh = remote::Ssh {
 /// 启动服务进程并登记为到 `name` 的连接，返回连接目标。
 fn connect(name: &str) -> Target {
     let target = Target::new(name).unwrap();
-    let server = Command::new(env!("CARGO_BIN_EXE_winc-server"));
+    let server = Command::new(env!("CARGO_BIN_EXE_plyra-server"));
     remote::register(target.clone(), Connection::spawn(server).unwrap());
     target
 }
@@ -65,7 +65,7 @@ impl Drop for Scratch {
 
 fn scratch(name: &str) -> Scratch {
     let dir = std::env::temp_dir()
-        .join(format!("winc-server-{}", std::process::id()))
+        .join(format!("plyra-server-{}", std::process::id()))
         .join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -517,7 +517,7 @@ fn deployment(dir: &str, digest: &str) -> remote::Deploy {
         programs: vec![remote::Program::with_content(
             system(),
             digest.to_owned(),
-            std::fs::read(env!("CARGO_BIN_EXE_winc-server")).unwrap(),
+            std::fs::read(env!("CARGO_BIN_EXE_plyra-server")).unwrap(),
         )],
     }
 }
@@ -537,8 +537,8 @@ fn the_server_is_uploaded_once_and_started_from_the_upload_directory() {
     let dir = scratch("deploy");
     let home = dir.join("it's home");
     let deploy = deployment(home.to_str().unwrap(), "0af3");
-    let installed = home.join("0af3/winc-server");
-    let program = std::fs::read(env!("CARGO_BIN_EXE_winc-server")).unwrap();
+    let installed = home.join("0af3/plyra-server");
+    let program = std::fs::read(env!("CARGO_BIN_EXE_plyra-server")).unwrap();
     std::fs::write(dir.join("note.txt"), "here").unwrap();
 
     // 第一次连接：上传目录和程序都不存在，上传后启动，连接可用。
@@ -560,15 +560,15 @@ fn the_server_is_uploaded_once_and_started_from_the_upload_directory() {
     // 上传目录中的其他内容：旧版本的程序、带有其他文件的版本目录、名字不是摘要的目录和文件。
     for old in ["aaaa", "bbbb", "notes"] {
         std::fs::create_dir(home.join(old)).unwrap();
-        std::fs::write(home.join(old).join("winc-server"), "old").unwrap();
+        std::fs::write(home.join(old).join("plyra-server"), "old").unwrap();
     }
     std::fs::write(home.join("bbbb/kept by someone"), "").unwrap();
     std::fs::write(home.join("readme"), "").unwrap();
     // 中断的上传留下的临时文件，名字以写入它的进程号结尾：进程已不存在的（进程号取不会出现的
     // 最大值），以及仍在进行的（本进程）。
     let (gone, running) = (
-        "winc-server.2147483647",
-        format!("winc-server.{}", std::process::id()),
+        "plyra-server.2147483647",
+        format!("plyra-server.{}", std::process::id()),
     );
     std::fs::create_dir(home.join("cccc")).unwrap();
     for temporary in [home.join("cccc").join(gone), home.join("0af3").join(gone)] {
@@ -601,16 +601,16 @@ fn the_server_is_uploaded_once_and_started_from_the_upload_directory() {
     assert_eq!(names(&home), ["0af3", "bbbb", "notes", "readme"]);
     assert_eq!(
         names(&home.join("0af3")),
-        ["winc-server".to_owned(), running]
+        ["plyra-server".to_owned(), running]
     );
-    assert!(home.join("bbbb/winc-server").is_file() && home.join("notes/winc-server").is_file());
+    assert!(home.join("bbbb/plyra-server").is_file() && home.join("notes/plyra-server").is_file());
 
     // 以 `~/` 开头的上传目录相对于主目录。
     let relative = deployment("~/servers", "0af3");
     let mut command = bootstrap(&relative);
     command.env("HOME", &*dir);
     drop(Connection::deploy(command, &relative, &remote::Abort::default()).unwrap());
-    assert!(dir.join("servers/0af3/winc-server").is_file());
+    assert!(dir.join("servers/0af3/plyra-server").is_file());
 }
 
 #[test]
@@ -647,7 +647,7 @@ fn a_connection_that_cannot_start_the_server_reports_why() {
     let error = Connection::deploy(bootstrap(&broken), &broken, &remote::Abort::default());
     let error = error.unwrap_err();
     assert!(
-        matches!(&error, remote::ConnectError::Failed(why) if why.contains("winc-server")),
+        matches!(&error, remote::ConnectError::Failed(why) if why.contains("plyra-server")),
         "{error}"
     );
 
@@ -712,7 +712,7 @@ fn a_connection_that_cannot_start_the_server_reports_why() {
 #[test]
 fn a_connection_that_ends_unexpectedly_is_reported_once() {
     let target = Target::new("ended").unwrap();
-    let server = Command::new(env!("CARGO_BIN_EXE_winc-server"));
+    let server = Command::new(env!("CARGO_BIN_EXE_plyra-server"));
     let connection = Connection::spawn(server).unwrap();
     let (sender, ended) = std::sync::mpsc::channel();
     connection.on_close(move || sender.send(()).unwrap());
@@ -728,7 +728,7 @@ fn a_connection_that_ends_unexpectedly_is_reported_once() {
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
 
     // 本程序主动断开不算意外中断：不通知。丢弃连接时等到读取应答的线程结束。
-    let server = Command::new(env!("CARGO_BIN_EXE_winc-server"));
+    let server = Command::new(env!("CARGO_BIN_EXE_plyra-server"));
     let connection = Connection::spawn(server).unwrap();
     let (sender, ended) = std::sync::mpsc::channel::<()>();
     connection.on_close(move || sender.send(()).unwrap());
@@ -767,7 +767,7 @@ fn the_server_watches_a_folder_and_reports_changes() {
     let gone = Instant::now() + Duration::from_secs(10);
     let left = || {
         let found = Command::new("pgrep")
-            .args(["-f", "winc-server watch"])
+            .args(["-f", "plyra-server watch"])
             .output();
         found.is_ok_and(|found| !found.stdout.is_empty())
     };
@@ -1031,7 +1031,7 @@ fn over_ssh() {
     remote::disconnect(&target);
 
     // 部署：经登录 shell 运行引导命令，上传并启动服务进程；再次连接时直接启动。
-    let deploy = deployment("~/.winc-server/it's deployed", "0af3");
+    let deploy = deployment("~/.plyra-server/it's deployed", "0af3");
     for _ in 0..2 {
         let command = deploy.ssh_command(&target, BATCH).unwrap();
         remote::register(

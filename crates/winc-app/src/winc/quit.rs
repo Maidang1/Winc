@@ -247,7 +247,7 @@ impl Winc {
             }
         });
         if let Err(e) = result {
-            eprintln!("winc: 无法记下开着的窗口：{e}");
+            eprintln!("plyra: 无法记下开着的窗口：{e}");
         }
     }
 

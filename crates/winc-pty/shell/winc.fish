@@ -52,15 +52,15 @@ if test "$remote_open" = 1; and test -n "$__winc_nonce"; and builtin -q path
         set -l size (command wc -c < "$argv[1]" | builtin string match -r '\d+'); or return 1
         if builtin test "$size" -gt 268435456
             command dd if=/dev/null of="$argv[1]" bs=1048576 seek=256 2>/dev/null; or return 1
-            builtin printf 'winc: standard input truncated to 256 MiB\n' >&2
+            builtin printf 'plyra: standard input truncated to 256 MiB\n' >&2
         end
         return 0
     end
 
     # 解析路径和行列号，通过终端发送打开请求。
-    function winc
+    function plyra
         if test (count $argv) -eq 0
-            printf '%s\n' 'Usage: winc <path[:line[:col]]|-> ...'
+            printf '%s\n' 'Usage: plyra <path[:line[:col]]|-> ...'
             return 0
         end
         set -l code 0
@@ -73,19 +73,19 @@ if test "$remote_open" = 1; and test -n "$__winc_nonce"; and builtin -q path
                 builtin test -n "$dir"; or set dir /tmp
                 if builtin string match -rq "$control" -- "$dir"; or \
                     not set stdin_file (command mktemp -- "$dir/winc.XXXXXXXXXX")
-                    builtin printf 'winc: could not create temporary file\n' >&2
+                    builtin printf 'plyra: could not create temporary file\n' >&2
                     return 1
                 end
                 if not __winc_open_stdin "$stdin_file"
                     command rm -f -- "$stdin_file"
-                    builtin printf 'winc: could not save standard input\n' >&2
+                    builtin printf 'plyra: could not save standard input\n' >&2
                     return 1
                 end
                 set arg "$stdin_file"
             end
             # 控制字符会混入 OSC 序列；引号中的 `~` 未经 shell 展开，按主目录处理。
             if test -z "$arg"; or string match -rq "$control" -- "$arg"
-                printf 'winc: invalid path\n' >&2
+                printf 'plyra: invalid path\n' >&2
                 set code 1
                 continue
             end
@@ -125,7 +125,7 @@ if test "$remote_open" = 1; and test -n "$__winc_nonce"; and builtin -q path
                 set line 0
                 set col 0
             else if string match -q '*/' -- "$target"
-                printf 'winc: no such directory: %s\n' "$arg" >&2
+                printf 'plyra: no such directory: %s\n' "$arg" >&2
                 set code 1
                 continue
             end
@@ -133,7 +133,7 @@ if test "$remote_open" = 1; and test -n "$__winc_nonce"; and builtin -q path
             # 符号链接解析后的路径同样不能含控制字符。
             set -l resolved (builtin path resolve -Z -- "$target" | string split0)
             if test -z "$resolved"; or string match -rq "$control" -- "$resolved"
-                printf 'winc: invalid path\n' >&2
+                printf 'plyra: invalid path\n' >&2
                 set code 1
                 continue
             end

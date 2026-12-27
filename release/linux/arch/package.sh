@@ -14,10 +14,10 @@ release_dir="target/$target/release"
 workdir=$(mktemp -d)
 rootfs=
 trap 'rm -rf -- "$workdir" ${rootfs:+"$rootfs"}' EXIT
-install -m755 "$release_dir/winc" "$release_dir/winc-pty" -t "$workdir"
-install -m644 release/linux/arch/PKGBUILD release/linux/winc.desktop release/linux/winc-url-handler.desktop \
-  release/linux/winc.xml crates/winc-app/assets/file-icons/project.svg \
-  "$release_dir/bundle/icons/winc.png" LICENSE NOTICE -t "$workdir"
+install -m755 "$release_dir/plyra" "$release_dir/plyra-pty" -t "$workdir"
+install -m644 release/linux/arch/PKGBUILD release/linux/plyra.desktop release/linux/plyra-url-handler.desktop \
+  release/linux/plyra.xml crates/winc-app/assets/file-icons/project.svg \
+  "$release_dir/bundle/icons/plyra.png" LICENSE NOTICE -t "$workdir"
 install -m644 release/linux/file-manager/* -t "$workdir"
 
 case "$machine" in
@@ -26,7 +26,7 @@ case "$machine" in
     # Arch Linux ARM 没有官方容器镜像：下载官方 rootfs，按构建系统的公钥指纹验证签名后导入。
     # 容器用不到内核，先移除它，避免升级时生成 initramfs；容器里没有 Landlock，pacman 关闭
     # 文件系统沙箱。
-    image=winc-archlinuxarm:base-devel
+    image=plyra-archlinuxarm:base-devel
     key=68B3537F39A313B3E574D06777193F152BDBE6A6
     url=http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
     rootfs=$(mktemp -d)
@@ -40,9 +40,9 @@ case "$machine" in
     "${gpg[@]}" --status-fd 1 --verify "$rootfs/rootfs.tar.gz.sig" "$rootfs/rootfs.tar.gz" |
       awk -v key="$key" '$2 == "VALIDSIG" && $NF == key {valid=1} END {exit !valid}' ||
       { echo "Arch Linux ARM rootfs 的签名无效" >&2; exit 1; }
-    docker import "$rootfs/rootfs.tar.gz" winc-archlinuxarm:rootfs
+    docker import "$rootfs/rootfs.tar.gz" plyra-archlinuxarm:rootfs
     docker build --tag "$image" - <<'EOF'
-FROM winc-archlinuxarm:rootfs
+FROM plyra-archlinuxarm:rootfs
 RUN pacman-key --init && pacman-key --populate archlinuxarm \
   && sed -i 's/^#DisableSandboxFilesystem$/DisableSandboxFilesystem/' /etc/pacman.conf \
   && grep -qx DisableSandboxFilesystem /etc/pacman.conf \
@@ -52,7 +52,7 @@ RUN pacman-key --init && pacman-key --populate archlinuxarm \
 EOF
     ;;
 esac
-package="winc-$version-1-$machine.pkg.tar.zst"
+package="plyra-$version-1-$machine.pkg.tar.zst"
 # 宿主机已经编译完毕。打包容器只封装文件，运行依赖由下方的安装验证检查。Arch Linux ARM 的
 # makepkg 默认生成 .pkg.tar.xz，这里统一为 .pkg.tar.zst。
 docker run --rm --network none --user "$(id -u):$(id -g)" \
@@ -63,14 +63,14 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 docker run --rm --volume "$workdir:/work:ro" "$image" bash -euc '
   pacman -Syu --noconfirm
   pacman -U --noconfirm "/work/$1"
-  test "$(pacman -Q winc)" = "winc $2-1"
-  test "$(winc --version)" = "winc $2"
-  test -x /usr/bin/winc-pty
-  test -f /usr/share/kio/servicemenus/winc-open-folder.desktop
-  grep -qx "MimeType=x-scheme-handler/winc;" /usr/share/applications/winc-url-handler.desktop
-  test -f /usr/share/mime/packages/winc.xml
-  test -f /usr/share/icons/hicolor/scalable/mimetypes/application-x-winc-project.svg
-  test -f /usr/share/nemo/actions/winc-open-current-folder.nemo_action
+  test "$(pacman -Q plyra)" = "plyra $2-1"
+  test "$(plyra --version)" = "plyra $2"
+  test -x /usr/bin/plyra-pty
+  test -f /usr/share/kio/servicemenus/plyra-open-folder.desktop
+  grep -qx "MimeType=x-scheme-handler/plyra;" /usr/share/applications/plyra-url-handler.desktop
+  test -f /usr/share/mime/packages/plyra.xml
+  test -f /usr/share/icons/hicolor/scalable/mimetypes/application-x-plyra-project.svg
+  test -f /usr/share/nemo/actions/plyra-open-current-folder.nemo_action
 ' bash "$package" "$version"
 
 install -Dm644 "$workdir/$package" "$release_dir/bundle/arch/$package"

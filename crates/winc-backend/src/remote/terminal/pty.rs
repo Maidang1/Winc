@@ -34,12 +34,12 @@ const HANGUP_POLL: Duration = Duration::from_millis(5);
 /// 打开伪终端的最多次数。
 const OPEN_TRIES: u64 = 5;
 
-/// 作为 `winc-server terminal` 运行：从标准输入读取消息，直到命令结束或标准输入结束，返回退出码。
+/// 作为 `plyra-server terminal` 运行：从标准输入读取消息，直到命令结束或标准输入结束，返回退出码。
 /// 消息和输出的格式见 [`open_terminal`](super::open_terminal) 所在的模块。
 pub fn serve_terminal() -> u8 {
     serve().unwrap_or_else(|error| {
         // 标准错误用于报告字节数，说明写到终端的输出中。
-        let _ = write!(io::stdout(), "winc-server: {error}\r\n");
+        let _ = write!(io::stdout(), "plyra-server: {error}\r\n");
         1
     })
 }

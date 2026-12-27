@@ -6,8 +6,8 @@ use super::channel::uses_connection;
 use super::host_env;
 use crate::app::terminal::python::TermPython;
 
-/// 辅助进程的路径：环境变量 `WINC_PTY` 指定的，否则是和主程序放在一起的 `winc-pty`（Windows 上
-/// 是 `winc-pty.exe`；安装包中是 `Contents/MacOS/winc-pty`，开发时是 `target/debug/winc-pty`）。
+/// 辅助进程的路径：环境变量 `WINC_PTY` 指定的，否则是和主程序放在一起的 `plyra-pty`（Windows 上
+/// 是 `plyra-pty.exe`；安装包中是 `Contents/MacOS/plyra-pty`，开发时是 `target/debug/plyra-pty`）。
 #[allow(
     clippy::disallowed_methods,
     reason = "只访问本机：辅助进程与主程序在同一目录"
@@ -19,7 +19,7 @@ pub(super) fn helper_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let path = exe
         .parent()?
-        .join(format!("winc-pty{}", std::env::consts::EXE_SUFFIX));
+        .join(format!("plyra-pty{}", std::env::consts::EXE_SUFFIX));
     path.exists().then_some(path)
 }
 

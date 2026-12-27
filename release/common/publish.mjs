@@ -79,8 +79,8 @@ function existingDraft(releases, tag) {
   return matches[0];
 }
 
-export function releaseNotes(version, { tag = `v${version}`, repository = "DEEIX-AI/Winc", platforms = releasePlatforms } = {}) {
-  const stem = `Winc-${version}`;
+export function releaseNotes(version, { tag = `v${version}`, repository = "Maidang1/Winc", platforms = releasePlatforms } = {}) {
+  const stem = `Plyra-${version}`;
   const base = `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}`;
   const link = (label, file) => `[${label}](${base}/${encodeURIComponent(file)})`;
   const has = (platform) => platforms.includes(platform);
@@ -130,7 +130,7 @@ export function releaseNotes(version, { tag = `v${version}`, repository = "DEEIX
 
 ${sections.join("\n\n")}
 
-Checksums are in ${link("SHA256SUMS", "SHA256SUMS")}. The signed \`appcast-*.xml\` files are the in-app update feeds, and \`winc-server-*\` are the remote servers downloaded automatically for SSH hosts.
+Checksums are in ${link("SHA256SUMS", "SHA256SUMS")}. The signed \`appcast-*.xml\` files are the in-app update feeds, and \`plyra-server-*\` are the remote servers downloaded automatically for SSH hosts.
 `;
 }
 

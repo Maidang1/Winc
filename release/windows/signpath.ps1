@@ -35,14 +35,14 @@ switch ($Phase) {
         $dir = Join-Path $env:RUNNER_TEMP 'unsigned-binaries'
         if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
         New-Item -ItemType Directory -Force $dir | Out-Null
-        foreach ($name in @('winc.exe', 'winc-pty.exe')) {
+        foreach ($name in @('plyra.exe', 'plyra-pty.exe')) {
             Copy-Item -Path "$release/$name" -Destination "$dir/$name" -Force
         }
     }
     'apply-binaries' {
         $extracted = Join-Path $env:RUNNER_TEMP 'signed-binaries-extracted'
         Expand-Signed (Join-Path $env:RUNNER_TEMP 'signed-binaries') $extracted
-        foreach ($name in @('winc.exe', 'winc-pty.exe')) {
+        foreach ($name in @('plyra.exe', 'plyra-pty.exe')) {
             Copy-SignedFile $extracted $name $release
         }
     }

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Plyra
+Comment=Open plyra:// links in Plyra
+Exec=plyra %u
+Icon=plyra
+Type=Application
+NoDisplay=true
+Terminal=false
+MimeType=x-scheme-handler/plyra;

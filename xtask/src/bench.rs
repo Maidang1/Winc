@@ -45,7 +45,7 @@ pub fn bench(runs: usize) -> Result<bool, String> {
 
     let exe = root()
         .join("target/release")
-        .join(if cfg!(windows) { "winc.exe" } else { "winc" });
+        .join(if cfg!(windows) { "plyra.exe" } else { "plyra" });
     let dir = samples_dir();
     let large = dir.join("large.rs");
     let mut ok = true;
@@ -230,7 +230,7 @@ fn epoch_ms() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
 
-/// 返回从 winc 的输出里取到的 `WINC <key>=<value>` 中的数值。
+/// 返回从 plyra 的输出里取到的 `WINC <key>=<value>` 中的数值。
 fn field(output: &str, key: &str) -> Option<f64> {
     output
         .split_whitespace()
@@ -269,7 +269,7 @@ fn startup_once(exe: &Path, file: &Path) -> Result<f64, String> {
         .output()
         .map_err(|e| e.to_string())?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let present = field(&stdout, "first_present_epoch_ms").ok_or("winc 没有输出首帧时间戳")?;
+    let present = field(&stdout, "first_present_epoch_ms").ok_or("plyra 没有输出首帧时间戳")?;
     Ok(present - started)
 }
 
@@ -287,12 +287,12 @@ fn scroll_once(exe: &Path, file: &Path, mode: &str) -> Result<(f64, f64), String
         .output()
         .map_err(|e| e.to_string())?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let p50 = field(&stdout, "p50_ms").ok_or("winc 没有输出滚动耗时")?;
-    let p95 = field(&stdout, "p95_ms").ok_or("winc 没有输出滚动耗时")?;
+    let p50 = field(&stdout, "p50_ms").ok_or("plyra 没有输出滚动耗时")?;
+    let p95 = field(&stdout, "p95_ms").ok_or("plyra 没有输出滚动耗时")?;
     Ok((p50, p95))
 }
 
-/// 以滚轮测量模式打开 `file`，返回 winc 的输出（含 `WINC wheel_frames=…` 一行）。
+/// 以滚轮测量模式打开 `file`，返回 plyra 的输出（含 `WINC wheel_frames=…` 一行）。
 ///
 /// # Errors
 ///
@@ -304,7 +304,7 @@ fn wheel_once(exe: &Path, file: &Path) -> Result<String, String> {
         .output()
         .map_err(|e| e.to_string())?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    field(&stdout, "wheel_frames").ok_or("winc 没有输出滚轮测量结果")?;
+    field(&stdout, "wheel_frames").ok_or("plyra 没有输出滚轮测量结果")?;
     Ok(stdout)
 }
 
@@ -320,8 +320,8 @@ fn progress_once(exe: &Path, file: &Path, mode: &str) -> Result<(f64, f64), Stri
         .output()
         .map_err(|e| e.to_string())?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let ms = field(&stdout, "progress_ms").ok_or("winc 没有输出耗时")?;
-    let frames = field(&stdout, "progress_frames").ok_or("winc 没有输出帧数")?;
+    let ms = field(&stdout, "progress_ms").ok_or("plyra 没有输出耗时")?;
+    let frames = field(&stdout, "progress_frames").ok_or("plyra 没有输出帧数")?;
     Ok((ms, frames))
 }
 

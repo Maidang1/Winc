@@ -49,11 +49,11 @@ fn the_server_is_deployed_and_carries_binary_content() {
         .unwrap()
         .as_nanos();
     let deployment = Deploy {
-        dir: "~/.winc-server-test".to_owned(),
+        dir: "~/.plyra-server-test".to_owned(),
         programs: vec![Program::with_content(
             format!("Windows-{}", std::env::consts::ARCH),
             format!("{nanos:x}"),
-            std::fs::read(env!("CARGO_BIN_EXE_winc-server")).unwrap(),
+            std::fs::read(env!("CARGO_BIN_EXE_plyra-server")).unwrap(),
         )],
     };
 

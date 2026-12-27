@@ -8,10 +8,10 @@ use crate::Json;
 use winc_backend::local::restore_permissions;
 pub use winc_backend::local::{create_temporary, replace_file, sync_dir, sync_file};
 
-/// 便携数据目录的名称，位于 `winc.exe` 所在的目录中（见 [`portable_dir`]）。
+/// 便携数据目录的名称，位于 `plyra.exe` 所在的目录中（见 [`portable_dir`]）。
 const PORTABLE_DIR: &str = "data";
 
-/// 返回便携版的数据目录：Windows 上 `winc.exe` 所在的目录中有 `data` 目录时为该目录，否则为
+/// 返回便携版的数据目录：Windows 上 `plyra.exe` 所在的目录中有 `data` 目录时为该目录，否则为
 /// `None`。结果在首次调用时确定。
 ///
 /// 存在时配置、状态、未保存内容的备份、崩溃日志和单实例锁都放在其中，不写入用户目录。只在

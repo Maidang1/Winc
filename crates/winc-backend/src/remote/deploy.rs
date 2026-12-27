@@ -12,7 +12,7 @@
 //! 一次（见 [`Deploy::windows_ssh_command`]），由 PowerShell 运行同样步骤的脚本。在 Windows 主机
 //! 上用 Git Bash 等登录时运行原来的脚本，系统名归为 `Windows-<架构>`。
 //!
-//! 服务进程保存在 `<上传目录>/<内容摘要>/winc-server`（Windows 主机上加 `.exe`）：不同版本、不同
+//! 服务进程保存在 `<上传目录>/<内容摘要>/plyra-server`（Windows 主机上加 `.exe`）：不同版本、不同
 //! 架构的程序摘要不同，互不覆盖。每次连接只保留用上的这一个版本，其余的随即删除（macOS 和
 //! Windows 主机上仍在运行的除外）。上传中断（例如连接被结束）留下的临时文件也在连接时删除。
 //!
@@ -34,7 +34,7 @@ use crate::Target;
 ///
 /// 脚本写成一行：`sh` 读完一整行才开始执行，此后才上传程序，上传的内容不会被 `sh` 当作脚本
 /// 读走。输出的每一行以 `winc:` 开头，与登录脚本的输出区分；先报告主机的系统。上传的内容先写入
-/// 临时文件 `winc-server.<进程号>`，字节数相符后才改名；已有程序的字节数与本机的不符时重新
+/// 临时文件 `plyra-server.<进程号>`，字节数相符后才改名；已有程序的字节数与本机的不符时重新
 /// 上传。上传时只让用户自己访问文件，之后恢复原来的 `umask`，服务进程启动的终端和命令沿用它。
 /// 主目录不可用时上传到 `/tmp` 中名字固定的目录，任何用户都可能先建好它：不属于用户自己或是
 /// 符号链接时不使用，直接失败。
@@ -51,13 +51,13 @@ const SCRIPT: &str = concat!(
     "done; ",
     "if [ -z \"$digest\" ]; then echo \"winc:unsupported $sys\"; exit 0; fi; ",
     "case $dir in ",
-    "\"\") if [ -n \"$HOME\" ] && [ \"$HOME\" != \"/\" ] && [ -w \"$HOME\" ]; then dir=$HOME/.winc-server; else dir=/tmp/.winc-server-$(id -u); ",
+    "\"\") if [ -n \"$HOME\" ] && [ \"$HOME\" != \"/\" ] && [ -w \"$HOME\" ]; then dir=$HOME/.plyra-server; else dir=/tmp/.plyra-server-$(id -u); ",
     "mkdir -m 700 \"$dir\" 2>/dev/null; ",
     "if [ -L \"$dir\" ] || [ ! -d \"$dir\" ] || [ ! -O \"$dir\" ] || ! chmod 700 \"$dir\"; then ",
     "echo \"$dir is not a directory of the current user\" >&2; echo \"winc:failed\"; exit 1; fi; fi ;; ",
     "\"~/\"*) dir=$HOME/${dir#\"~/\"} ;; ",
     "esac; ",
-    "bin=$dir/$digest/winc-server$x; ",
+    "bin=$dir/$digest/plyra-server$x; ",
     "if [ ! -x \"$bin\" ] || [ $(wc -c < \"$bin\") -ne \"$size\" ]; then ",
     "echo \"winc:need $sys\"; mask=$(umask); umask 077; ",
     "mkdir -p \"$dir/$digest\" && tmp=$bin.$$ && head -c \"$size\" > \"$tmp\" && ",
@@ -67,13 +67,13 @@ const SCRIPT: &str = concat!(
     "for old in \"$dir\"/*; do name=${old##*/}; ",
     "rest=$(printf %s \"$name\" | tr -d 0-9a-f); ",
     "[ -n \"$name\" ] && [ -z \"$rest\" ] || continue; ",
-    "for tmp in \"$old/winc-server$x\".*; do pid=${tmp##*.}; ",
+    "for tmp in \"$old/plyra-server$x\".*; do pid=${tmp##*.}; ",
     "case $pid in \"\"|*[!0-9]*) continue ;; esac; ",
     "kill -0 \"$pid\" || rm -f \"$tmp\"; ",
     "done; ",
     "[ \"$name\" = \"$digest\" ] && continue; ",
-    "case $sys in Darwin-*) ps -Axwwo comm= | grep -qxF \"$old/winc-server\" && continue ;; esac; ",
-    "[ \"$(ls -A \"$old\")\" = winc-server$x ] && rm -f \"$old/winc-server$x\"; ",
+    "case $sys in Darwin-*) ps -Axwwo comm= | grep -qxF \"$old/plyra-server\" && continue ;; esac; ",
+    "[ \"$(ls -A \"$old\")\" = plyra-server$x ] && rm -f \"$old/plyra-server$x\"; ",
     "rmdir \"$old\"; ",
     "done 2>/dev/null; ",
     "echo \"winc:ready\"; exec \"$bin\"",
@@ -160,7 +160,7 @@ impl std::fmt::Debug for Program {
 /// 部署所需的全部内容。
 #[derive(Clone, Debug, Default)]
 pub struct Deploy {
-    /// 远端的上传目录；空表示 `~/.winc-server`，以 `~/` 开头的相对于远端的主目录。
+    /// 远端的上传目录；空表示 `~/.plyra-server`，以 `~/` 开头的相对于远端的主目录。
     pub dir: String,
     /// 各个系统上的服务进程。
     pub programs: Vec<Program>,
@@ -263,7 +263,7 @@ impl Deploy {
     fn windows_script(&self) -> String {
         let quoted = |text: &str| format!("'{}'", text.replace('\'', "''"));
         let dir = match self.dir.as_str() {
-            "" => "(Join-Path $HOME '.winc-server')".to_owned(),
+            "" => "(Join-Path $HOME '.plyra-server')".to_owned(),
             dir => match dir.strip_prefix("~/") {
                 Some(rest) => format!("(Join-Path $HOME {})", quoted(rest)),
                 None => quoted(dir),
@@ -301,7 +301,7 @@ Say "host $sys"
 $p=@{@PROGRAMS@}[$sys]
 if(-not $p){Say "unsupported $sys";exit 0}
 $d=@DIR@
-$bin=Join-Path (Join-Path $d $p[0]) 'winc-server.exe'
+$bin=Join-Path (Join-Path $d $p[0]) 'plyra-server.exe'
 if(-not(Test-Path -LiteralPath $bin) -or (Get-Item -LiteralPath $bin).Length -ne $p[1]){
 Say "need $sys"
 $tmp="$bin.$PID"
@@ -319,8 +319,8 @@ Move-Item -Force -LiteralPath $tmp -Destination $bin
 }
 $live=@(Get-Process).Id
 Get-ChildItem -LiteralPath $d -Directory -ErrorAction SilentlyContinue|Where-Object{$_.Name -cmatch '^[0-9a-f]+$'}|ForEach-Object{
-Get-ChildItem -LiteralPath $_.FullName -File -Force -ErrorAction SilentlyContinue|Where-Object{$_.Name -cmatch '^winc-server\.exe\.(\d+)$' -and $live -notcontains $Matches[1]}|Remove-Item -Force -ErrorAction SilentlyContinue
-if($_.Name -ne $p[0]){$i=@(Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue);if($i.Count -eq 1 -and $i[0].Name -eq 'winc-server.exe'){Remove-Item -Force -LiteralPath $i[0].FullName -ErrorAction SilentlyContinue};try{[IO.Directory]::Delete($_.FullName)}catch{}}
+Get-ChildItem -LiteralPath $_.FullName -File -Force -ErrorAction SilentlyContinue|Where-Object{$_.Name -cmatch '^plyra-server\.exe\.(\d+)$' -and $live -notcontains $Matches[1]}|Remove-Item -Force -ErrorAction SilentlyContinue
+if($_.Name -ne $p[0]){$i=@(Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue);if($i.Count -eq 1 -and $i[0].Name -eq 'plyra-server.exe'){Remove-Item -Force -LiteralPath $i[0].FullName -ErrorAction SilentlyContinue};try{[IO.Directory]::Delete($_.FullName)}catch{}}
 }
 Say 'ready'
 $s=New-Object Diagnostics.ProcessStartInfo $bin

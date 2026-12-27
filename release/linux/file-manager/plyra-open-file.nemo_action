@@ -1,0 +1,14 @@
+# Nemo action, installed to /usr/share/nemo/actions. Text files only, as in plyra-open-file.desktop.
+[Nemo Action]
+Name=Open with Plyra
+Name[zh_CN]=通过 Plyra 打开
+Name[zh_TW]=透過 Plyra 開啟
+Name[zh_HK]=透過 Plyra 開啟
+Comment=Open the selected files in Plyra
+Comment[zh_CN]=在 Plyra 中打开所选文件
+Comment[zh_TW]=在 Plyra 中開啟所選檔案
+Comment[zh_HK]=在 Plyra 中開啟所選檔案
+Exec=plyra %F
+Icon-Name=plyra
+Selection=notnone
+Mimetypes=text/plain;

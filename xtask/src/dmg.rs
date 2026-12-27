@@ -1,10 +1,12 @@
-//! 打包（`cargo xtask dmg`）：macOS 的 winc.app 和安装用的 dmg，含应用图标、dmg 窗口的背景和布局。
+//! 打包（`cargo xtask dmg`）：macOS 的 Plyra.app 和安装用的 dmg，含应用图标、dmg 窗口的背景和布局。
 
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+
+use winc_version::PRODUCT_NAME as APP_NAME;
 
 use crate::{build_release, root, run, sparkle};
 
@@ -14,17 +16,11 @@ mod finder;
 /// 应用的标识。
 ///
 /// 系统按这个标识区分应用（权限、默认打开方式、Launch Services）。
-const BUNDLE_ID: &str = "com.deeix.winc";
+const BUNDLE_ID: &str = "com.maidang1.plyra";
 
-/// 应用的显示名：菜单栏、访达、程序坞、「打开方式」和更新窗口里写的名字，也是 dmg 的卷名。
+/// 构建 release，组成临时签名（ad-hoc）的 `target/release/bundle/Plyra.app`，返回路径和版本号。
 ///
-/// 应用包（`winc.app`）、可执行文件和命令行命令仍是小写的 `winc`；访达按 `CFBundleDisplayName`
-/// 显示应用的名字，不显示包名。
-const APP_NAME: &str = "Noel";
-
-/// 构建 release，组成临时签名（ad-hoc）的 `target/release/bundle/winc.app`，返回路径和版本号。
-///
-/// 应用包里有主程序、终端的辅助进程 `winc-pty`、`Sparkle.framework` 和图标。`target` 是 Rust 的
+/// 应用包里有主程序、终端的辅助进程 `plyra-pty`、`Sparkle.framework` 和图标。`target` 是 Rust 的
 /// 目标（`aarch64-apple-darwin` 或 `x86_64-apple-darwin`，在 Apple 芯片上交叉编译 Intel 版），
 /// 为 `None` 时构建本机架构。两种架构各出一个安装包、各有自己的 appcast（`SUFeedURL` 由
 /// `sparkle::UpdateConfig::plist_entries` 按架构生成）；分发前由发布者用 Developer ID 重新签名。
@@ -58,15 +54,15 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
     );
     let bundle = built.join("bundle");
     let version = winc_version::VERSION;
-    let app = bundle.join("winc.app");
+    let app = bundle.join("Plyra.app");
     let _ = std::fs::remove_dir_all(&bundle);
     let contents = app.join("Contents");
     std::fs::create_dir_all(contents.join("MacOS")).map_err(io)?;
     std::fs::create_dir_all(contents.join("Resources")).map_err(io)?;
     // 终端模块的辅助进程和主程序放在一起，主程序按自身旁边的位置查找辅助进程。
-    let helper = contents.join("MacOS/winc-pty");
-    std::fs::copy(built.join("winc"), contents.join("MacOS/winc")).map_err(io)?;
-    std::fs::copy(built.join("winc-pty"), &helper).map_err(io)?;
+    let helper = contents.join("MacOS/plyra-pty");
+    std::fs::copy(built.join("plyra"), contents.join("MacOS/plyra")).map_err(io)?;
+    std::fs::copy(built.join("plyra-pty"), &helper).map_err(io)?;
     // 主程序不链接 Sparkle，运行时从 `Contents/Frameworks` 加载；没有更新配置时也带着。
     sparkle::embed(&contents, &app_arch(&app)?)?;
     let updates = sparkle::UpdateConfig::load();
@@ -142,7 +138,7 @@ fn mac_arch(arch: &str) -> &str {
 pub fn app_arch(app: &Path) -> Result<String, String> {
     let output = Command::new("lipo")
         .arg("-archs")
-        .arg(app.join("Contents/MacOS/winc"))
+        .arg(app.join("Contents/MacOS/plyra"))
         .output()
         .map_err(|e| format!("无法运行 lipo：{e}"))?;
     if !output.status.success() {
@@ -168,7 +164,7 @@ const WINDOW: (u32, u32) = (640, 400);
 /// 标题栏的高度（点）。
 ///
 /// 窗口大小记录含标题栏，所以写进去的高度要加上标题栏高度。该值随系统版本变化，
-/// 这里按 winc 支持的系统版本的标准窗口标题栏高度取 28 点。
+/// 这里按 plyra 支持的系统版本的标准窗口标题栏高度取 28 点。
 #[cfg(unix)]
 const TITLE_BAR: u32 = 28;
 /// 背景图的高度（点）：内容区高度加上 80 点余量。各版本系统的标题栏高度不同，
@@ -183,16 +179,16 @@ const ICON_SIZE: f64 = 128.0;
 /// 图标下面名字的字号（点）。
 #[cfg(unix)]
 const TEXT_SIZE: f64 = 12.0;
-/// winc.app 的图标中心（内容区坐标，点）。
+/// Plyra.app 的图标中心（内容区坐标，点）。
 ///
 /// 比内容区的正中稍高，连同下面的名字整体在视觉上居中。
 const APP_AT: (u32, u32) = (160, 186);
 /// 「应用程序」替身的图标中心；背景上的箭头画在两个图标正中间。
 const APPLICATIONS_AT: (u32, u32) = (480, 186);
-/// 构建 release 版 `winc.app` 和 `.dmg`，只在 macOS 上可用。
+/// 构建 release 版 `Plyra.app` 和 `.dmg`，只在 macOS 上可用。
 ///
 /// 签名是本机临时签名（ad-hoc），没有公证，从网上下载的副本首次打开需要用户放行。`signed` 是
-/// 已经用 Developer ID 签好名的 winc.app：给出时不构建、不重新签名，校验后原样装进 dmg。
+/// 已经用 Developer ID 签好名的 Plyra.app：给出时不构建、不重新签名，校验后原样装进 dmg。
 ///
 /// # Errors
 ///
@@ -236,7 +232,7 @@ pub fn dmg(signed: Option<&Path>, output: Option<&Path>) -> Result<(), String> {
         .args(["create", "-quiet", "-fs", "HFS+", "-volname", APP_NAME])
         .args(["-size", &format!("{megabytes}m")])
         .arg(&writable))?;
-    // 挂到自己的目录上，不进 `/Volumes`：不和已经打开的 winc 镜像重名，也不出现在系统的卷列表中。
+    // 挂到自己的目录上，不进 `/Volumes`：不和已经打开的 plyra 镜像重名，也不出现在系统的卷列表中。
     let volume = work.join("volume");
     std::fs::create_dir_all(&volume).map_err(io)?;
     run(Command::new("hdiutil")
@@ -268,14 +264,19 @@ pub fn dmg(signed: Option<&Path>, output: Option<&Path>) -> Result<(), String> {
         .arg(&writable))?;
 
     let image = output.map_or_else(
-        || release.join(format!("winc-{version}-{arch}.dmg")),
+        || {
+            let label = if arch == "x86_64" { "x64" } else { &arch };
+            bundle
+                .join("dmg")
+                .join(format!("{APP_NAME}-{version}-macos-{label}.dmg"))
+        },
         Path::to_path_buf,
     );
     if let Some(parent) = image.parent() {
         std::fs::create_dir_all(parent).map_err(io)?;
     }
     let _ = std::fs::remove_file(&image);
-    // LZFSE 压缩：macOS 10.11 起支持（winc 要求 11），比 zlib 解压快、压缩率也更高。
+    // LZFSE 压缩：macOS 10.11 起支持（plyra 要求 11），比 zlib 解压快、压缩率也更高。
     run(Command::new("hdiutil")
         .args(["convert", "-quiet", "-format", "ULFO", "-o"])
         .arg(&image)
@@ -321,7 +322,7 @@ fn fill_volume(volume: &Path, app: &Path, background: &Path, icon: &Path) -> Res
 
     let io = |e: std::io::Error| e.to_string();
     // `ditto` 原样保留签名和扩展属性。
-    run(Command::new("ditto").arg(app).arg(volume.join("winc.app")))?;
+    run(Command::new("ditto").arg(app).arg(volume.join("Plyra.app")))?;
     std::os::unix::fs::symlink("/Applications", volume.join("Applications")).map_err(io)?;
     let hidden = volume.join(".background");
     std::fs::create_dir(&hidden).map_err(io)?;
@@ -331,10 +332,10 @@ fn fill_volume(volume: &Path, app: &Path, background: &Path, icon: &Path) -> Res
     let volume_icon = volume.join(".VolumeIcon.icns");
     std::fs::copy(icon, &volume_icon).map_err(io)?;
     // 卷根目录的 `.metadata_never_index` 使聚焦（Spotlight）不为挂载后的卷建立索引，卷中的
-    // winc.app 不会经由索引登记为应用，「打开方式」等列表中不出现安装包内的副本。
+    // Plyra.app 不会经由索引登记为应用，「打开方式」等列表中不出现安装包内的副本。
     let never_index = volume.join(".metadata_never_index");
     std::fs::write(&never_index, b"").map_err(io)?;
-    // 不给 winc.app 设「隐藏扩展名」：该标志存在包根目录的文件信息里，装到「应用程序」以后
+    // 不给 Plyra.app 设「隐藏扩展名」：该标志存在包根目录的文件信息里，装到「应用程序」以后
     // `codesign --verify --strict` 会把这个标志当成多余的附加数据而判定签名无效。
     set_finder_flags(volume, HAS_CUSTOM_ICON)?;
     // 打开「显示隐藏文件」后仍不显示 `.background`、`.VolumeIcon.icns` 和
@@ -393,7 +394,7 @@ fn fill_volume(volume: &Path, app: &Path, background: &Path, icon: &Path) -> Res
         // 用图标视图打开。
         root(b"vstl", Value::Type(*b"icnv")),
         root(b"vSrn", Value::Long(1)),
-        Record::icon_at("winc.app", APP_AT),
+        Record::icon_at("Plyra.app", APP_AT),
         Record::icon_at("Applications", APPLICATIONS_AT),
     ])?;
     std::fs::write(volume.join(".DS_Store"), store).map_err(io)?;
@@ -527,7 +528,7 @@ fn dmg_background(work: &Path, output: &Path) -> Result<(), String> {
 const ICON_SOURCE: &str = "crates/winc-app/assets/icon.svg";
 
 /// macOS 26 及以上版本的分层应用图标（Icon Composer 打包格式），相对 workspace 根目录。
-const ICON_COMPOSER_SOURCE: &str = "crates/winc-app/assets/winc.icon";
+const ICON_COMPOSER_SOURCE: &str = "crates/winc-app/assets/plyra.icon";
 
 /// 项目文件文档图标的源文件，相对 workspace 根目录：大图，以及边长不超过 40 像素时用的小图
 /// （分界与 Windows 的文档图标相同）。
@@ -537,7 +538,7 @@ const PROJECT_ICON_SOURCES: [&str; 2] = [
 ];
 
 /// 项目文件文档图标（`.icns`）的文件名（不含扩展名），即 `Info.plist` 中该类型的图标名。
-const PROJECT_ICON: &str = "winc-project";
+const PROJECT_ICON: &str = "plyra-project";
 
 /// `ICON_SOURCE` 中图标底板的宽度（像素），以 1024 × 1024 的画布计，即底板 `<rect>` 的 `width`。
 ///
@@ -552,7 +553,7 @@ pub(crate) const ICON_TILE: f32 = 920.0;
 pub(crate) const MACOS_ICON_TILE: f32 = 824.0;
 
 /// `.icns` 的文件名（不含扩展名），也是 `Info.plist` 中 `CFBundleIconFile` 的值。
-const ICON_NAME: &str = "winc";
+const ICON_NAME: &str = "plyra";
 
 /// `iconutil` 要求的图标尺寸：（文件名中的尺寸，倍率）。
 ///
@@ -736,14 +737,14 @@ fn write_png(path: &Path, pixels: &winc_preview::image::Pixels) -> Result<(), St
 }
 
 /// 访达「服务」菜单中的服务名，也是 `ServicesMenu.strings` 中各语言译文的键。
-const SERVICE_TITLE: &str = "Open in Noel";
+const SERVICE_TITLE: &str = "Open in Plyra";
 
 /// 写入各语言的服务名（`<语言>.lproj/ServicesMenu.strings`），系统按用户的首选语言显示。
 fn write_services_menu(resources: &Path) -> Result<(), String> {
     for (language, title) in [
         ("en", SERVICE_TITLE),
-        ("zh-Hans", "在 Noel 中打开"),
-        ("zh-Hant", "在 Noel 中開啟"),
+        ("zh-Hans", "在 Plyra 中打开"),
+        ("zh-Hant", "在 Plyra 中開啟"),
     ] {
         let dir = resources.join(format!("{language}.lproj"));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
@@ -1046,7 +1047,7 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "wat",
     "webmanifest",
     "wgsl",
-    "winc-project",
+    "plyra-project",
     "wsdl",
     "wxml",
     "wxs",
@@ -1066,21 +1067,21 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "zsh",
 ];
 
-/// Winc 的项目文件（`.winc-project`）的系统类型，由本应用声明（见 [`exported_types`]）。
-const PROJECT_TYPE: &str = "com.deeix.winc.project";
+/// Plyra 的项目文件（`.plyra-project`）的系统类型，由本应用声明（见 [`exported_types`]）。
+const PROJECT_TYPE: &str = "com.maidang1.plyra.project";
 
-/// 生成 `UTExportedTypeDeclarations` 的各项：Winc 的项目文件，遵从 `public.json`。
+/// 生成 `UTExportedTypeDeclarations` 的各项：Plyra 的项目文件，遵从 `public.json`。
 fn exported_types() -> String {
     format!(
         "\t\t<dict>\n\
          \t\t\t<key>UTTypeIdentifier</key>\n\t\t\t<string>{PROJECT_TYPE}</string>\n\
-         \t\t\t<key>UTTypeDescription</key>\n\t\t\t<string>Noel Project</string>\n\
+         \t\t\t<key>UTTypeDescription</key>\n\t\t\t<string>Plyra Project</string>\n\
          \t\t\t<key>UTTypeIconFile</key>\n\t\t\t<string>{PROJECT_ICON}</string>\n\
          \t\t\t<key>UTTypeConformsTo</key>\n\t\t\t<array>\n\
          \t\t\t\t<string>public.json</string>\n\t\t\t</array>\n\
          \t\t\t<key>UTTypeTagSpecification</key>\n\t\t\t<dict>\n\
          \t\t\t\t<key>public.filename-extension</key>\n\t\t\t\t<array>\n\
-         \t\t\t\t\t<string>winc-project</string>\n\t\t\t\t</array>\n\
+         \t\t\t\t\t<string>plyra-project</string>\n\t\t\t\t</array>\n\
          \t\t\t</dict>\n\
          \t\t</dict>\n"
     )
@@ -1088,12 +1089,12 @@ fn exported_types() -> String {
 
 /// 生成 `CFBundleDocumentTypes` 的各项，访达的「打开方式」只列出声明了具体类型的应用。
 ///
-/// 文本按系统类型和扩展名各声明一次（系统不认识的扩展名没有类型），另有 Winc 能预览的
+/// 文本按系统类型和扩展名各声明一次（系统不认识的扩展名没有类型），另有 Plyra 能预览的
 /// PDF、EPUB。任意文件（`public.data`）只为能拖到程序坞的图标上。按扩展名的一项等级是
-/// `Default`，Winc 的项目文件是 `Owner`，其余是 `Alternate`。
+/// `Default`，Plyra 的项目文件是 `Owner`，其余是 `Alternate`。
 ///
 /// 文本的系统类型除 `public.text` 外还列出常见的文本子类型，以及不遵从 `public.text` 的属性
-/// 列表和日志，使访达的「全部更改」和 `duti` 能把 Winc 设为这些类型的默认打开方式。
+/// 列表和日志，使访达的「全部更改」和 `duti` 能把 Plyra 设为这些类型的默认打开方式。
 fn document_types() -> String {
     let text = [
         "public.plain-text",
@@ -1127,7 +1128,8 @@ fn document_types() -> String {
         document_type("Document", "Viewer", "Alternate", types, &documents),
         document_type("Document", "Editor", "Alternate", types, &["public.data"]),
         document_type("Folder", "Editor", "Alternate", types, &["public.folder"]),
-        document_type("Noel Project", "Editor", "Owner", types, &[PROJECT_TYPE]).icon(PROJECT_ICON),
+        document_type("Plyra Project", "Editor", "Owner", types, &[PROJECT_TYPE])
+            .icon(PROJECT_ICON),
     ]
     .iter()
     .map(DocumentType::plist)
@@ -1193,8 +1195,8 @@ fn document_type<'a>(
 
 /// 生成 `Info.plist`；`arch` 是应用的架构（`arm64` 或 `x86_64`），决定请求哪一份 appcast。
 ///
-/// `CFBundleDocumentTypes` 见 [`document_types`]；`CFBundleURLTypes` 声明 `winc://` 链接。
-/// `NSServices` 声明一项服务「在 Winc 中打开」（见 [`SERVICE_TITLE`]），只针对文本文件
+/// `CFBundleDocumentTypes` 见 [`document_types`]；`CFBundleURLTypes` 声明 `plyra://` 链接。
+/// `NSServices` 声明一项服务「在 Plyra 中打开」（见 [`SERVICE_TITLE`]），只针对文本文件
 /// （`public.text`）和文件夹，由应用委托处理，声明了 `NSRequiredContext`，安装后即启用；不安装
 /// 扩展，也不修改任何文件类型的默认打开方式。
 fn info_plist(
@@ -1229,7 +1231,7 @@ fn info_plist(
 			<string>{BUNDLE_ID}</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>winc</string>
+				<string>plyra</string>
 			</array>
 		</dict>
 	</array>
@@ -1242,7 +1244,7 @@ fn info_plist(
 				<string>{SERVICE_TITLE}</string>
 			</dict>
 			<key>NSMessage</key>
-			<string>openInWinc</string>
+			<string>openInPlyra</string>
 			<key>NSRequiredContext</key>
 			<dict/>
 			<key>NSSendFileTypes</key>
@@ -1265,7 +1267,7 @@ fn info_plist(
 	<key>CFBundleDisplayName</key>
 	<string>{APP_NAME}</string>
 	<key>CFBundleExecutable</key>
-	<string>winc</string>
+	<string>plyra</string>
 	<key>CFBundleIconFile</key>
 	<string>{ICON_NAME}</string>{icon_name}
 	<key>CFBundleIdentifier</key>

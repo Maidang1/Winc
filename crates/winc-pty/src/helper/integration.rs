@@ -118,7 +118,7 @@ fn prepare(
     };
     if let Err(error) = write_scripts(dir, scripts).and_then(|()| write_scripts(dir, PYTHON)) {
         eprintln!(
-            "winc-pty: 无法写入 shell 集成脚本（{}）：{error}",
+            "plyra-pty: 无法写入 shell 集成脚本（{}）：{error}",
             dir.display()
         );
         return None;
@@ -126,7 +126,7 @@ fn prepare(
     let nonce = match nonce() {
         Ok(nonce) => nonce,
         Err(error) => {
-            eprintln!("winc-pty: 无法生成 shell 集成的随机数：{error}");
+            eprintln!("plyra-pty: 无法生成 shell 集成的随机数：{error}");
             return None;
         }
     };
@@ -188,7 +188,7 @@ pub fn set_remote_nonce(command: &mut Vec<u8>) -> Option<String> {
     let nonce = match nonce() {
         Ok(nonce) => nonce,
         Err(error) => {
-            eprintln!("winc-pty: 无法生成 shell 集成的随机数：{error}");
+            eprintln!("plyra-pty: 无法生成 shell 集成的随机数：{error}");
             return None;
         }
     };
@@ -214,14 +214,14 @@ pub fn inject_wsl(
     let path = Path::new(&text);
     for scripts in [ZSH, BASH, FISH, PYTHON, WSL] {
         if let Err(error) = write_scripts(path, scripts) {
-            eprintln!("winc-pty: 无法写入 shell 集成脚本（{text}）：{error}");
+            eprintln!("plyra-pty: 无法写入 shell 集成脚本（{text}）：{error}");
             return None;
         }
     }
     let nonce = match nonce() {
         Ok(nonce) => nonce,
         Err(error) => {
-            eprintln!("winc-pty: 无法生成 shell 集成的随机数：{error}");
+            eprintln!("plyra-pty: 无法生成 shell 集成的随机数：{error}");
             return None;
         }
     };

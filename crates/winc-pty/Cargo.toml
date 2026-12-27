@@ -9,7 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [[bin]]
-name = "winc-pty"
+name = "plyra-pty"
 path = "src/main.rs"
 
 [dependencies]

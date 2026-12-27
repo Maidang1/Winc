@@ -1,4 +1,4 @@
-//! 辅助进程 `winc-pty`：启动、重启和停止，同步面板尺寸和配色，收它发来的帧和回滚缓冲。
+//! 辅助进程 `plyra-pty`：启动、重启和停止，同步面板尺寸和配色，收它发来的帧和回滚缓冲。
 
 mod channel;
 pub(super) mod host_env;
@@ -139,7 +139,7 @@ impl App {
             return;
         }
         let Some(path) = helper_path() else {
-            eprintln!("winc: 未找到 winc-pty（开发环境下请先运行 cargo build -p winc-pty）");
+            eprintln!("plyra: 未找到 plyra-pty，请重新安装 Plyra");
             self.terminal.error = Some(winc_i18n::t!("terminal-helper-missing").into());
             return;
         };

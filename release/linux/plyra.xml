@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Plyra's project file type, installed to /usr/share/mime/packages so that file managers open
+     .plyra-project files with Plyra (plyra.desktop lists the type) and show its document icon,
+     installed as hicolor/scalable/mimetypes/application-x-plyra-project.svg. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-plyra-project">
+    <comment>Plyra project</comment>
+    <comment xml:lang="zh_CN">Plyra 项目</comment>
+    <sub-class-of type="application/json"/>
+    <icon name="application-x-plyra-project"/>
+    <glob pattern="*.plyra-project"/>
+  </mime-type>
+</mime-info>

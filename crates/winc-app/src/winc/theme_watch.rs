@@ -82,7 +82,7 @@ impl ThemeWatcher {
                             &mut watched,
                             RecursiveMode::NonRecursive,
                         ) {
-                            eprintln!("winc: {error}");
+                            eprintln!("plyra: {error}");
                         }
                         let started = Instant::now();
                         let loaded = Box::new(Themes::load(Some(&dir)));
@@ -97,7 +97,7 @@ impl ThemeWatcher {
                     Ok(())
                 };
                 if let Err(error) = watch() {
-                    eprintln!("winc: {error}");
+                    eprintln!("plyra: {error}");
                 }
             })?;
         Ok(Self {
@@ -183,7 +183,7 @@ impl Winc {
         {
             match ThemeWatcher::start(dir, proxy) {
                 Ok(watcher) => self.theme_watcher = Some(watcher),
-                Err(error) => eprintln!("winc: {error}"),
+                Err(error) => eprintln!("plyra: {error}"),
             }
         }
     }
@@ -224,7 +224,7 @@ impl Winc {
         problems.dedup();
         if self.theme_problems != problems {
             for problem in &problems {
-                eprintln!("winc: {problem}");
+                eprintln!("plyra: {problem}");
             }
             if !problems.is_empty() && !self.windows.is_empty() {
                 let target = self

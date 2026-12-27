@@ -1,7 +1,7 @@
 //! 应用内更新：运行时加载应用包里的 Sparkle，检查更新交给它，由它显示更新窗口、下载和替换应用。
 //!
 //! 主程序不链接 Sparkle：从 `Contents/Frameworks/Sparkle.framework` 加载；没有框架（例如
-//! `cargo run`）、`Info.plist` 里没有更新通道（`WincUpdateFeeds`）时不启用。检查由应用自己安排
+//! `cargo run`）、`Info.plist` 里没有更新通道（`PlyraUpdateFeeds`）时不启用。检查由应用自己安排
 //! （启动后 [`FIRST_CHECK`] 秒、之后每 [`CHECK_INTERVAL`] 秒）；后台检查找到新版本时不显示窗口，
 //! 由 `found` 在状态栏上提示。
 
@@ -282,9 +282,9 @@ unsafe fn is_appcast(data: *mut AnyObject, response: *mut AnyObject) -> bool {
     }
 }
 
-/// 读 `Info.plist` 里的更新通道（`WincUpdateFeeds`）；没有这一项时返回 `None`。
+/// 读 `Info.plist` 里的更新通道（`PlyraUpdateFeeds`）；没有这一项时返回 `None`。
 fn feeds() -> Option<Vec<String>> {
-    let key = ns_string("WincUpdateFeeds")?;
+    let key = ns_string("PlyraUpdateFeeds")?;
     // SAFETY: `mainBundle`、`objectForInfoDictionaryKey:`、`count`、`objectAtIndex:` 是公开 API；
     // 取出的数组和字符串由主程序包持有，调用期间有效。先确认是 NSArray、元素是 NSString。
     unsafe {

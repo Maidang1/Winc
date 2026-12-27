@@ -150,8 +150,8 @@ type OpenHandler = Box<dyn Fn(Vec<Target>) + Send + Sync>;
 static OPEN_HANDLER: OnceLock<OpenHandler> = OnceLock::new();
 
 /// 文件或目录拖到程序坞的图标上、在文件管理器里用「打开方式 → winc」或「服务 → 在 Winc 中
-/// 打开」打开，或打开 `winc://file/…` 链接时，以要打开的目标调用 `open`
-/// （`application:openURLs:`、`openInWinc:userData:error:`）；winc 还没运行时，系统先启动它再交来。
+/// 打开」打开，或打开 `plyra://file/…` 链接时，以要打开的目标调用 `open`
+/// （`application:openURLs:`、`openInPlyra:userData:error:`）；winc 还没运行时，系统先启动它再交来。
 ///
 /// 必须在 `winit` 建好事件循环（已设置应用委托）之后、开始运行之前调用：启动时交来的那一批在
 /// `applicationDidFinishLaunching:` 之前就到了。只有第一次调用生效。
@@ -169,7 +169,7 @@ pub fn on_open_files(open: impl Fn(Vec<Target>) + Send + Sync + 'static) {
 }
 
 /// 实现 `- (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls`：系统交来
-/// 要打开的文件和 `winc://` 链接（见 [`crate::cli::link`]），其他网址跳过。
+/// 要打开的文件和 `plyra://` 链接（见 [`crate::cli::link`]），其他网址跳过。
 extern "C-unwind" fn open_urls(
     _this: *mut AnyObject,
     _cmd: Sel,
@@ -198,7 +198,7 @@ fn whole(path: PathBuf) -> Target {
     Target::path(path)
 }
 
-/// 取出 NSURL 数组中的文件和 `winc://` 链接，跳过其他网址。
+/// 取出 NSURL 数组中的文件和 `plyra://` 链接，跳过其他网址。
 ///
 /// # Safety
 ///
@@ -242,7 +242,7 @@ unsafe fn file_paths(urls: &AnyObject) -> Vec<PathBuf> {
     }
 }
 
-/// 实现 `- (void)openInWinc:(NSPasteboard *)pasteboard userData:(NSString *)userData
+/// 实现 `- (void)openInPlyra:(NSPasteboard *)pasteboard userData:(NSString *)userData
 /// error:(NSString **)error`：访达「服务」菜单中的「在 Winc 中打开」（声明见 `Info.plist` 的
 /// `NSServices`）。
 ///
@@ -298,7 +298,7 @@ unsafe fn service_paths(pasteboard: &AnyObject) -> Vec<PathBuf> {
 type OpenService =
     extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject, *mut *mut AnyObject);
 
-/// 给 `class` 添加 `openInWinc:userData:error:` 方法，返回是否添加成功；类已有该方法时不做
+/// 给 `class` 添加 `openInPlyra:userData:error:` 方法，返回是否添加成功；类已有该方法时不做
 /// 任何事并返回 `false`。
 fn add_open_service(class: &AnyClass, imp: OpenService) -> bool {
     // SAFETY: `OpenService` 与 `Imp` 都是函数指针，大小相同，`transmute` 成立。类型编码
@@ -307,7 +307,7 @@ fn add_open_service(class: &AnyClass, imp: OpenService) -> bool {
     // 不会读错参数。
     unsafe {
         let imp = std::mem::transmute::<OpenService, Imp>(imp);
-        add_raw_method(class, sel!(openInWinc:userData:error:), imp, c"v@:@@^@")
+        add_raw_method(class, sel!(openInPlyra:userData:error:), imp, c"v@:@@^@")
     }
 }
 
@@ -630,7 +630,7 @@ unsafe fn localize_app_menu(app_menu: &AnyObject) {
         let name = name
             .as_ref()
             .and_then(|s| rust_string(s))
-            .filter(|n| !n.eq_ignore_ascii_case("winc"))
+            .filter(|n| !n.eq_ignore_ascii_case("plyra"))
             .unwrap_or_else(|| winc_layout::PRODUCT_NAME.to_owned());
         let services: *mut AnyObject = msg_send![shared, servicesMenu];
         let count: isize = msg_send![app_menu, numberOfItems];
