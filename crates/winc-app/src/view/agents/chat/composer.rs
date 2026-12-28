@@ -7,8 +7,8 @@ use winc_i18n::t;
 use super::{Paint, arrow, button, draw_notice, raised};
 use crate::app::agents::chat::composer::PopupKind;
 use crate::app::agents::chat::controls::{
-    PermTone, compact_supported, context_percent, effort_bars, effort_label, model_command,
-    permission_label, permission_tone,
+    PermTone, compact_supported, context_percent, effort_bars, effort_label, permission_label,
+    permission_tone,
 };
 use crate::app::agents::chat::{ChatPart, ChatView};
 use crate::app::{App, Focus};
@@ -678,11 +678,11 @@ fn draw_toolbar(
         model_text.push('…');
     }
     let model_w = frame.measure(small, &model_text).ceil() + 26.0;
-    if (raw_model.is_some() || model_command(agent).is_some()) && x + 4.0 + model_w <= right {
+    if (raw_model.is_some() || view.can_select_model(agent)) && x + 4.0 + model_w <= right {
         x += 4.0;
         let rect = Rect::new(x, cy, model_w, CTRL_H);
         let hovered = !busy
-            && model_command(agent).is_some()
+            && view.can_select_model(agent)
             && button(app, rect, paint.target(ChatPart::ModelMenu))
             || view
                 .picker
@@ -693,7 +693,7 @@ fn draw_toolbar(
         }
         let color = if hovered { p.text } else { p.text_muted };
         let end = ui_text_small(frame, app, rect.x + 8.0, rect, &model_text, color, card);
-        if !busy && model_command(agent).is_some() {
+        if !busy && view.can_select_model(agent) {
             icons::chevron(
                 frame,
                 (end + 8.0, rect.y + rect.h / 2.0),
@@ -721,7 +721,9 @@ fn draw_toolbar(
         let eff_w = 18.0 + frame.measure(small, label).ceil() + 22.0;
         if x + eff_w <= right {
             let rect = Rect::new(x, cy, eff_w, CTRL_H);
-            let hovered = !busy && button(app, rect, paint.target(ChatPart::EffortMenu))
+            let hovered = !busy
+                && !view.catalog.switching()
+                && button(app, rect, paint.target(ChatPart::EffortMenu))
                 || view
                     .picker
                     .as_ref()

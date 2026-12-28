@@ -43,7 +43,7 @@ pub(crate) fn compact_supported(agent: ChatAgent) -> bool {
 }
 
 /// 思考强度在工具栏和菜单上的短文字。
-pub(crate) fn effort_label(effort: &str) -> &'static str {
+pub(crate) fn effort_label(effort: &str) -> &str {
     match effort.to_ascii_lowercase().as_str() {
         "off" | "none" => t!("agents-chat-effort-off"),
         "low" => t!("agents-chat-effort-low"),
@@ -55,7 +55,7 @@ pub(crate) fn effort_label(effort: &str) -> &'static str {
         "ultra" => t!("agents-chat-effort-ultra"),
         "minimal" => t!("agents-chat-effort-minimal"),
         "auto" => t!("agents-chat-effort-auto"),
-        _ => t!("agents-chat-effort-medium"),
+        _ => effort,
     }
 }
 

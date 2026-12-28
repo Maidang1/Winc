@@ -413,6 +413,7 @@ pub(crate) struct ChatView {
     /// 正在读取的会话文件；后台读取期间为 `None`。
     source: Option<Source>,
     draft: draft::Draft,
+    remote_drafts: remote::Drafts,
     relocate: bool,
     // 读取任务随视图释放。别的会话读盘、定位进程时不阻塞当前会话。
     job: Option<Receiver<Loaded>>,
@@ -478,6 +479,7 @@ impl Default for ChatView {
             copied: None,
             source: None,
             draft: draft::Draft::default(),
+            remote_drafts: Default::default(),
             relocate: false,
             job: None,
             next: None,
@@ -486,6 +488,14 @@ impl Default for ChatView {
 }
 
 impl ChatView {
+    fn bind_chat_session_id(&mut self, agent: ChatAgent, id: Option<String>) {
+        // 首条消息使新会话有了 ID，未绑定时的空目录和在途响应都不能阻塞本次加载。
+        if agent == ChatAgent::OpenCode && self.session_id.is_none() && id.is_some() {
+            self.catalog = Default::default();
+        }
+        self.session_id = id;
+    }
+
     pub(crate) fn attached(&self) -> bool {
         self.target.is_some()
     }
@@ -1269,13 +1279,21 @@ impl App {
         {
             previous.located = Instant::now() - LOCATE;
         }
+        let previous = (!winc_agent::tree::is_local(&address) && view.target == Some(process))
+            .then(|| (view.session_id.clone(), view.rows.clone()));
         let earlier = std::mem::take(&mut view.request_earlier);
         let busy = working || !view.outgoing.is_empty() || view.has_running_background();
         let (tx, rx) = mpsc::channel();
         let proxy = self.link.proxy.clone();
         winc_editor::background::spawn_blocking(move || {
             if !winc_agent::tree::is_local(&address) {
-                let _ = tx.send(remote::load(hc.as_deref(), address, process, &front));
+                let _ = tx.send(remote::load(
+                    hc.as_deref(),
+                    address,
+                    process,
+                    &front,
+                    previous.as_ref(),
+                ));
             } else if let Some(places) = Places::current() {
                 let mut result = load(address, source, process, &front, &places, earlier);
                 if let Some(source) = &mut result.source
@@ -1323,6 +1341,7 @@ impl App {
             && view.cites.is_empty()
             && view.saving_images == 0
             && view.outgoing.is_empty()
+            && !view.remote_drafts.has_parked()
         {
             chat.views.remove(&address);
         } else {
@@ -1333,6 +1352,7 @@ impl App {
                 cites: std::mem::take(&mut view.cites),
                 next_cite_id: view.next_cite_id,
                 draft: std::mem::take(&mut view.draft),
+                remote_drafts: std::mem::take(&mut view.remote_drafts),
                 composer_token: view.composer_token.clone(),
                 expanded: view.expanded,
                 saving_images: view.saving_images,
@@ -1401,21 +1421,14 @@ impl App {
             let same_session = view.target == target && view.session_id == session_id;
             if same_session
                 && !winc_agent::tree::is_local(&loaded.address)
-                && let Some(rows) = loaded.rows.as_mut()
+                && let Some(rows) = loaded.rows.as_ref()
+                && rows.len() == view.rows.len()
+                && rows
+                    .iter()
+                    .zip(&view.rows)
+                    .all(|(a, b)| Arc::ptr_eq(&a.item, &b.item))
             {
-                for (new, old) in rows.iter_mut().zip(&view.rows) {
-                    if new.item == old.item {
-                        *new = old.clone();
-                    }
-                }
-                if rows.len() == view.rows.len()
-                    && rows
-                        .iter()
-                        .zip(&view.rows)
-                        .all(|(a, b)| Arc::ptr_eq(&a.item, &b.item))
-                {
-                    loaded.rows = None;
-                }
+                loaded.rows = None;
             }
             let changed_session = view.session_id.is_some()
                 && (view.session_id != session_id
@@ -1443,7 +1456,9 @@ impl App {
                 view.children = Default::default();
             }
             // 先把旧队列还给原草稿，再切换草稿归属。暂时定位失败时仍保留原身份，禁止发送。
-            if let Some((root, key)) = binding {
+            if !winc_agent::tree::is_local(&loaded.address) {
+                view.bind_remote_draft(target, session_id.as_deref());
+            } else if let Some((root, key)) = binding {
                 view.bind_draft(
                     &root,
                     key,
@@ -1458,7 +1473,7 @@ impl App {
                 .source
                 .as_ref()
                 .map(|s| s.transcript.session().path.clone());
-            view.session_id = session_id;
+            view.bind_chat_session_id(loaded.process.agent, session_id);
             let context = loaded
                 .source
                 .as_ref()
@@ -1581,7 +1596,7 @@ impl App {
         let Some(view) = self.agents.chat.views.get(address) else {
             return false;
         };
-        if view.permissions.dialog.is_some() {
+        if view.permissions.dialog.is_some() || view.catalog.switching() {
             return false;
         }
         let name = self.chat_agent_label(address);
@@ -1843,12 +1858,17 @@ impl App {
         let Some(view) = self.agents.chat.views.get(address) else {
             return;
         };
-        if (view.outgoing.iter()).any(|out| {
-            matches!(
-                out.stage,
-                Stage::Sending(_) | Stage::Snapshot(_) | Stage::Stopping(_) | Stage::Settling(_)
-            )
-        }) {
+        if view.catalog.switching()
+            || (view.outgoing.iter()).any(|out| {
+                matches!(
+                    out.stage,
+                    Stage::Sending(_)
+                        | Stage::Snapshot(_)
+                        | Stage::Stopping(_)
+                        | Stage::Settling(_)
+                )
+            })
+        {
             return;
         }
         let Some(at) = (view.outgoing.iter()).position(|out| {

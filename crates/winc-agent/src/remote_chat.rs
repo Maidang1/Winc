@@ -80,7 +80,7 @@ fn safe_text(text: &str) -> bool {
 
 /// 远端响应中不包含可用于本地 I/O 的会话定位信息。
 pub enum Snapshot {
-    /// 只读 JSONL 尾部。
+    /// 只读 JSONL 或 OpenCode 数据库快照。
     Conversation(Vec<Arc<ChatItem>>, TranscriptMeta, String),
     /// 无法精确定位时只显示终端的纯文本。
     Screen(String),
@@ -137,7 +137,7 @@ with path.open('rb') as f:
 "#;
 
 // 同时限制慢链路和异常输出。超时只终止本机 hc 子进程，绝不 kill 目标终端。
-fn run(command: &mut Command, seconds: u64, limit: u64) -> Option<String> {
+pub(crate) fn run(command: &mut Command, seconds: u64, limit: u64) -> Option<String> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -168,6 +168,28 @@ fn run(command: &mut Command, seconds: u64, limit: u64) -> Option<String> {
 
 fn parse(agent: ChatAgent, raw: &str) -> Option<Snapshot> {
     let (tag, raw) = raw.split_once('\n')?;
+    if agent == ChatAgent::OpenCode {
+        let sid = tag.strip_prefix("hc-opencode ")?;
+        if !crate::transcript::catalog::opencode::shared_session(sid, &[]) {
+            return None;
+        }
+        let mut transcript = Transcript::new(Session {
+            agent,
+            id: sid.to_owned(),
+            path: Default::default(),
+        });
+        for line in raw.lines() {
+            transcript.read_remote_opencode(&Json::parse(line)?)?;
+        }
+        let items = transcript.items();
+        return (!items.is_empty()).then(|| {
+            Snapshot::Conversation(
+                items[items.len().saturating_sub(600)..].to_vec(),
+                transcript.meta().clone(),
+                sid.to_owned(),
+            )
+        });
+    }
     let id = tag.strip_prefix("hc-session ")?;
     let (device, inode) = id.split_once('-')?;
     device.parse::<u64>().ok()?;
@@ -196,8 +218,12 @@ fn parse(agent: ChatAgent, raw: &str) -> Option<Snapshot> {
 #[must_use]
 pub fn read(hc: &Path, address: &str, agent: ChatAgent, pid: Option<u32>) -> Option<Snapshot> {
     let host = machine(address)?;
-    if agent != ChatAgent::OpenCode
-        && let Some(pid) = pid.filter(|pid| *pid != 0)
+    let query = if agent == ChatAgent::OpenCode {
+        include_str!("remote_opencode.py")
+    } else {
+        QUERY
+    };
+    if let Some(pid) = pid.filter(|pid| *pid != 0)
         && let Some(raw) = run(
             Command::new(hc).args([
                 "exec",
@@ -211,7 +237,7 @@ pub fn read(hc: &Path, address: &str, agent: ChatAgent, pid: Option<u32>) -> Opt
                 "-B",
                 "-S",
                 "-c",
-                QUERY,
+                query,
                 agent.programs()[0],
                 &pid.to_string(),
             ]),
@@ -408,4 +434,77 @@ esac
     std::fs::remove_file(hc).unwrap();
     std::fs::remove_file(local).unwrap();
     std::fs::remove_dir(root).unwrap();
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn opencode_v1_v2_snapshots_require_an_explicit_matching_session() {
+    // Run the actual remote script against synthetic /proc and SQLite fixtures only.
+    let script = include_str!("remote_opencode.py")
+        .split_once("if __name__")
+        .unwrap()
+        .0
+        .to_owned()
+        + r#"
+import tempfile
+from contextlib import redirect_stdout
+from io import StringIO
+with tempfile.TemporaryDirectory() as td:
+    proc = Path(td).resolve()
+    (proc / "cwd").mkdir()
+    cmd = proc / "cmdline"
+    db = proc / "opencode.db"
+    con = sqlite3.connect(db)
+    for table in ("session","session_v2"):
+        con.execute("CREATE TABLE " + table + "(id,directory,parent_id,time_archived)")
+        con.execute("INSERT INTO "+table+" VALUES(?,?,NULL,NULL)",("ses_1" if table=="session" else "ses_2",str(proc / "cwd")))
+    con.executescript("""
+        CREATE TABLE session_message(id,session_id,seq,type,data);
+        INSERT INTO session_message VALUES('a','ses_2',1,'user','{"text":"hello"}');
+        INSERT INTO session_message VALUES('b','ses_2',2,'assistant','{"modelID":"x","content":[{"type":"reasoning","text":"plan"},{"type":"text","text":"yes"}]}');
+        INSERT INTO session_message VALUES('c','ses_other',3,'user','{"text":"unrelated"}');
+        CREATE TABLE message(id,session_id,time_created,data);
+        CREATE TABLE part(id,message_id,data);
+        INSERT INTO message VALUES('v1','ses_1',1,'{"role":"user"}');
+        INSERT INTO part VALUES(1,'v1','{"type":"text","text":"legacy"}');
+        INSERT INTO part VALUES(2,'v1','{"type":"text","text":"hidden","synthetic":true}');
+    """)
+    for args in ([], ["--session=ses_2","--fork"], ["--fork", "-s", "ses_1"], ["-s","ses_missing"], ["-s","ses_2","--standalone"], ["--session=ses_2","-s","ses_1"]):
+        cmd.write_bytes(("\0".join(["opencode"]+args)+"\0").encode())
+        sink=StringIO()
+        with redirect_stdout(sink): snapshot(proc,db)
+        assert not sink.getvalue()
+    cmd.write_bytes(b"opencode\0-s\0ses_1\0")
+    sink=StringIO()
+    with redirect_stdout(sink): snapshot(proc,db)
+    assert 'legacy' in sink.getvalue() and 'hidden' not in sink.getvalue()
+    cmd.write_bytes(b"opencode\0--session=ses_2\0")
+    snapshot(proc,db)
+"#;
+    let output = Command::new("python3")
+        .args(["-I", "-B", "-S", "-c", &script])
+        .output();
+    if output
+        .as_ref()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return;
+    }
+    let output = output.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let raw = String::from_utf8(output.stdout).unwrap();
+    let Some(Snapshot::Conversation(items, meta, id)) = parse(ChatAgent::OpenCode, &raw) else {
+        panic!("not a conversation")
+    };
+    assert_eq!(id, "ses_2");
+    assert_eq!(meta.model.as_deref(), Some("x"));
+    assert_eq!(items.len(), 3);
+    assert_eq!(*items[0], ChatItem::User("hello".into()));
+    assert_eq!(*items[1], ChatItem::Thinking("plan".into()));
+    assert_eq!(*items[2], ChatItem::Assistant("yes".into()));
+    assert!(parse(ChatAgent::OpenCode, &raw.replace("ses_2", "../x")).is_none());
 }

@@ -1,5 +1,6 @@
 //! 从本地配置解析各 Agent 的模型目录。目录可能包含几 MB 的提示词，只保留选择器需要的字段。
 mod local;
+pub mod opencode;
 use super::process::Procs;
 pub use local::{claude_aliases, models, valid_id};
 use std::collections::HashSet;

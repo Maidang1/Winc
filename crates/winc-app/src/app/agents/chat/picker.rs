@@ -5,7 +5,11 @@ use super::{
 };
 use winc_agent::transcript::{
     ChatAgent,
-    catalog::{self, Model, valid_id},
+    catalog::{
+        self, Model,
+        opencode::{self, Selection},
+        valid_id,
+    },
 };
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -36,6 +40,7 @@ pub(crate) enum Action {
     Jump(std::sync::Arc<winc_agent::transcript::ChatItem>),
     Earlier,
     Command(String),
+    OpenCode(Selection),
     Current,
     Rewind,
     Draft(String),
@@ -125,7 +130,12 @@ impl Picker {
     }
 }
 
-type CatalogData = (Vec<Model>, Vec<String>, super::commands::Commands);
+type CatalogData = (
+    Vec<Model>,
+    Vec<String>,
+    super::commands::Commands,
+    Option<Selection>,
+);
 
 #[derive(Default)]
 pub(crate) struct Catalog {
@@ -133,6 +143,8 @@ pub(crate) struct Catalog {
     pub(super) mentions: Vec<String>,
     pub(super) commands: super::commands::Commands,
     pending: Option<Receiver<CatalogData>>,
+    selected: Option<Selection>,
+    switching: Option<Receiver<Option<Selection>>>,
     loaded_at: Option<std::time::Instant>,
     agent: Option<ChatAgent>,
     requested_at: Option<std::time::Instant>,
@@ -188,8 +200,12 @@ impl Catalog {
         true
     }
 
+    pub(crate) fn switching(&self) -> bool {
+        self.switching.is_some()
+    }
+
     pub(crate) fn model_pending(&self) -> bool {
-        self.requested_model.is_some()
+        self.switching() || self.requested_model.is_some()
     }
 
     pub(crate) fn effort_pending(&self) -> bool {
@@ -253,7 +269,17 @@ impl ChatView {
         }
     }
 
+    pub(crate) fn can_select_model(&self, agent: ChatAgent) -> bool {
+        controls::model_command(agent).is_some()
+            || (agent == ChatAgent::OpenCode
+                && self.catalog.selected.is_some()
+                && !self.catalog.switching())
+    }
+
     pub(crate) fn selected_model(&self) -> Option<&str> {
+        if let Some(choice) = &self.catalog.selected {
+            return Some(&choice.model);
+        }
         self.catalog
             .requested_model
             .as_ref()
@@ -262,6 +288,9 @@ impl ChatView {
     }
 
     pub(crate) fn selected_effort(&self) -> Option<&str> {
+        if let Some(choice) = &self.catalog.selected {
+            return choice.variant.as_deref();
+        }
         if let Some((_, level)) = &self.catalog.requested_effort {
             return Some(level);
         }
@@ -309,7 +338,10 @@ impl ChatView {
 
     pub(crate) fn has_efforts(&self, agent: ChatAgent) -> bool {
         match agent {
-            ChatAgent::OpenCode => false,
+            ChatAgent::OpenCode => {
+                self.catalog.selected.is_some()
+                    && self.current_model().is_some_and(|m| !m.efforts.is_empty())
+            }
             ChatAgent::Codex => self.selected_model().is_some_and(valid_id),
             ChatAgent::Antigravity => self
                 .current_model()
@@ -319,6 +351,51 @@ impl ChatView {
     }
 
     fn model_rows(&self, agent: ChatAgent, kind: Kind) -> Vec<Entry> {
+        if agent == ChatAgent::OpenCode {
+            let Some(current) = &self.catalog.selected else {
+                return vec![];
+            };
+            if kind == Kind::Effort {
+                let Some(model) = self.current_model().filter(|m| !m.efforts.is_empty()) else {
+                    return vec![];
+                };
+                return std::iter::once(None)
+                    .chain(model.efforts.iter().cloned().map(Some))
+                    .map(|variant| {
+                        let next = Selection {
+                            model: current.model.clone(),
+                            variant: variant.clone(),
+                        };
+                        let label = variant.as_deref().map_or_else(
+                            || winc_i18n::t!("agents-chat-effort-default"),
+                            controls::effort_label,
+                        );
+                        let mut entry = Entry::new(label, Action::OpenCode(next));
+                        entry.checked = current.variant == variant;
+                        entry.id = variant.unwrap_or_default();
+                        entry
+                    })
+                    .collect();
+            }
+            return self
+                .catalog
+                .models
+                .iter()
+                .map(|m| {
+                    let variant = current.variant.clone().filter(|v| m.efforts.contains(v));
+                    let mut entry = Entry::new(
+                        &m.label,
+                        Action::OpenCode(Selection {
+                            model: m.id.clone(),
+                            variant,
+                        }),
+                    );
+                    entry.id = m.id.clone();
+                    entry.checked = m.id == current.model;
+                    entry
+                })
+                .collect();
+        }
         let Some(prefix) = controls::model_command(agent) else {
             return vec![];
         };
@@ -399,10 +476,26 @@ impl ChatView {
     }
 
     pub(super) fn receive_catalog(&mut self) -> bool {
+        if let Some(rx) = &self.catalog.switching {
+            let result = match rx.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Disconnected) => None,
+                Err(TryRecvError::Empty) => return false,
+            };
+            self.catalog.switching = None;
+            if let Some(choice) = result {
+                self.catalog.selected = Some(choice);
+            } else {
+                self.note = Some(winc_i18n::t!("agents-chat-opencode-switch-failed").to_owned());
+                self.catalog.loaded_at = None;
+                self.next = None;
+            }
+            return true;
+        }
         let Some(rx) = &self.catalog.pending else {
             return false;
         };
-        let (models, mentions, commands) = match rx.try_recv() {
+        let (models, mentions, commands, selection) = match rx.try_recv() {
             Ok(list) => list,
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => Default::default(),
@@ -419,7 +512,10 @@ impl ChatView {
         self.catalog.mentions = mentions;
         self.catalog.pending = None;
         self.catalog.loaded_at = Some(std::time::Instant::now());
-        if self.catalog.models == models
+        let same_selection = self.catalog.selected == selection;
+        self.catalog.selected = selection;
+        if same_selection
+            && self.catalog.models == models
             && !self
                 .picker
                 .as_ref()
@@ -448,6 +544,60 @@ impl ChatView {
 }
 
 impl App {
+    fn shared_opencode(&self, address: &str) -> Option<String> {
+        let view = self.agents.chat.views.get(address)?;
+        let id = view.session_id.as_deref()?;
+        let hub = self.agents_hub();
+        let hub = hub.borrow();
+        let term = hub.registry().get(address)?;
+        let fg = term.foreground.as_ref()?;
+        (winc_agent::tree::is_local(address)
+            && fg.pid.is_some()
+            && view.target.is_some()
+            && super::ChatProcess::of(term) == view.target
+            && opencode::shared_session(id, &fg.argv))
+        .then(|| id.to_owned())
+    }
+
+    fn switch_opencode(&mut self, address: &str, next: Selection) {
+        if self.chat_busy(address) || !self.chat_can_send(address) {
+            return;
+        }
+        let Some(id) = self.shared_opencode(address) else {
+            return;
+        };
+        let Some(dir) = self.chat_cwd(address) else {
+            return;
+        };
+        let Some(proxy) = self.link.proxy.clone() else {
+            return;
+        };
+        let view = self.agents.chat.views.get_mut(address).unwrap();
+        let Some(old) = view.catalog.selected.clone() else {
+            return;
+        };
+        if view.catalog.switching()
+            || view
+                .outgoing
+                .iter()
+                .any(|o| !matches!(o.stage, super::Stage::Sent(_)))
+            || !view.catalog.models.iter().any(|m| {
+                m.id == next.model && next.variant.as_ref().is_none_or(|v| m.efforts.contains(v))
+            })
+        {
+            return;
+        }
+        // 丢弃选择器打开时启动的刷新，不能让旧请求盖掉写后回读。
+        view.catalog.pending = None;
+        let (tx, rx) = mpsc::channel();
+        view.catalog.switching = Some(rx);
+        view.note = None;
+        winc_editor::background::spawn_blocking(move || {
+            let _ = tx.send(opencode::switch(&dir, &id, &old, &next));
+            let _ = proxy.send_event(UserEvent::Agents);
+        });
+    }
+
     pub(super) fn load_chat_catalog(&mut self, address: &str, refresh: bool) {
         if !winc_agent::tree::is_local(address) {
             return;
@@ -461,9 +611,12 @@ impl App {
         if agent == ChatAgent::Antigravity && !refresh {
             return;
         }
-        if view.catalog.pending.is_some()
-            || view.catalog.loaded_at.is_some_and(|at| {
-                !refresh || (agent == ChatAgent::Antigravity && at.elapsed().as_secs() < 30)
+        if view.catalog.switching()
+            || view.catalog.pending.is_some()
+            || view.catalog.loaded_at.is_some_and(|at| match agent {
+                ChatAgent::OpenCode => !refresh && at.elapsed().as_secs() < 60,
+                ChatAgent::Antigravity => at.elapsed().as_secs() < 30,
+                _ => !refresh,
             })
         {
             return;
@@ -473,6 +626,11 @@ impl App {
         };
         let cwd = self.chat_cwd(address);
         let session = view.session_path();
+        let oc_session = if agent == ChatAgent::OpenCode {
+            self.shared_opencode(address)
+        } else {
+            None
+        };
         let pid = self.chat_process(address).and_then(|t| t.pid);
         let (tx, rx) = mpsc::channel();
         let catalog = &mut self.agents.chat.views.get_mut(address).unwrap().catalog;
@@ -480,10 +638,24 @@ impl App {
         catalog.pending = Some(rx);
         winc_editor::background::spawn_blocking(move || {
             let mentions = composer::mention_names(agent, cwd.as_deref(), session.as_deref());
+            let (models, selection) = if agent == ChatAgent::OpenCode {
+                oc_session
+                    .as_deref()
+                    .zip(cwd.as_deref())
+                    .and_then(|(id, dir)| opencode::load(dir, id))
+                    .map(|(m, c)| (m, Some(c)))
+                    .unwrap_or_default()
+            } else {
+                (
+                    catalog::models(agent, session.as_deref(), pid, cwd.as_deref()),
+                    None,
+                )
+            };
             let _ = tx.send((
-                catalog::models(agent, session.as_deref(), pid, cwd.as_deref()),
+                models,
                 mentions,
                 super::commands::discover(agent, cwd.as_deref(), session.as_deref()),
+                selection,
             ));
             let _ = proxy.send_event(UserEvent::Agents);
         });
@@ -498,7 +670,13 @@ impl App {
             return;
         };
         if matches!(kind, Kind::Model | Kind::Effort)
-            && (self.chat_busy(address) || controls::model_command(agent).is_none())
+            && (self.chat_busy(address)
+                || !self
+                    .agents
+                    .chat
+                    .views
+                    .get(address)
+                    .is_some_and(|v| v.can_select_model(agent)))
         {
             return;
         }
@@ -555,6 +733,7 @@ impl App {
         }
         match row.action {
             Action::Archive(action) => self.choose_agent_history(address, action),
+            Action::OpenCode(choice) => self.switch_opencode(address, choice),
             Action::Command(cmd) => {
                 self.send_chat_command(address, &cmd);
             }
@@ -760,5 +939,72 @@ mod tests {
         assert!(view.catalog.observe_context(Some(200)));
         assert_eq!(view.selected_model(), Some("old"));
         assert!(!view.catalog.effort_pending());
+    }
+}
+
+#[cfg(test)]
+mod opencode_tests {
+    use super::*;
+
+    #[test]
+    fn first_opencode_session_discards_unbound_catalog_once() {
+        let mut view = ChatView::default();
+        let (tx, rx) = mpsc::channel();
+        view.catalog.pending = Some(rx);
+        view.catalog.loaded_at = Some(std::time::Instant::now());
+        view.bind_chat_session_id(ChatAgent::OpenCode, Some("ses_1".into()));
+        assert!(view.catalog.pending.is_none() && view.catalog.loaded_at.is_none());
+        assert!(tx.send(Default::default()).is_err());
+        view.catalog.selected = Some(Selection {
+            model: "p/m".into(),
+            variant: None,
+        });
+        view.bind_chat_session_id(ChatAgent::OpenCode, Some("ses_1".into()));
+        assert_eq!(view.selected_model(), Some("p/m"));
+    }
+
+    #[test]
+    fn choices_are_session_bound_and_use_only_the_models_variants() {
+        let agent = ChatAgent::OpenCode;
+        let mut v = ChatView::default();
+        v.catalog.agent = Some(agent);
+        assert!(!v.can_select_model(agent));
+        assert!(v.model_rows(agent, Kind::Model).is_empty());
+        v.catalog.models = ["a", "b", "c"]
+            .into_iter()
+            .map(|id| Model {
+                id: format!("p/{id}"),
+                label: id.into(),
+                description: String::new(),
+                efforts: if id == "c" {
+                    vec![]
+                } else {
+                    vec!["low".into(), "turbo".into()]
+                },
+                default_effort: None,
+            })
+            .collect();
+        v.catalog.selected = Some(Selection {
+            model: "p/a".into(),
+            variant: Some("turbo".into()),
+        });
+        assert!(v.can_select_model(agent));
+        let rows = v.model_rows(agent, Kind::Model);
+        assert!(rows[0].checked);
+        assert!(
+            matches!(&rows[1].action,Action::OpenCode(s) if s.variant.as_deref()==Some("turbo"))
+        );
+        assert!(matches!(&rows[2].action,Action::OpenCode(s) if s.variant.is_none()));
+        let levels = v.model_rows(agent, Kind::Effort);
+        assert_eq!(levels.len(), 3);
+        assert!(levels[2].checked);
+        assert!(matches!(&levels[0].action,Action::OpenCode(s) if s.variant.is_none()));
+        let (tx, rx) = mpsc::channel();
+        v.catalog.switching = Some(rx);
+        assert!(!v.can_select_model(agent));
+        tx.send(None).unwrap();
+        assert!(v.receive_catalog());
+        assert!(v.note.is_some());
+        assert_eq!(v.selected_model(), Some("p/a"));
     }
 }
