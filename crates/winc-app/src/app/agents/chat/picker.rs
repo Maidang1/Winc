@@ -947,6 +947,23 @@ mod opencode_tests {
     use super::*;
 
     #[test]
+    fn first_opencode_session_discards_unbound_catalog_once() {
+        let mut view = ChatView::default();
+        let (tx, rx) = mpsc::channel();
+        view.catalog.pending = Some(rx);
+        view.catalog.loaded_at = Some(std::time::Instant::now());
+        view.bind_chat_session_id(ChatAgent::OpenCode, Some("ses_1".into()));
+        assert!(view.catalog.pending.is_none() && view.catalog.loaded_at.is_none());
+        assert!(tx.send(Default::default()).is_err());
+        view.catalog.selected = Some(Selection {
+            model: "p/m".into(),
+            variant: None,
+        });
+        view.bind_chat_session_id(ChatAgent::OpenCode, Some("ses_1".into()));
+        assert_eq!(view.selected_model(), Some("p/m"));
+    }
+
+    #[test]
     fn choices_are_session_bound_and_use_only_the_models_variants() {
         let agent = ChatAgent::OpenCode;
         let mut v = ChatView::default();

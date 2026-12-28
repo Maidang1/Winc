@@ -486,6 +486,14 @@ impl Default for ChatView {
 }
 
 impl ChatView {
+    fn bind_chat_session_id(&mut self, agent: ChatAgent, id: Option<String>) {
+        // 首条消息使新会话有了 ID，未绑定时的空目录和在途响应都不能阻塞本次加载。
+        if agent == ChatAgent::OpenCode && self.session_id.is_none() && id.is_some() {
+            self.catalog = Default::default();
+        }
+        self.session_id = id;
+    }
+
     pub(crate) fn attached(&self) -> bool {
         self.target.is_some()
     }
@@ -1459,7 +1467,7 @@ impl App {
                 .source
                 .as_ref()
                 .map(|s| s.transcript.session().path.clone());
-            view.session_id = session_id;
+            view.bind_chat_session_id(loaded.process.agent, session_id);
             let context = loaded
                 .source
                 .as_ref()
