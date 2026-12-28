@@ -132,15 +132,8 @@ fn pushing_another_branch_pushes_that_branch() {
     );
     git_in(&root, &["switch", "-q", "main"]);
     git_in(&root, &["commit", "-q", "--allow-empty", "-m", "on main"]);
-    let rev = |dir: &Path, name: &str| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["rev-parse", "--verify", "-q", name])
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    };
+    let rev = |name: &str| git_out(&root, &["rev-parse", "--verify", "-q", name]);
+    let remote_rev = |name: &str| bare_git(&remote, &["rev-parse", "--verify", "-q", name]);
     let push = |app: &mut App, name: &str| {
         app.git_refresh();
         let index = (app.git.branches.iter())
@@ -168,7 +161,7 @@ fn pushing_another_branch_pushes_that_branch() {
             .any(|(part, _)| *part == DialogPart::NewWindow)
     );
     press_alert(&mut app, 0);
-    assert_eq!(rev(&remote, "refs/heads/feature"), rev(&root, "feature"));
+    assert_eq!(remote_rev("refs/heads/feature"), rev("feature"));
 
     push(&mut app, "fresh");
     let dialog = app.overlays.form_dialog.as_ref().unwrap();
@@ -179,8 +172,8 @@ fn pushing_another_branch_pushes_that_branch() {
     assert_eq!(form.direction, publish);
     assert_eq!(form.target, "fresh");
     press_alert(&mut app, 0);
-    assert_eq!(rev(&remote, "refs/heads/fresh"), rev(&root, "fresh"));
-    assert_eq!(rev(&root, "fresh@{upstream}"), rev(&root, "fresh"));
+    assert_eq!(remote_rev("refs/heads/fresh"), rev("fresh"));
+    assert_eq!(rev("fresh@{upstream}"), rev("fresh"));
     let _ = std::fs::remove_dir_all(&remote);
     let _ = std::fs::remove_dir_all(&root);
 }

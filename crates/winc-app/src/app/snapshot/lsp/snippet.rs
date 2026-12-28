@@ -191,6 +191,10 @@ fn completion_filter_starts_at_the_item_edit_range() {
     );
     for (name, item, typed, then) in [("dot", dot, ".", Some("l")), ("dash", dash, "v-i", None)] {
         let (mut app, dir, _) = fixture(&format!("lsp-filter-{name}"), &item, None);
+        // attached 只保证已发出 didOpen。等测试服务器处理完打开事件，再计时请求补全。
+        wait_for(&mut app, |app| {
+            app.editor.active().unwrap().lsp_diagnostics(0..2).count() == 2
+        });
         app.jump_to(0, 0, 0);
         app.run(Command::Insert(typed.into()));
         app.show_lsp_completion();

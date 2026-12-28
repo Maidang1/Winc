@@ -312,10 +312,10 @@ fn build_repo(dir: &Path) -> bool {
         return false;
     }
     // 仓库自己的配置：winc 提交时不依赖本机的全局身份和签名设置。直接写入配置文件，每个仓库
-    // 少启动三次 git 进程。
+    // 少启动四次 git 进程。
     let config = dir.join(".git/config");
     let mut text = std::fs::read_to_string(&config).unwrap_or_default();
-    text.push_str("[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n");
+    text.push_str("[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n");
     if std::fs::write(&config, text).is_err() {
         return false;
     }
@@ -402,13 +402,29 @@ fn press_alert(app: &mut App, button: usize) {
 
 /// 在测试仓库 `dir` 中运行 `git` 命令，失败时 panic。
 pub(super) fn git_in(dir: &Path, args: &[&str]) {
-    let ok = Command::new(git_program())
-        .arg("-C")
-        .arg(dir)
+    git_out(dir, args);
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    checked_git(Command::new(git_program()).arg("-C").arg(dir), args)
+}
+
+// safe.bareRepository=explicit 时，不能用 -C 让 Git 自行发现裸仓库。
+fn bare_git(dir: &Path, args: &[&str]) -> String {
+    checked_git(Command::new(git_program()).arg("--git-dir").arg(dir), args)
+}
+
+fn checked_git(command: &mut Command, args: &[&str]) -> String {
+    let output = command
         .args(args)
         .output()
-        .is_ok_and(|o| o.status.success());
-    assert!(ok, "git {args:?}");
+        .unwrap_or_else(|err| panic!("git {args:?}: {err}"));
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 /// 创建测试仓库、打开工作区并开启 Git 模块；git 不可用时返回 `None`（测试跳过）。

@@ -286,20 +286,6 @@ fn multi_repo_push_only_pushes_checked_repositories() {
     let remotes = dir.join("_remotes");
     std::fs::create_dir_all(&remotes).unwrap();
 
-    let git_out = |path: &Path, args: &[&str]| {
-        String::from_utf8(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(path)
-                .args(args)
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .unwrap()
-        .trim()
-        .to_owned()
-    };
     let setup = |name: &str| -> Option<(PathBuf, PathBuf, String)> {
         let repo = repo_at(&dir.join(name))?;
         let bare = remotes.join(format!("{name}.git"));
@@ -325,7 +311,7 @@ fn multi_repo_push_only_pushes_checked_repositories() {
         git_in(repo, &["add", file]);
         git_in(repo, &["commit", "-m", msg]);
     }
-    let backend_remote_before = git_out(&backend_bare, &["rev-parse", &backend_ref]);
+    let backend_remote_before = bare_git(&backend_bare, &["rev-parse", &backend_ref]);
 
     let Some(mut app) = open_shallow(&dir) else {
         return;
@@ -364,10 +350,10 @@ fn multi_repo_push_only_pushes_checked_repositories() {
 
     assert_eq!(
         git_out(&frontend, &["rev-parse", "HEAD"]),
-        git_out(&frontend_bare, &["rev-parse", &frontend_ref])
+        bare_git(&frontend_bare, &["rev-parse", &frontend_ref])
     );
     assert_eq!(
-        git_out(&backend_bare, &["rev-parse", &backend_ref]),
+        bare_git(&backend_bare, &["rev-parse", &backend_ref]),
         backend_remote_before
     );
 

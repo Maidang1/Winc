@@ -27,21 +27,32 @@ pub(super) fn remote_test() -> RwLockReadGuard<'static, ()> {
 
 /// 在本进程内启动服务端并登记为到 `name` 的连接：该目标的虚拟路径指向本机的同名路径。
 pub(super) fn loopback(name: &str) -> winc_backend::Target {
+    loopback_with_env(name, Vec::new())
+}
+
+pub(super) fn loopback_with_env(
+    name: &str,
+    env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+) -> winc_backend::Target {
     // 对端在本进程内，没有服务进程的程序可以运行：搜索、列出文件改在对端的线程上进行。
     for (name, run) in winc_search::host::COMMANDS {
         remote::register_builtin(name, run);
     }
     let target = winc_backend::Target::new(name).unwrap();
-    remote::register(target.clone(), loopback_connection());
+    remote::register(target.clone(), connection_with_env(env));
     target
 }
 
 /// 在进程内用管道连接到服务端，供需要自行登记连接的测试使用。
 pub(super) fn loopback_connection() -> remote::Connection {
+    connection_with_env(Vec::new())
+}
+
+fn connection_with_env(env: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> remote::Connection {
     let (requests, to_server) = std::io::pipe().unwrap();
     let (replies, from_server) = std::io::pipe().unwrap();
     std::thread::spawn(move || {
-        let _ = remote::serve(requests, from_server);
+        let _ = remote::serve_with_env(requests, from_server, &env);
     });
     remote::Connection::over(replies, to_server).unwrap()
 }

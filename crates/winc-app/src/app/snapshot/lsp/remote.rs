@@ -3,7 +3,7 @@
 use std::os::unix::ffi::OsStrExt;
 
 use super::*;
-use crate::app::snapshot::remote::{loopback, remote_test};
+use crate::app::snapshot::remote::{loopback_with_env, remote_test};
 
 /// 远端项目的服务器经连接运行：初始化声明文件监视，文档以远端路径的 URI 打开，诊断回到
 /// 远端的文档，编辑经保持打开的标准输入送达。
@@ -14,7 +14,14 @@ fn servers_for_a_remote_project_run_over_the_connection() {
     let script = dir.join("fake-ls");
     let trace = dir.join("messages.jsonl");
     winc_backend::testing::write_script(&script, SERVER);
-    let target = loopback("app-lsp-remote");
+    // 仍经远端连接查询登录环境，避免本机的交互式启动脚本占用 LSP 握手时限。
+    let target = loopback_with_env(
+        "app-lsp-remote",
+        vec![
+            ("SHELL".into(), "/bin/sh".into()),
+            ("HOME".into(), dir.as_os_str().to_owned()),
+        ],
+    );
     let root = winc_backend::virtual_path(&target, dir.as_os_str().as_bytes());
     let file = root.join("short.rs");
     let uri = winc_lsp::file_uri(&dir.join("short.rs")).unwrap();

@@ -22,7 +22,7 @@ fn a_deleted_upstream_keeps_its_commits_and_its_remote() {
     app.run_action(Action::ShowCommit);
     git_in(&root, &["commit", "-q", "--allow-empty", "-m", "two"]);
     git_in(&root, &["push", "-q", "z-origin", "main"]);
-    git_in(&wanted, &["update-ref", "-d", "refs/heads/main"]);
+    bare_git(&wanted, &["update-ref", "-d", "refs/heads/main"]);
     git_in(&root, &["update-ref", "-d", "refs/remotes/z-origin/main"]);
     app.git_refresh();
     paint(&mut app);
@@ -43,12 +43,18 @@ fn a_deleted_upstream_keeps_its_commits_and_its_remote() {
     app.press_commit(CommitTarget::Sync);
     press_alert(&mut app, 0);
     let remote_has = |dir: &Path| {
-        Command::new("git")
-            .arg("-C")
+        let output = Command::new(git_program())
+            .arg("--git-dir")
             .arg(dir)
             .args(["rev-parse", "--verify", "--quiet", "refs/heads/main"])
             .output()
-            .is_ok_and(|o| o.status.success())
+            .unwrap();
+        assert!(
+            matches!(output.status.code(), Some(0 | 1)),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.status.success()
     };
     assert!(remote_has(&wanted));
     assert!(!remote_has(&first));

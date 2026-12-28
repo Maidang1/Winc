@@ -259,7 +259,20 @@ impl Job {
 /// # Errors
 ///
 /// 读取、写入失败，或收到不合协议的帧时返回对应的 `io::Error`。
-pub fn serve(mut input: impl Read, output: impl Write + Send + 'static) -> io::Result<()> {
+pub fn serve(input: impl Read, output: impl Write + Send + 'static) -> io::Result<()> {
+    serve_with_env(input, output, &[])
+}
+
+/// 回环测试可为此连接的子进程单独指定基础环境，不修改测试进程的环境。
+///
+/// # Errors
+///
+/// 读写错误及协议错误与 [`serve`] 相同。
+pub fn serve_with_env(
+    mut input: impl Read,
+    output: impl Write + Send + 'static,
+    env: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> io::Result<()> {
     let output: Output = Arc::new(Replies {
         writer: Mutex::new(Box::new(output)),
         waiting: Mutex::new(0),
@@ -379,7 +392,7 @@ pub fn serve(mut input: impl Read, output: impl Write + Send + 'static) -> io::R
                 Ok(())
             }
             kind::EXEC | kind::FILE => {
-                start(frame, &output, &running, deadline, None);
+                start(frame, &output, &running, deadline, None, env);
                 Ok(())
             }
             kind::CONNECT => {
@@ -431,7 +444,7 @@ pub fn serve(mut input: impl Read, output: impl Write + Send + 'static) -> io::R
                 Some(transfer::EndUpload::AlreadyReplied) => Ok(()),
                 Some(transfer::EndUpload::Failed(error)) => reply(&output, frame.id, Err(error)),
                 Some(transfer::EndUpload::Ready(upload)) if checked => {
-                    start(frame, &output, &running, deadline, Some(upload));
+                    start(frame, &output, &running, deadline, Some(upload), env);
                     Ok(())
                 }
                 None if checked => {
@@ -502,7 +515,9 @@ fn start(
     running: &Running,
     deadline: Option<Instant>,
     upload: Option<Upload>,
+    env: &[(std::ffi::OsString, std::ffi::OsString)],
 ) {
+    let env = env.to_vec();
     let (sender, receiver) = mpsc::channel();
     let job = Arc::new(Job {
         deadline,
@@ -521,7 +536,7 @@ fn start(
         } else if frame.kind == kind::FILE || upload.is_some() {
             transfer::run(&frame, &job, &output, upload)
         } else {
-            exec(&frame, &job, &output)
+            exec(&frame, &job, &output, env)
         };
         // 还在等答复的输入请求不会再有答复：置关闭并丢弃发送端，阻止后续并发插入永久阻塞。
         {
@@ -930,7 +945,12 @@ pub fn set_askpass_display(command: &mut Command) {
 
 /// 运行 `frame` 请求的命令：输出分段写到 `output`，结束时返回退出码；`job` 被要求结束时
 /// 强制结束命令并返回 [`io::ErrorKind::Interrupted`]。
-fn exec(frame: &Frame, job: &Arc<Job>, output: &Output) -> io::Result<Vec<u8>> {
+fn exec(
+    frame: &Frame,
+    job: &Arc<Job>,
+    output: &Output,
+    base_env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+) -> io::Result<Vec<u8>> {
     let cancelled = &job.cancelled;
     let mut input = Reader::new(&frame.payload);
     let text = |bytes: &[u8]| -> io::Result<()> {
@@ -985,7 +1005,7 @@ fn exec(frame: &Frame, job: &Arc<Job>, output: &Output) -> io::Result<Vec<u8>> {
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    command.args(args).envs(env);
+    command.args(args).envs(base_env).envs(env);
     let stdin = input.bytes()?.to_vec();
     let ask = input.u8()? != 0;
     let paced = input.u8()? != 0;
