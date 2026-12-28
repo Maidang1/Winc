@@ -311,6 +311,27 @@ impl App {
         else {
             return false;
         };
+        // 同一会话并排显示对话与终端时，关闭当前一侧只撤掉当前窗格里的这份视图，保留同一 PTY。
+        if self
+            .editor
+            .panes
+            .others
+            .iter()
+            .any(|p| p.tabs.contains(&session))
+        {
+            if let Some(index) = self.editor.index_of(session) {
+                self.editor.close(index);
+                self.drop_empty_pane();
+                self.forget_closed_panes();
+                self.set_focus(crate::app::Focus::Editor);
+                self.activate_editor_terminal();
+                self.settle_focus();
+                self.relayout();
+                self.sync_terminal();
+                self.request_redraw();
+            }
+            return true;
+        }
         // 多会话时只撤下当前会话。最后一个会话沿用切回最近文件的行为。
         if self
             .editor

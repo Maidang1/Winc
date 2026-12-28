@@ -509,14 +509,16 @@ impl App {
             .enumerate()
             .find_map(|(at, group)| {
                 let document = group.editor.filter(|_| group.shown)?;
-                // 显示成对话的会话不接收终端的鼠标操作。
-                if self.chat_address(document).is_some() {
-                    return None;
-                }
                 self.editor_terminal_pane(document)
                     .filter(|pane| {
+                        // 显示成对话的窗格不接收终端的鼠标操作；同会话并排时仅终端窗格接收。
+                        if self.chat_address_in(document, pane.id).is_some() {
+                            return false;
+                        }
                         // 会话两侧的留白也算在终端上：点在那里同样得到焦点。
-                        let area = if focused_doc == Some(document) {
+                        let area = if pane.id == self.editor.panes.focused
+                            && focused_doc == Some(document)
+                        {
                             self.layout.editor
                         } else {
                             pane.editor
