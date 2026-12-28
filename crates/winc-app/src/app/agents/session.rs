@@ -320,6 +320,8 @@ impl App {
             .any(|p| p.tabs.contains(&session))
         {
             if let Some(index) = self.editor.index_of(session) {
+                let pane = self.editor.panes.focused;
+                self.agents.chat.pane_modes.remove(&(pane, session));
                 self.editor.close(index);
                 self.drop_empty_pane();
                 self.forget_closed_panes();

@@ -455,7 +455,7 @@ impl App {
         self.agents
             .chat
             .pane_modes
-            .retain(|pane, _| alive.contains(pane));
+            .retain(|&(pane, doc), _| alive.contains(&pane) && self.editor.document(doc).is_some());
         self.panes.parked.retain(|p| alive.contains(&p.id));
         for pane in &mut self.panes.parked {
             if let Some(id) = pane.bar.preview

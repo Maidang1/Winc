@@ -79,13 +79,13 @@ impl App {
         // 先聚焦会话所在窗格，将其固定为对话视图，再向右拆分出同一文档的终端窗格。
         self.focus_editor_terminal_document(doc_id);
         let chat_pane = self.editor.panes.focused;
-        self.agents.chat.pane_modes.insert(chat_pane, true);
+        self.agents.chat.pane_modes.insert((chat_pane, doc_id), true);
         self.split_editor(Axis::Row);
         let term_pane = self.editor.panes.focused;
         if term_pane == chat_pane {
             return;
         }
-        self.agents.chat.pane_modes.insert(term_pane, false);
+        self.agents.chat.pane_modes.insert((term_pane, doc_id), false);
         if let Some(index) = self.editor.index_of(doc_id) {
             self.activate_tab(index);
         }
@@ -432,11 +432,32 @@ mod tests {
         let after_w = app.editor_terminal_card(doc_id).w;
         assert!((after_w - before_w).abs() > 10.0);
 
-        // 5. View switching still works in the focused pane.
-        app.choose_agent_view("t1", false);
-        assert!(app.chat_address_in(doc_id, chat_pane).is_none());
-        app.choose_agent_view("t1", true);
-        assert!(app.chat_address_in(doc_id, chat_pane).is_some());
+        // 5. View switching via toggle_agent_chat works on the first call from the terminal side,
+        //    and does not leak to another session opened in the same pane.
+        app.focus_pane(term_pane);
+        assert!(app.chat_address_in(doc_id, term_pane).is_none());
+        app.toggle_agent_chat();
+        assert!(app.chat_address_in(doc_id, term_pane).is_some());
+        app.toggle_agent_chat();
+        assert!(app.chat_address_in(doc_id, term_pane).is_none());
+
+        // Another session in term_pane must not inherit t1's terminal override.
+        app.state.agents.prefer_terminal = false;
+        app.agents.chat.modes.insert("t2".into(), true);
+        let doc2 = app.editor.new_terminal("t2");
+        let doc2 = app.editor.documents[doc2].id;
+        let at = app.ensure_terminal_panel_group();
+        let mut tab = TermTab::new(2, app.terminal_size());
+        tab.agent = Some("t2".into());
+        app.with_terminal_group(at, |app| app.terminal.tabs.push(tab));
+        app.terminal.groups[at].editor = Some(doc2);
+        assert!(app.chat_address_in(doc2, term_pane).is_some());
+        app.close_editor_terminal_session(doc2);
+        app.detach_terminal_editor_document(doc2);
+        app.focus_pane(term_pane);
+        if let Some(idx) = app.editor.index_of(doc_id) {
+            app.activate_tab(idx);
+        }
 
         // 6. Closing the terminal side keeps the chat side and the same PTY alive.
         app.focus_pane(term_pane);
@@ -465,5 +486,6 @@ mod tests {
         app.close_editor_terminal_session(doc_id);
         app.detach_terminal_editor_document(doc_id);
         assert!(app.find_agent_document("t1").is_none());
+        assert!(app.agents.chat.pane_modes.is_empty());
     }
 }
