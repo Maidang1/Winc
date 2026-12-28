@@ -3142,6 +3142,49 @@ fn chat_markdown_narrow_wide_table_never_overflows() {
 }
 
 #[test]
+fn chat_markdown_rich_narrow_preserves_copy_selection_and_unicode() {
+    let raw_code = "fn run() {\n    let who = \"👨‍👩‍👧‍👦中文cafe\u{0301}\";\n    let s = \"alpha_beta_gamma_delta_epsilon_zeta\";\n}";
+    let assistant = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"说明文字带 `inline_code` 与 [链接](https://example.com)。\\n\\n- 一级\\n  - 二级\\n    - 三级\\n\\n> 引用说明\\n>\\n> ```rust\\n> fn quoted() {}\\n> ```\\n\\n| ID | OK | 模块 | 耗时 | 备注 |\\n| --- | --- | --- | --- | --- |\\n| 1 | yes | `markdown` | 5ms | 窄屏中文与长标识符混排 |\\n\\n```rust\\nfn run() {\\n    let who = \\\"👨‍👩‍👧‍👦中文cafe\\u0301\\\";\\n    let s = \\\"alpha_beta_gamma_delta_epsilon_zeta\\\";\\n}\\n```\"}]}}";
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    app.frame.renderer = Some(offscreen(&app, (420., 640.), SCALE));
+    app.relayout();
+    let other = tempfile::tempdir().unwrap();
+    write_claude_session(other.path(), 4242, &[assistant]);
+    app.load_chat_for_test("t66", 4242, &[other.path().to_path_buf()]);
+    app.scroll_chat(false, -100_000.0);
+    paint(&mut app);
+
+    let view = app.shown_chat_view().unwrap();
+    let col_w = (app.layout.editor.w - 32.0).max(0.0);
+    let key = std::sync::Arc::as_ptr(&view.rows[0].item) as usize;
+    let layout = &view.layouts[&key];
+    assert!(
+        layout.width <= col_w + 0.5,
+        "layout width {} exceeded column {}",
+        layout.width,
+        col_w
+    );
+    assert_eq!(layout.codes.len(), 2);
+    assert_eq!(layout.codes[1].1, raw_code);
+    let plain = layout.plain_text();
+    assert!(plain.contains("👨‍👩‍👧‍👦中文cafe\u{0301}"));
+    assert!(plain.contains("窄屏中文与长标识符混排"));
+    assert!(!plain.contains("•"));
+    assert!(!plain.contains("◦"));
+    assert!(!plain.contains("▪"));
+    let start = plain.find("👨‍👩‍👧‍👦").unwrap();
+    assert!(!layout.selection_rects(start..start + "👨‍👩‍👧‍👦".len()).is_empty());
+
+    // 点击第二个代码块的复制按钮应原样复制原始代码（不含行号与标题）。
+    app.scroll_chat(false, 100_000.0);
+    paint(&mut app);
+    press_chat_part(&mut app, |p| matches!(p, ChatPart::CopyCode(0, 1)));
+    assert_eq!(app.clipboard_text().as_deref(), Some(raw_code));
+}
+
+#[test]
 fn chat_background_tasks_render_and_do_not_block_sending() {
     use winc_agent::transcript::{BackgroundTask, BackgroundTaskState, Task, TaskStatus};
     for dark in [false, true] {
