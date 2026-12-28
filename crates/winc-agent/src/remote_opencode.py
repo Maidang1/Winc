@@ -17,7 +17,7 @@ def snapshot(proc, db):
     ids = []
     for i, arg in enumerate(args[1:], 1):
         flag, sep, value = arg.partition("=")
-        if flag in ("--server", "--standalone", "--", "--prompt"):
+        if flag in ("--fork", "--server", "--standalone", "--", "--prompt"):
             return
         if flag in ("--session", "-s"):
             ids.append(value if sep else args[i + 1])

@@ -469,7 +469,7 @@ with tempfile.TemporaryDirectory() as td:
         INSERT INTO part VALUES(1,'v1','{"type":"text","text":"legacy"}');
         INSERT INTO part VALUES(2,'v1','{"type":"text","text":"hidden","synthetic":true}');
     """)
-    for args in ([], ["-s","ses_missing"], ["-s","ses_2","--standalone"], ["--session=ses_2","-s","ses_1"]):
+    for args in ([], ["--session=ses_2","--fork"], ["--fork", "-s", "ses_1"], ["-s","ses_missing"], ["-s","ses_2","--standalone"], ["--session=ses_2","-s","ses_1"]):
         cmd.write_bytes(("\0".join(["opencode"]+args)+"\0").encode())
         sink=StringIO()
         with redirect_stdout(sink): snapshot(proc,db)

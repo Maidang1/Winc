@@ -23,7 +23,8 @@ pub fn shared_session(id: &str, args: &[String]) -> bool {
     id.strip_prefix("ses_").is_some_and(|v| {
         !v.is_empty() && v.len() <= 128 && v.bytes().all(|c| c.is_ascii_alphanumeric())
     }) && !args.iter().any(|a| {
-        matches!(a.as_str(), "--standalone" | "--server")
+        matches!(a.as_str(), "--fork" | "--standalone" | "--server")
+            || a.starts_with("--fork=")
             || a.starts_with("--server=")
             || a.starts_with("--standalone=")
     })
@@ -190,7 +191,7 @@ mod tests {
         assert!(version_two("opencode v2.0.29"));
         assert!(!version_two("1.2.3"));
         assert!(!shared_session("ses_../x", &[]));
-        for flag in ["--server", "--server=x", "--standalone"] {
+        for flag in ["--fork", "--server", "--server=x", "--standalone"] {
             assert!(!shared_session("ses_A1", &[flag.to_owned()]));
         }
     }

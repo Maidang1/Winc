@@ -11,6 +11,69 @@ use winc_i18n::t;
 
 use super::{App, ChatProcess, Loaded, Phase, Row, Stage, UserEvent};
 
+// 地址由 ChatView 隔离。Screen 只属于当前进程，读失败不改变上次确认的身份。
+type Owner = (ChatProcess, Option<String>);
+
+#[derive(Default)]
+pub(super) struct Drafts {
+    active: Option<Owner>,
+    parked: Vec<(Owner, RemoteDraft)>,
+}
+
+impl Drafts {
+    pub(super) fn has_parked(&self) -> bool {
+        !self.parked.is_empty()
+    }
+}
+
+struct RemoteDraft {
+    field: super::TextField,
+    attachments: Vec<super::ChatAttachment>,
+    cites: Vec<super::ChatCite>,
+    expanded: bool,
+}
+
+impl super::ChatView {
+    pub(super) fn bind_remote_draft(&mut self, target: Option<ChatProcess>, session: Option<&str>) {
+        let Some(process) = target else { return };
+        let next = (process, session.map(str::to_owned));
+        if self.remote_drafts.active.as_ref() == Some(&next) {
+            return;
+        }
+        if let Some(old) = self.remote_drafts.active.replace(next.clone()) {
+            // 读失败期间可能有迟到的发送。先归还旧身份，再清理异步附件与编辑状态。
+            self.restore_unsent(true);
+            if !self.field.text().is_empty()
+                || !self.attachments.is_empty()
+                || !self.cites.is_empty()
+            {
+                self.remote_drafts.parked.push((
+                    old,
+                    RemoteDraft {
+                        field: std::mem::replace(&mut self.field, super::TextField::multiline()),
+                        attachments: std::mem::take(&mut self.attachments),
+                        cites: std::mem::take(&mut self.cites),
+                        expanded: self.expanded,
+                    },
+                ));
+            }
+            self.unbind_draft();
+        }
+        if let Some(i) = self
+            .remote_drafts
+            .parked
+            .iter()
+            .position(|(owner, _)| owner == &next)
+        {
+            let (_, saved) = self.remote_drafts.parked.swap_remove(i);
+            self.field = saved.field;
+            self.attachments = saved.attachments;
+            self.cites = saved.cites;
+            self.expanded = saved.expanded;
+        }
+    }
+}
+
 fn row(item: Arc<ChatItem>) -> Row {
     let doc = match item.as_ref() {
         ChatItem::Assistant(text) => Some(Arc::new(winc_preview::markdown::parse(text))),
@@ -268,4 +331,50 @@ fn snapshot_reuses_only_unchanged_rows() {
         new[0].doc.as_ref().unwrap()
     ));
     assert!(!Arc::ptr_eq(&old[1].item, &new[1].item));
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+    use winc_agent::transcript::ChatAgent;
+    fn process() -> Option<ChatProcess> {
+        Some(ChatProcess {
+            agent: ChatAgent::OpenCode,
+            created_ms: 1,
+            pid: Some(123),
+        })
+    }
+
+    #[test]
+    fn remote_failure_then_other_session_does_not_inherit_draft() {
+        let mut v = super::super::ChatView::default();
+        v.bind_remote_draft(process(), Some("ses_A"));
+        v.field.set_text("A 草稿");
+        v.bind_remote_draft(None, None);
+        v.bind_remote_draft(process(), Some("ses_B"));
+        assert!(v.field.text().is_empty());
+        v.field.set_text("B 草稿");
+        v.bind_remote_draft(process(), Some("ses_A"));
+        assert_eq!(v.field.text(), "A 草稿");
+        v.bind_remote_draft(process(), Some("ses_B"));
+        assert_eq!(v.field.text(), "B 草稿");
+    }
+    #[test]
+    fn remote_screen_and_structured_drafts_restore_independently() {
+        let mut v = super::super::ChatView::default();
+        v.bind_remote_draft(process(), Some("ses_A"));
+        v.field.set_text("A 草稿");
+        v.expanded = true;
+        let token = v.composer_token.clone();
+        v.bind_remote_draft(process(), None);
+        assert!(v.field.text().is_empty());
+        assert!(!Arc::ptr_eq(&token, &v.composer_token));
+        assert!(v.remote_drafts.has_parked());
+        v.field.set_text("Screen 草稿");
+        v.bind_remote_draft(process(), Some("ses_A"));
+        assert_eq!(v.field.text(), "A 草稿");
+        assert!(v.expanded);
+        v.bind_remote_draft(process(), None);
+        assert_eq!(v.field.text(), "Screen 草稿");
+    }
 }

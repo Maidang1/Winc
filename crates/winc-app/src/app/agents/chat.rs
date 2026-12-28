@@ -413,6 +413,7 @@ pub(crate) struct ChatView {
     /// 正在读取的会话文件；后台读取期间为 `None`。
     source: Option<Source>,
     draft: draft::Draft,
+    remote_drafts: remote::Drafts,
     relocate: bool,
     // 读取任务随视图释放。别的会话读盘、定位进程时不阻塞当前会话。
     job: Option<Receiver<Loaded>>,
@@ -478,6 +479,7 @@ impl Default for ChatView {
             copied: None,
             source: None,
             draft: draft::Draft::default(),
+            remote_drafts: Default::default(),
             relocate: false,
             job: None,
             next: None,
@@ -1339,6 +1341,7 @@ impl App {
             && view.cites.is_empty()
             && view.saving_images == 0
             && view.outgoing.is_empty()
+            && !view.remote_drafts.has_parked()
         {
             chat.views.remove(&address);
         } else {
@@ -1349,6 +1352,7 @@ impl App {
                 cites: std::mem::take(&mut view.cites),
                 next_cite_id: view.next_cite_id,
                 draft: std::mem::take(&mut view.draft),
+                remote_drafts: std::mem::take(&mut view.remote_drafts),
                 composer_token: view.composer_token.clone(),
                 expanded: view.expanded,
                 saving_images: view.saving_images,
@@ -1452,7 +1456,9 @@ impl App {
                 view.children = Default::default();
             }
             // 先把旧队列还给原草稿，再切换草稿归属。暂时定位失败时仍保留原身份，禁止发送。
-            if let Some((root, key)) = binding {
+            if !winc_agent::tree::is_local(&loaded.address) {
+                view.bind_remote_draft(target, session_id.as_deref());
+            } else if let Some((root, key)) = binding {
                 view.bind_draft(
                     &root,
                     key,
