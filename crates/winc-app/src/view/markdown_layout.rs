@@ -213,10 +213,16 @@ impl MdTextMap {
     /// 返回包含 `byte` 的视觉行所覆盖的全部字节范围。
     fn line_range(&self, byte: usize) -> Range<usize> {
         let byte = clamp_char_boundary(&self.plain, byte);
+        // 优先半开区间 `[start, end)`，避免折行首字节恰好等于上一行 `end` 时误选上一行。
         let run = self
             .runs
             .iter()
-            .find(|r| r.bytes.start <= byte && byte <= r.bytes.end);
+            .find(|r| r.bytes.start <= byte && byte < r.bytes.end)
+            .or_else(|| {
+                self.runs
+                    .iter()
+                    .find(|r| r.bytes.start <= byte && byte <= r.bytes.end)
+            });
         let Some(run) = run else {
             return byte..byte;
         };
@@ -1302,55 +1308,80 @@ fn wrap_measured(
             (start_c, end_c) = (from_c + lead_chars, to_c);
             w = if rest.is_empty() { 0.0 } else { piece_w };
         }
-        // 单个词或长 URL 超过行宽：二分前缀和并按字素边界拆分。
+        // 单个词或长 URL 超过行宽：二分前缀和拆分；在循环外一次判断是否为纯 ASCII 以避免每行重扫余串。
+        let ascii_token = w > width && text[start..end].bytes().all(|b| b < 0x80 && b != b'\r');
         while w > width {
-            let slice = &text[start..end];
-            let mut g_iter = slice.grapheme_indices(true);
-            let Some((_, first_g)) = g_iter.next() else {
-                break;
-            };
-            if g_iter.next().is_none() {
-                break;
-            }
-            let first_end = start + first_g.len();
-            let first_end_c = start_c
-                + if first_g.len() == 1 {
-                    1
-                } else {
-                    first_g.chars().count()
+            let (first_end, first_end_c, mut head, mut head_c) = if ascii_token {
+                if end - start <= 1 {
+                    break;
+                }
+                let first_end = start + 1;
+                let first_end_c = start_c + 1;
+                let limit = prefix[start_c] + width;
+                let fit = prefix[start_c..=end_c]
+                    .partition_point(|&p| p <= limit)
+                    .saturating_sub(1);
+                if fit == 0 {
+                    lines.push((start..first_end, start_c..first_end_c));
+                    start = first_end;
+                    start_c = first_end_c;
+                    w = (prefix[end_c] - prefix[start_c]).max(0.0);
+                    continue;
+                }
+                let head_c = (start_c + fit).min(end_c);
+                let head = (start + (head_c - start_c)).min(end);
+                (first_end, first_end_c, head, head_c)
+            } else {
+                let slice = &text[start..end];
+                let mut g_iter = slice.grapheme_indices(true);
+                let Some((_, first_g)) = g_iter.next() else {
+                    break;
                 };
-            let limit = prefix[start_c] + width;
-            let fit = prefix[start_c..=end_c]
-                .partition_point(|&p| p <= limit)
-                .saturating_sub(1);
-            if fit == 0 {
-                lines.push((start..first_end, start_c..first_end_c));
-                start = first_end;
-                start_c = first_end_c;
-                w = (prefix[end_c] - prefix[start_c]).max(0.0);
-                continue;
-            }
-            let mut head_c = (start_c + fit).min(end_c);
-            let mut head = measured.char_byte_at(text.len(), head_c).min(end);
-            if head < end && !is_grapheme_boundary(slice, head - start) {
-                head = prev_grapheme_boundary(slice, head - start)
-                    .map_or(first_end, |rel| start + rel);
-                head_c = start_c + text[start..head].chars().count();
-            }
+                if g_iter.next().is_none() {
+                    break;
+                }
+                let first_end = start + first_g.len();
+                let first_end_c = start_c
+                    + if first_g.len() == 1 {
+                        1
+                    } else {
+                        first_g.chars().count()
+                    };
+                let limit = prefix[start_c] + width;
+                let fit = prefix[start_c..=end_c]
+                    .partition_point(|&p| p <= limit)
+                    .saturating_sub(1);
+                if fit == 0 {
+                    lines.push((start..first_end, start_c..first_end_c));
+                    start = first_end;
+                    start_c = first_end_c;
+                    w = (prefix[end_c] - prefix[start_c]).max(0.0);
+                    continue;
+                }
+                let mut head_c = (start_c + fit).min(end_c);
+                let mut head = measured.char_byte_at(text.len(), head_c).min(end);
+                if head < end && !is_grapheme_boundary(slice, head - start) {
+                    head = prev_grapheme_boundary(slice, head - start)
+                        .map_or(first_end, |rel| start + rel);
+                    head_c = start_c + text[start..head].chars().count();
+                }
+                (first_end, first_end_c, head, head_c)
+            };
             if head <= start {
                 head = first_end;
                 head_c = first_end_c;
             }
-            if head < end && slice.is_ascii() {
+            if head < end && ascii_token {
                 let min_delim_w = width * 0.45;
                 let mut i = head;
                 while i > start {
+                    let cand_c = start_c + (i - start);
+                    if prefix[cand_c] - prefix[start_c] < min_delim_w {
+                        break;
+                    }
                     if is_break_delim(text.as_bytes()[i - 1]) {
-                        let cand_c = start_c + (i - start);
-                        if prefix[cand_c] - prefix[start_c] >= min_delim_w {
-                            head = i;
-                            head_c = cand_c;
-                        }
+                        head = i;
+                        head_c = cand_c;
                         break;
                     }
                     i -= 1;
@@ -3561,5 +3592,127 @@ mod tests {
                 assert!(layout.hit_test(room * 0.5, layout.height * 0.5).is_some());
             }
         });
+    }
+
+    #[test]
+    fn line_range_at_wrapped_line_start_selects_current_line() {
+        // 构造紧邻折行：l0 = 0..10, l1 = 10..20, l2 = 21..26 + 26..31。
+        let mut map = MdTextMap {
+            plain: "0123456789abcdefghij\nhelloWORLD".to_owned(),
+            ..MdTextMap::default()
+        };
+        let push_unit = |map: &mut MdTextMap, bytes: Range<usize>, y: f32, x0: f32, line_id: usize| {
+            let stop_start = map.x_stops.len();
+            let mut x = x0;
+            map.x_stops.push((bytes.start, x));
+            for b in bytes.clone() {
+                x += 8.0;
+                map.x_stops.push((b + 1, x));
+            }
+            let stop_end = map.x_stops.len();
+            map.runs.push(MdHitRun {
+                rect: Rect::new(x0, y, x - x0, 20.0),
+                bytes,
+                stops: stop_start..stop_end,
+                line_id,
+            });
+        };
+        let l0 = map.begin_line();
+        push_unit(&mut map, 0..10, 0.0, 0.0, l0);
+        let l1 = map.begin_line();
+        push_unit(&mut map, 10..20, 22.0, 0.0, l1);
+        let l2 = map.begin_line();
+        push_unit(&mut map, 21..26, 44.0, 0.0, l2);
+        push_unit(&mut map, 26..31, 44.0, 40.0, l2);
+
+        assert_eq!(map.line_range(0), 0..10);
+        assert_eq!(map.line_range(9), 0..10);
+        assert_eq!(map.line_range(10), 10..20);
+        assert_eq!(map.line_range(20), 10..20);
+        assert_eq!(map.line_range(21), 21..31);
+        assert_eq!(map.line_range(26), 21..31);
+        assert_eq!(map.line_range(31), 21..31);
+
+        // 真实排版：长无空格 URL 折行后，点击第二行首字符附近三击须选中第二行。
+        let url = format!("https://example.com/{}", "a".repeat(120));
+        let doc = winc_preview::markdown::parse(&url);
+        with_test_frame(|app, frame| {
+            let plain_l = layout_plain(app, frame, 160.0, &url);
+            let doc_l = layout_document(app, frame, 160.0, &doc, Look::Chat);
+            for (label, layout) in [("plain", &plain_l), ("doc", &doc_l)] {
+                assert!(layout.text_map.runs.len() >= 2, "{label}: expected wrapped URL");
+                let r0 = &layout.text_map.runs[0];
+                let r1 = &layout.text_map.runs[1];
+                assert_eq!(r1.bytes.start, r0.bytes.end, "{label}: runs should be contiguous");
+                let hit = layout
+                    .hit_test(r1.rect.x + 0.25, r1.rect.y + r1.rect.h * 0.5)
+                    .expect("hit on wrapped line start");
+                let selected = layout.line_range(hit);
+                assert_eq!(
+                    selected.start, r1.bytes.start,
+                    "{label}: wrapped line start hit={hit} selected previous line {selected:?}"
+                );
+                assert_eq!(selected, r1.bytes.clone());
+            }
+        });
+    }
+
+    #[test]
+    fn wrap_measured_long_ascii_scales_linearly_without_rescanning_tail() {
+        use std::time::Instant;
+
+        let make_measured = |n: usize| -> (String, MeasuredLine) {
+            let text = "a".repeat(n);
+            let raw_advances = vec![8.0_f32; n];
+            let raw_prefix = build_prefix(&raw_advances);
+            let measured = MeasuredLine {
+                char_bytes: Vec::new(),
+                raw_advances,
+                raw_prefix,
+                wrap_prefix: None,
+                code_spans: Vec::new(),
+            };
+            (text, measured)
+        };
+        let bench_n = |n: usize, width: f32| -> f64 {
+            let (text, measured) = make_measured(n);
+            // 先验证字节连续性与宽度上界。
+            let lines = wrap_measured(&text, &measured, width);
+            let mut cursor = 0usize;
+            for (br, cr) in &lines {
+                assert_eq!(br.start, cursor);
+                assert_eq!(br.len(), cr.len());
+                assert!(
+                    measured.wrap_prefix_slice()[cr.end] - measured.wrap_prefix_slice()[cr.start]
+                        <= width + 0.01
+                );
+                cursor = br.end;
+            }
+            assert_eq!(cursor, n);
+
+            let mut samples = Vec::with_capacity(5);
+            for _ in 0..5 {
+                let t0 = Instant::now();
+                let out = wrap_measured(&text, &measured, width);
+                let dt = t0.elapsed().as_secs_f64() * 1000.0;
+                assert_eq!(out.len(), lines.len());
+                samples.push(dt);
+            }
+            samples.sort_by(f64::total_cmp);
+            samples[samples.len() / 2]
+        };
+
+        let width = 120.0;
+        let t1 = bench_n(4_000, width);
+        let t2 = bench_n(32_000, width);
+        let ratio = t2 / t1.max(0.001);
+        assert!(
+            ratio < 24.0,
+            "long ASCII wrap scaled non-linearly: t(4k)={t1:.3}ms t(32k)={t2:.3}ms ratio={ratio:.2}x"
+        );
+        assert!(
+            t2 < 50.0,
+            "long ASCII wrap too slow in debug build: t(32k)={t2:.3}ms"
+        );
     }
 }
