@@ -2734,7 +2734,8 @@ impl App {
             if !layout.point_over_text(lx, ly) {
                 return None;
             }
-            let byte = layout.hit_test(lx, ly)?;
+            let hit = layout.hit_test_line(lx, ly)?;
+            let byte = hit.byte;
             let link = layout.link_at(lx, ly).map(str::to_owned);
             let (anchor, head, mode) = match count {
                 2 => {
@@ -2742,7 +2743,9 @@ impl App {
                     (range.start, range.end, SelectMode::Word(range))
                 }
                 3 => {
-                    let range = layout.line_range(byte);
+                    let range = layout
+                        .visual_line_range(hit.line_id)
+                        .unwrap_or_else(|| layout.line_range(byte));
                     (range.start, range.end, SelectMode::Line(range))
                 }
                 _ => (byte, byte, SelectMode::Char),
@@ -2896,12 +2899,14 @@ impl App {
         };
         let lx = x - painted.origin.0;
         let ly = y - painted.origin.1;
-        let raw_byte = if ly < 0.0 {
-            0
+        let (raw_byte, raw_line) = if ly < 0.0 {
+            (0, None)
         } else if ly > layout.height {
-            layout.plain_text().len()
+            (layout.plain_text().len(), None)
         } else {
-            layout.hit_test(lx, ly).unwrap_or(sel.head)
+            layout
+                .hit_test_line(lx, ly)
+                .map_or((sel.head, None), |hit| (hit.byte, Some(hit.line_id)))
         };
         sel.head = match &sel.mode {
             SelectMode::Char => raw_byte,
@@ -2913,9 +2918,13 @@ impl App {
                     word.start
                 }
             }
-            SelectMode::Line(_) => {
-                let line = layout.line_range(raw_byte);
-                if raw_byte >= sel.anchor {
+            SelectMode::Line(base) => {
+                let line = raw_line
+                    .and_then(|id| layout.visual_line_range(id))
+                    .unwrap_or_else(|| layout.line_range(raw_byte));
+                if line.end <= base.start {
+                    line.start
+                } else if line.start >= base.end || raw_byte >= sel.anchor {
                     line.end
                 } else {
                     line.start

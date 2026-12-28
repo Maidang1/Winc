@@ -3185,6 +3185,110 @@ fn chat_markdown_rich_narrow_preserves_copy_selection_and_unicode() {
 }
 
 #[test]
+fn chat_triple_click_selects_visual_line_on_wrapped_boundaries_and_unicode() {
+    let ascii_url = format!("https://example.com/{}", "a".repeat(120));
+    let unicode_run = "中文👨‍👩‍👧‍👦cafe\u{0301}".repeat(10);
+    let assistant = format!(
+        "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{ascii_url}\\n\\n{unicode_run}\"}}]}}}}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = chat_app(true, dir.path());
+    app.frame.renderer = Some(offscreen(&app, (340., 640.), SCALE));
+    app.relayout();
+    let other = tempfile::tempdir().unwrap();
+    write_claude_session(other.path(), 4242, &[&assistant]);
+    app.load_chat_for_test("t66", 4242, &[other.path().to_path_buf()]);
+    app.scroll_chat(false, -100_000.0);
+    paint(&mut app);
+
+    let (key, origin, runs) = {
+        let view = app.shown_chat_view().unwrap();
+        let key = std::sync::Arc::as_ptr(&view.rows[0].item) as usize;
+        let painted = view
+            .painted_rows
+            .iter()
+            .find(|p| p.row_key == key)
+            .copied()
+            .unwrap();
+        let runs = view.layouts[&key].hit_runs_for_test();
+        (key, painted.origin, runs)
+    };
+    let split = runs
+        .iter()
+        .position(|(_, _, b)| b.start > ascii_url.len())
+        .expect("unicode paragraph runs");
+    let ascii_runs = &runs[..split];
+    let uni_runs = &runs[split..];
+    assert!(ascii_runs.len() >= 3 && uni_runs.len() >= 3);
+
+    let triple_click = |app: &mut App, gx: f32, gy: f32| {
+        app.pointer.last_click = None;
+        app.press_chat_text(gx, gy);
+        app.press_chat_text(gx, gy);
+        app.press_chat_text(gx, gy);
+        app.shown_chat_view()
+            .unwrap()
+            .selection
+            .as_ref()
+            .unwrap()
+            .range()
+    };
+
+    for (label, group) in [("ascii", ascii_runs), ("unicode", uni_runs)] {
+        let (_, r0, b0) = group[0].clone();
+        let (_, r1, b1) = group[1].clone();
+        let (_, rl, bl) = group.last().unwrap().clone();
+        assert_eq!(b1.start, b0.end, "{label}: expected contiguous wrapped lines");
+
+        // 上一行末字右半边三击：须选中上一行。
+        let sel0 = triple_click(
+            &mut app,
+            origin.0 + r0.right() - 0.5,
+            origin.1 + r0.y + r0.h * 0.5,
+        );
+        assert_eq!(sel0, b0, "{label}: right half of line 0 end should select line 0");
+
+        // 下一行首字左半边三击：须选中下一行。
+        let sel1 = triple_click(
+            &mut app,
+            origin.0 + r1.x + 0.5,
+            origin.1 + r1.y + r1.h * 0.5,
+        );
+        assert_eq!(sel1, b1, "{label}: left half of line 1 start should select line 1");
+
+        // 从 line 1 向上拖到 line 0 末字右半边：须扩展覆盖 b0.start..b1.end。
+        app.drag_chat_text(
+            origin.0 + r0.right() - 0.5,
+            origin.1 + r0.y + r0.h * 0.5,
+        );
+        let dragged = app
+            .shown_chat_view()
+            .unwrap()
+            .selection
+            .as_ref()
+            .unwrap()
+            .range();
+        assert_eq!(
+            dragged,
+            b0.start..b1.end,
+            "{label}: dragging line selection up to line 0 end should cover both lines"
+        );
+
+        // 末行末字右半边三击：须选中完整末行。
+        let sel_last = triple_click(
+            &mut app,
+            origin.0 + rl.right() - 0.5,
+            origin.1 + rl.y + rl.h * 0.5,
+        );
+        assert_eq!(
+            sel_last, bl,
+            "{label}: right half of last line end should select last line"
+        );
+    }
+    let _ = key;
+}
+
+#[test]
 fn chat_background_tasks_render_and_do_not_block_sending() {
     use winc_agent::transcript::{BackgroundTask, BackgroundTaskState, Task, TaskStatus};
     for dark in [false, true] {
