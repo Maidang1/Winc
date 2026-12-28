@@ -81,8 +81,22 @@ impl App {
         if others.is_empty() {
             return;
         }
+        let (shared, exclusive): (Vec<_>, Vec<_>) = others.into_iter().partition(|&id| {
+            self.editor
+                .panes
+                .others
+                .iter()
+                .any(|p| p.tabs.contains(&id))
+        });
+        let focused = self.editor.panes.focused;
+        for id in shared {
+            self.agents.chat.pane_modes.remove(&(focused, id));
+            if let Some(index) = self.editor.index_of(id) {
+                self.editor.close(index);
+            }
+        }
         let (live, gone): (Vec<_>, Vec<_>) =
-            (others.into_iter()).partition(|&id| self.session_attached(id));
+            (exclusive.into_iter()).partition(|&id| self.session_attached(id));
         for id in live {
             self.park_session(id);
         }
