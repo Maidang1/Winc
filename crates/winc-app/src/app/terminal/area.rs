@@ -33,6 +33,7 @@ impl App {
                 },
             );
         }
+        let mut term_fallback = None;
         let mut fallback = None;
         for pane in &self.panes.rects {
             let active = if pane.id == self.editor.panes.focused {
@@ -45,12 +46,15 @@ impl App {
             };
             if active == Some(document) {
                 if self.chat_address_in(document, pane.id).is_none() {
-                    return Some(*pane);
+                    if pane.id == self.editor.panes.focused {
+                        return Some(*pane);
+                    }
+                    term_fallback.get_or_insert(*pane);
                 }
                 fallback.get_or_insert(*pane);
             }
         }
-        fallback
+        term_fallback.or(fallback)
     }
 
     /// 编辑器终端的内容卡片；向上多出的部分沿用终端拆分的标签栏补偿，不重复绘制标签栏。

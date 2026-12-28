@@ -509,10 +509,27 @@ impl App {
             .enumerate()
             .find_map(|(at, group)| {
                 let document = group.editor.filter(|_| group.shown)?;
-                self.editor_terminal_pane(document)
-                    .filter(|pane| {
-                        // 显示成对话的窗格不接收终端的鼠标操作；同会话并排时仅终端窗格接收。
-                        if self.chat_address_in(document, pane.id).is_some() {
+                if self.panes.rects.is_empty() {
+                    return (focused_doc == Some(document)
+                        && self.chat_address_in(document, self.editor.panes.focused).is_none()
+                        && self.layout.editor.contains(x, y))
+                    .then_some(at);
+                }
+                self.panes
+                    .rects
+                    .iter()
+                    .any(|pane| {
+                        let active = if pane.id == self.editor.panes.focused {
+                            focused_doc
+                        } else {
+                            self.editor
+                                .panes
+                                .other(pane.id)
+                                .and_then(|other| other.active)
+                        };
+                        if active != Some(document)
+                            || self.chat_address_in(document, pane.id).is_some()
+                        {
                             return false;
                         }
                         // 会话两侧的留白也算在终端上：点在那里同样得到焦点。
@@ -525,7 +542,7 @@ impl App {
                         };
                         area.contains(x, y)
                     })
-                    .map(|_| at)
+                    .then_some(at)
             })
     }
 

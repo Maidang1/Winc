@@ -488,4 +488,73 @@ mod tests {
         assert!(app.find_agent_document("t1").is_none());
         assert!(app.agents.chat.pane_modes.is_empty());
     }
+
+    #[test]
+    fn dual_terminal_same_pty_routes_both_sides_and_switching_right_keeps_left_session() {
+        let mut app = setup();
+        let doc1 = app.find_agent_document("t1").unwrap();
+        let left = app.editor.panes.focused;
+
+        // Open terminal beside chat for t1, then switch left side to terminal too (dual-terminal same PTY).
+        app.open_chat_terminal_beside("t1");
+        let right = app.editor.panes.focused;
+        assert_ne!(left, right);
+        if let Some(share) = app.editor.panes.tree.share_mut(0) {
+            *share = 0.35;
+        }
+        app.focus_pane(left);
+        app.toggle_agent_chat();
+        assert!(app.chat_address_in(doc1, left).is_none());
+        assert!(app.chat_address_in(doc1, right).is_none());
+
+        paint(&mut app);
+        let left_rect = app.panes.rects.iter().find(|r| r.id == left).unwrap().editor;
+        let right_rect = app.panes.rects.iter().find(|r| r.id == right).unwrap().editor;
+        let left_pt = (left_rect.x + 12., left_rect.y + 12.);
+        let right_pt = (right_rect.x + 12., right_rect.y + 12.);
+
+        // Both sides hit-test as terminal, and sizing follows the focused terminal pane.
+        assert!(app.terminal_group_at(left_pt.0, left_pt.1).is_some());
+        assert!(app.terminal_group_at(right_pt.0, right_pt.1).is_some());
+        assert!((app.editor_terminal_card(doc1).w - left_rect.w).abs() < 1.0);
+
+        click(&mut app, right_pt);
+        assert_eq!(app.editor.panes.focused, right);
+        assert_eq!(app.focus, Focus::Terminal);
+        assert!((app.editor_terminal_card(doc1).w - right_rect.w).abs() < 1.0);
+
+        click(&mut app, left_pt);
+        assert_eq!(app.editor.panes.focused, left);
+        assert_eq!(app.focus, Focus::Terminal);
+        assert!((app.editor_terminal_card(doc1).w - left_rect.w).abs() < 1.0);
+
+        // Switch left back to chat, then switch right pane to session t2 via real attach/retire path.
+        app.toggle_agent_chat();
+        assert!(app.chat_address_in(doc1, left).is_some());
+        app.focus_pane(right);
+        app.agents.current_address = Some("t2".into());
+        attach(
+            &mut app,
+            2,
+            TabDrop::Into {
+                pane: right,
+                at: Some(0),
+            },
+        );
+        let doc2 = app.find_agent_document("t2").unwrap();
+        // Left pane must still hold live session t1 (not detached/parked globally).
+        assert!(!app.editor.is_detached(doc1));
+        assert_eq!(app.editor.pane_tabs(left).1, Some(doc1));
+        assert_eq!(app.editor.pane_tabs(right).1, Some(doc2));
+        assert!(app.chat_address_in(doc1, left).is_some());
+        assert!(app.chat_address_in(doc2, right).is_some());
+        assert!(!app.agents.chat.pane_modes.contains_key(&(right, doc1)));
+
+        // Close right session t2, then switch back to t1 cleanly.
+        assert!(app.leave_session_tab());
+        assert!(!app.editor.panes.is_split());
+        assert_eq!(app.editor.panes.focused, left);
+        assert_eq!(app.shown_chat().unwrap().1, "t1");
+        assert_eq!(app.focus, Focus::AgentChat);
+    }
 }
