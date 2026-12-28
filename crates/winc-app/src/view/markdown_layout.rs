@@ -47,6 +47,13 @@ impl Look {
     }
 }
 
+/// 一次命中测试的结果：字节偏移与所属视觉行编号。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MdHit {
+    pub(crate) byte: usize,
+    pub(crate) line_id: usize,
+}
+
 /// 一段可命中、可选择文字的几何与字节映射。
 #[derive(Debug, Clone)]
 struct MdHitRun {
@@ -140,8 +147,8 @@ impl MdTextMap {
         self.runs.iter().any(|run| run.rect.contains(lx, ly))
     }
 
-    /// 返回局部坐标 `(lx, ly)` 最近的 UTF-8 字节偏移。
-    fn hit_test(&self, lx: f32, ly: f32) -> Option<usize> {
+    /// 返回局部坐标 `(lx, ly)` 最近的 UTF-8 字节偏移与所属视觉行编号。
+    fn hit_test_with_line(&self, lx: f32, ly: f32) -> Option<MdHit> {
         if self.runs.is_empty() {
             return None;
         }
@@ -162,13 +169,32 @@ impl MdTextMap {
             })?;
         let stops = &self.x_stops[run.stops.clone()];
         let j = stops.partition_point(|&(_, sx)| sx < lx);
-        let near = match (j.checked_sub(1).map(|j| stops[j]), stops.get(j)) {
-            (Some(left), Some(&right)) if lx - left.1 <= right.1 - lx => left,
-            (_, Some(&right)) => right,
-            (Some(left), None) => left,
-            (None, None) => (run.bytes.start, run.rect.x),
+        let mut k = match (j.checked_sub(1), stops.get(j)) {
+            (Some(l), Some(r)) if lx - stops[l].1 <= r.1 - lx => l,
+            (_, Some(_)) => j,
+            (Some(l), None) => l,
+            (None, None) => {
+                return Some(MdHit {
+                    byte: run.bytes.start,
+                    line_id: run.line_id,
+                });
+            }
         };
-        Some(near.0)
+        // 组合字符/ZWJ emoji 的后续码点步进为 0，向右对齐时越过等 x 停靠点，避免落在字素簇内部。
+        let sx = stops[k].1;
+        while k > 0 && k + 1 < stops.len() && (stops[k + 1].1 - sx).abs() <= f32::EPSILON {
+            k += 1;
+        }
+        Some(MdHit {
+            byte: stops[k].0,
+            line_id: run.line_id,
+        })
+    }
+
+    /// 返回局部坐标 `(lx, ly)` 最近的 UTF-8 字节偏移。
+    #[cfg(test)]
+    fn hit_test(&self, lx: f32, ly: f32) -> Option<usize> {
+        self.hit_test_with_line(lx, ly).map(|h| h.byte)
     }
 
     fn x_of(&self, run: &MdHitRun, byte: usize) -> f32 {
@@ -210,6 +236,17 @@ impl MdTextMap {
         start..end
     }
 
+    /// 返回指定视觉行编号覆盖的全部字节范围。
+    fn line_range_by_id(&self, line_id: usize) -> Option<Range<usize>> {
+        let mut start = usize::MAX;
+        let mut end = 0;
+        for r in self.runs.iter().filter(|r| r.line_id == line_id) {
+            start = start.min(r.bytes.start);
+            end = end.max(r.bytes.end);
+        }
+        (start != usize::MAX).then_some(start..end)
+    }
+
     /// 返回包含 `byte` 的视觉行所覆盖的全部字节范围。
     fn line_range(&self, byte: usize) -> Range<usize> {
         let byte = clamp_char_boundary(&self.plain, byte);
@@ -226,18 +263,7 @@ impl MdTextMap {
         let Some(run) = run else {
             return byte..byte;
         };
-        let line_id = run.line_id;
-        let mut start = usize::MAX;
-        let mut end = 0;
-        for r in self.runs.iter().filter(|r| r.line_id == line_id) {
-            start = start.min(r.bytes.start);
-            end = end.max(r.bytes.end);
-        }
-        if start == usize::MAX {
-            byte..byte
-        } else {
-            start..end
-        }
+        self.line_range_by_id(run.line_id).unwrap_or(byte..byte)
     }
 
     /// 计算 `range` 对应的选区矩形列表（布局局部坐标），同一视觉行内相邻矩形已合并。
@@ -468,7 +494,13 @@ impl CachedMdLayout {
             .map(|(_, url)| url.as_str())
     }
 
+    /// 局部坐标 `(lx, ly)` 最近的 UTF-8 字节偏移与所属视觉行编号。
+    pub(crate) fn hit_test_line(&self, lx: f32, ly: f32) -> Option<MdHit> {
+        self.text_map.hit_test_with_line(lx, ly)
+    }
+
     /// 局部坐标 `(lx, ly)` 最近的 UTF-8 字节偏移。
+    #[cfg(test)]
     pub(crate) fn hit_test(&self, lx: f32, ly: f32) -> Option<usize> {
         self.text_map.hit_test(lx, ly)
     }
@@ -483,9 +515,24 @@ impl CachedMdLayout {
         self.text_map.word_range(byte)
     }
 
+    /// 指定视觉行编号 `line_id` 对应的完整字节范围。
+    pub(crate) fn visual_line_range(&self, line_id: usize) -> Option<Range<usize>> {
+        self.text_map.line_range_by_id(line_id)
+    }
+
     /// 包含 `byte` 的视觉行的字节范围。
     pub(crate) fn line_range(&self, byte: usize) -> Range<usize> {
         self.text_map.line_range(byte)
+    }
+
+    /// 测试辅助：返回所有可命中文字段的 `(line_id, rect, bytes)`。
+    #[cfg(test)]
+    pub(crate) fn hit_runs_for_test(&self) -> Vec<(usize, Rect, Range<usize>)> {
+        self.text_map
+            .runs
+            .iter()
+            .map(|r| (r.line_id, r.rect, r.bytes.clone()))
+            .collect()
     }
 
     /// 字节范围 `range` 对应的选区矩形列表（布局局部坐标）。
@@ -3633,26 +3680,60 @@ mod tests {
         assert_eq!(map.line_range(26), 21..31);
         assert_eq!(map.line_range(31), 21..31);
 
-        // 真实排版：长无空格 URL 折行后，点击第二行首字符附近三击须选中第二行。
-        let url = format!("https://example.com/{}", "a".repeat(120));
-        let doc = winc_preview::markdown::parse(&url);
+        // 真实排版：相邻两行首尾对称（ASCII 长 URL + Unicode ZWJ/组合字符）与末行。
+        let ascii_url = format!("https://example.com/{}", "a".repeat(120));
+        let unicode_run = "中文👨‍👩‍👧‍👦cafe\u{0301}".repeat(10);
         with_test_frame(|app, frame| {
-            let plain_l = layout_plain(app, frame, 160.0, &url);
-            let doc_l = layout_document(app, frame, 160.0, &doc, Look::Chat);
-            for (label, layout) in [("plain", &plain_l), ("doc", &doc_l)] {
-                assert!(layout.text_map.runs.len() >= 2, "{label}: expected wrapped URL");
-                let r0 = &layout.text_map.runs[0];
-                let r1 = &layout.text_map.runs[1];
-                assert_eq!(r1.bytes.start, r0.bytes.end, "{label}: runs should be contiguous");
-                let hit = layout
-                    .hit_test(r1.rect.x + 0.25, r1.rect.y + r1.rect.h * 0.5)
-                    .expect("hit on wrapped line start");
-                let selected = layout.line_range(hit);
-                assert_eq!(
-                    selected.start, r1.bytes.start,
-                    "{label}: wrapped line start hit={hit} selected previous line {selected:?}"
-                );
-                assert_eq!(selected, r1.bytes.clone());
+            for (kind, sample) in [("ascii", ascii_url.as_str()), ("unicode", unicode_run.as_str())]
+            {
+                let doc = winc_preview::markdown::parse(sample);
+                let plain_l = layout_plain(app, frame, 160.0, sample);
+                let doc_l = layout_document(app, frame, 160.0, &doc, Look::Chat);
+                for (label, layout) in [("plain", &plain_l), ("doc", &doc_l)] {
+                    let runs = &layout.text_map.runs;
+                    assert!(runs.len() >= 2, "{kind}/{label}: expected wrapped lines");
+                    let r0 = &runs[0];
+                    let r1 = &runs[1];
+                    assert_ne!(r0.line_id, r1.line_id, "{kind}/{label}: expected distinct visual lines");
+                    assert_eq!(r1.bytes.start, r0.bytes.end, "{kind}/{label}: runs should be contiguous");
+
+                    // 上一行末字右半边：byte == boundary，但 line_id 须归属上一行。
+                    let end_hit = layout
+                        .hit_test_line(r0.rect.right() - 0.5, r0.rect.y + r0.rect.h * 0.5)
+                        .expect("hit on previous line end right half");
+                    assert_eq!(end_hit.byte, r0.bytes.end, "{kind}/{label}: end right-half byte");
+                    assert_eq!(end_hit.line_id, r0.line_id, "{kind}/{label}: end right-half line_id");
+                    assert_eq!(
+                        layout.visual_line_range(end_hit.line_id),
+                        Some(r0.bytes.clone()),
+                        "{kind}/{label}: right half of line 0 end must select line 0"
+                    );
+
+                    // 下一行首字左半边：byte == boundary，但 line_id 须归属下一行。
+                    let start_hit = layout
+                        .hit_test_line(r1.rect.x + 0.5, r1.rect.y + r1.rect.h * 0.5)
+                        .expect("hit on next line start left half");
+                    assert_eq!(start_hit.byte, r1.bytes.start, "{kind}/{label}: start left-half byte");
+                    assert_eq!(start_hit.line_id, r1.line_id, "{kind}/{label}: start left-half line_id");
+                    assert_eq!(
+                        layout.visual_line_range(start_hit.line_id),
+                        Some(r1.bytes.clone()),
+                        "{kind}/{label}: left half of line 1 start must select line 1"
+                    );
+
+                    // 末行末字右半边：须命中末行并选中完整末行。
+                    let last = runs.last().unwrap();
+                    let last_hit = layout
+                        .hit_test_line(last.rect.right() - 0.5, last.rect.y + last.rect.h * 0.5)
+                        .expect("hit on last line end right half");
+                    assert_eq!(last_hit.byte, last.bytes.end, "{kind}/{label}: last line end byte");
+                    assert_eq!(last_hit.line_id, last.line_id, "{kind}/{label}: last line end line_id");
+                    assert_eq!(
+                        layout.visual_line_range(last_hit.line_id),
+                        layout.text_map.line_range_by_id(last.line_id),
+                        "{kind}/{label}: last line right half must select full last line"
+                    );
+                }
             }
         });
     }
