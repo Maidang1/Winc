@@ -35,6 +35,67 @@ impl App {
         self.open_agent_in(address, Some(drop), moving);
     }
 
+    /// 同一会话并排打开终端与对话（共用同一 PTY）。若已有该会话的终端窗格，直接聚焦，不重复拆分。
+    pub(crate) fn open_chat_terminal_beside(&mut self, address: &str) {
+        if !self.agents_enabled() || !self.chat_supported(address) {
+            return;
+        }
+        let Some(doc_id) = self.find_agent_document(address) else {
+            return;
+        };
+        if self.editor.is_detached(doc_id) {
+            return;
+        }
+        // 已存在同一会话的终端窗格时直接聚焦，避免重复拆分或新建 PTY。
+        let focused = self.editor.panes.focused;
+        if self.editor.tabs().iter().any(|d| d.id == doc_id)
+            && self.chat_address_in(doc_id, focused).is_none()
+        {
+            if let Some(index) = self.editor.index_of(doc_id) {
+                self.activate_tab(index);
+            }
+            self.activate_editor_terminal();
+            self.settle_focus();
+            self.request_redraw();
+            return;
+        }
+        if let Some(term_pane) = self
+            .editor
+            .panes
+            .others
+            .iter()
+            .find(|p| p.tabs.contains(&doc_id) && self.chat_address_in(doc_id, p.id).is_none())
+            .map(|p| p.id)
+        {
+            self.focus_pane(term_pane);
+            if let Some(index) = self.editor.index_of(doc_id) {
+                self.activate_tab(index);
+            }
+            self.activate_editor_terminal();
+            self.settle_focus();
+            self.request_redraw();
+            return;
+        }
+        // 先聚焦会话所在窗格，将其固定为对话视图，再向右拆分出同一文档的终端窗格。
+        self.focus_editor_terminal_document(doc_id);
+        let chat_pane = self.editor.panes.focused;
+        self.agents.chat.pane_modes.insert((chat_pane, doc_id), true);
+        self.split_editor(Axis::Row);
+        let term_pane = self.editor.panes.focused;
+        if term_pane == chat_pane {
+            return;
+        }
+        self.agents.chat.pane_modes.insert((term_pane, doc_id), false);
+        if let Some(index) = self.editor.index_of(doc_id) {
+            self.activate_tab(index);
+        }
+        self.activate_editor_terminal();
+        self.settle_focus();
+        self.relayout();
+        self.sync_terminal();
+        self.request_redraw();
+    }
+
     /// 从侧栏拖入中部默认并排；四条边沿用文件标签的方向和预览。
     fn agent_drop_at(&self, address: &str, pos: (f32, f32)) -> Option<(TabDrop, Rect)> {
         if self.overlay_covers(pos.0, pos.1) || self.panel_covers(pos.0, pos.1) {
@@ -315,5 +376,116 @@ mod tests {
         assert_eq!(app.editor.panes.focused, source);
         assert_eq!(app.shown_chat().unwrap().1, "t2");
         assert!(!app.editor.panes.is_split());
+    }
+
+    #[test]
+    fn chat_open_terminal_shares_one_pty_handles_focus_resize_reopen_and_close_either_side() {
+        let mut app = setup();
+        let doc_id = app.find_agent_document("t1").unwrap();
+        let group_count = app.terminal.group_count();
+        let chat_pane = app.editor.panes.focused;
+        assert_eq!(app.shown_chat().unwrap().1, "t1");
+
+        // 1. ChatOpenTerminal opens terminal beside chat using the exact same document & PTY.
+        app.run_chat_menu_command("t1", crate::app::input::context_menu::MenuCommand::ChatOpenTerminal);
+        assert_eq!(app.editor.panes.tree.panes().len(), 2);
+        assert_eq!(app.terminal.group_count(), group_count);
+        assert!(app.terminal.want_attach.is_empty());
+        let term_pane = app.editor.panes.focused;
+        assert_ne!(term_pane, chat_pane);
+        assert!(app.chat_address_in(doc_id, chat_pane).is_some());
+        assert!(app.chat_address_in(doc_id, term_pane).is_none());
+        assert_eq!(app.focus, Focus::Terminal);
+
+        // 2. Repeated ChatOpenTerminal focuses existing terminal pane without creating a 3rd pane.
+        app.focus_pane(chat_pane);
+        assert_eq!(app.focus, Focus::AgentChat);
+        app.open_chat_terminal_beside("t1");
+        assert_eq!(app.editor.panes.tree.panes().len(), 2);
+        assert_eq!(app.editor.panes.focused, term_pane);
+        assert_eq!(app.focus, Focus::Terminal);
+
+        // 3. Paint, verify hit-testing, focus, and input routing on both sides.
+        paint(&mut app);
+        let chat_rect = app.panes.rects.iter().find(|r| r.id == chat_pane).unwrap().editor;
+        let term_rect = app.panes.rects.iter().find(|r| r.id == term_pane).unwrap().editor;
+        let chat_pt = (chat_rect.x + 12., chat_rect.y + 12.);
+        let term_pt = (term_rect.x + 12., term_rect.y + 12.);
+        assert_eq!(app.chat_at(chat_pt.0, chat_pt.1).unwrap().1, "t1");
+        assert!(app.chat_at(term_pt.0, term_pt.1).is_none());
+        assert!(app.terminal_group_at(chat_pt.0, chat_pt.1).is_none());
+        assert!(app.terminal_group_at(term_pt.0, term_pt.1).is_some());
+
+        // Clicking chat side routes keyboard input to chat composer.
+        click(&mut app, chat_pt);
+        assert_eq!(app.editor.panes.focused, chat_pane);
+        assert_eq!(app.focus, Focus::AgentChat);
+        app.focused_field().unwrap().insert("hello beside");
+        assert_eq!(app.agents.chat.views["t1"].field.text(), "hello beside");
+
+        // 4. Resizing the divider updates editor_terminal_card to the terminal pane's width.
+        let before_w = app.editor_terminal_card(doc_id).w;
+        if let Some(share) = app.editor.panes.tree.share_mut(0) {
+            *share = 0.35;
+        }
+        app.relayout();
+        let after_w = app.editor_terminal_card(doc_id).w;
+        assert!((after_w - before_w).abs() > 10.0);
+
+        // 5. View switching via toggle_agent_chat works on the first call from the terminal side,
+        //    and does not leak to another session opened in the same pane.
+        app.focus_pane(term_pane);
+        assert!(app.chat_address_in(doc_id, term_pane).is_none());
+        app.toggle_agent_chat();
+        assert!(app.chat_address_in(doc_id, term_pane).is_some());
+        app.toggle_agent_chat();
+        assert!(app.chat_address_in(doc_id, term_pane).is_none());
+
+        // Another session in term_pane must not inherit t1's terminal override.
+        app.state.agents.prefer_terminal = false;
+        app.agents.chat.modes.insert("t2".into(), true);
+        let doc2 = app.editor.new_terminal("t2");
+        let doc2 = app.editor.documents[doc2].id;
+        let at = app.ensure_terminal_panel_group();
+        let mut tab = TermTab::new(2, app.terminal_size());
+        tab.agent = Some("t2".into());
+        app.with_terminal_group(at, |app| app.terminal.tabs.push(tab));
+        app.terminal.groups[at].editor = Some(doc2);
+        assert!(app.chat_address_in(doc2, term_pane).is_some());
+        app.close_editor_terminal_session(doc2);
+        app.detach_terminal_editor_document(doc2);
+        app.focus_pane(term_pane);
+        if let Some(idx) = app.editor.index_of(doc_id) {
+            app.activate_tab(idx);
+        }
+
+        // 6. Closing the terminal side keeps the chat side and the same PTY alive.
+        app.focus_pane(term_pane);
+        assert!(app.leave_session_tab());
+        assert!(!app.editor.panes.is_split());
+        assert_eq!(app.find_agent_document("t1"), Some(doc_id));
+        assert_eq!(app.terminal.group_count(), group_count);
+        assert_eq!(app.shown_chat().unwrap().1, "t1");
+        assert_eq!(app.focus, Focus::AgentChat);
+
+        // 7. Re-open beside, then close the chat side: terminal side and PTY survive.
+        app.open_chat_terminal_beside("t1");
+        assert_eq!(app.editor.panes.tree.panes().len(), 2);
+        let new_term_pane = app.editor.panes.focused;
+        let new_chat_pane = app.editor.panes.others[0].id;
+        app.focus_pane(new_chat_pane);
+        assert!(app.leave_session_tab());
+        assert!(!app.editor.panes.is_split());
+        assert_eq!(app.editor.panes.focused, new_term_pane);
+        assert_eq!(app.find_agent_document("t1"), Some(doc_id));
+        assert_eq!(app.terminal.group_count(), group_count);
+        assert!(app.shown_chat().is_none());
+        assert_eq!(app.focus, Focus::Terminal);
+
+        // 8. Closing the session completely cleans up pane_modes and document.
+        app.close_editor_terminal_session(doc_id);
+        app.detach_terminal_editor_document(doc_id);
+        assert!(app.find_agent_document("t1").is_none());
+        assert!(app.agents.chat.pane_modes.is_empty());
     }
 }

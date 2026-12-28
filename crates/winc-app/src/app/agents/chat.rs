@@ -840,6 +840,9 @@ pub(crate) struct ChatState {
     remote: remote::Transfers,
     /// 当前会话的显式选择。自动进入 CLI 菜单时不改全局偏好。
     pub(crate) modes: HashMap<String, bool>,
+    /// 同一会话并排显示对话与终端时，按 `(窗格, 文档)` 覆盖显示方式（`true` 为对话，`false` 为终端），
+    /// 避免同一窗格切换其他会话时串用旧覆盖。
+    pub(crate) pane_modes: HashMap<(winc_editor::panes::PaneId, DocumentId), bool>,
     pub(crate) views: HashMap<String, ChatView>,
     /// 已发出的斜杠命令或按键请求，用于把 RPC 失败原因写回对应会话的提示栏。
     pending_actions: HashMap<RequestId, String>,
@@ -991,13 +994,29 @@ impl App {
         self.chat_agent(address).map_or("agent", ChatAgent::label)
     }
 
-    /// 文档 `id` 正显示成聊天视图时返回它的 agent 地址。
-    pub(crate) fn chat_address(&self, id: DocumentId) -> Option<String> {
+    /// 文档 `id` 在窗格 `pane` 中正显示成聊天视图时返回它的 agent 地址。
+    pub(crate) fn chat_address_in(
+        &self,
+        id: DocumentId,
+        pane: winc_editor::panes::PaneId,
+    ) -> Option<String> {
         if !self.agents_enabled() {
             return None;
         }
         let address = self.agent_address_for_doc(id)?;
-        (self.chat_mode(address) && self.chat_supported(address)).then(|| address.to_owned())
+        let mode = self
+            .agents
+            .chat
+            .pane_modes
+            .get(&(pane, id))
+            .copied()
+            .unwrap_or_else(|| self.chat_mode(address));
+        (mode && self.chat_supported(address)).then(|| address.to_owned())
+    }
+
+    /// 文档 `id` 正显示成聊天视图时返回它的 agent 地址。
+    pub(crate) fn chat_address(&self, id: DocumentId) -> Option<String> {
+        self.chat_address_in(id, self.editor.panes.focused)
     }
 
     fn chat_mode(&self, address: &str) -> bool {
@@ -1035,7 +1054,7 @@ impl App {
         }
         let pane = self.pane_at(x, y).filter(|p| p.editor.contains(x, y))?;
         let id = self.editor.panes.other(pane.id)?.active?;
-        Some((id, self.chat_address(id)?))
+        Some((id, self.chat_address_in(id, pane.id)?))
     }
 
     pub(in crate::app) fn chat_view_at(&self, x: f32, y: f32) -> Option<&ChatView> {
@@ -1078,9 +1097,17 @@ impl App {
             view.popup.close();
             view.permissions.leave();
         }
-        self.agents.chat.modes.insert(address.to_owned(), chat);
-        if let Some(id) = self.find_agent_document(address) {
-            self.focus_editor_terminal_document(id);
+        let focused_pane = self.editor.panes.focused;
+        if let Some(doc_id) = self.editor.active().map(|d| d.id)
+            && self.agent_address_for_doc(doc_id) == Some(address)
+            && self.agents.chat.pane_modes.contains_key(&(focused_pane, doc_id))
+        {
+            self.agents.chat.pane_modes.insert((focused_pane, doc_id), chat);
+        } else {
+            self.agents.chat.modes.insert(address.to_owned(), chat);
+            if let Some(id) = self.find_agent_document(address) {
+                self.focus_editor_terminal_document(id);
+            }
         }
         self.settle_focus();
         self.reset_blink();
@@ -1090,10 +1117,19 @@ impl App {
     /// 当前会话在对话和终端之间切换；当前标签不是会话时作用于打开着的会话。
     pub(crate) fn toggle_agent_chat(&mut self) {
         let front = self.editor.active().map(|doc| doc.id);
-        let address = (front.and_then(|id| self.session_address(id)))
-            .or_else(|| self.session_address(self.session_doc()?));
-        if let Some(address) = address {
-            let on = self.chat_mode(&address);
+        let doc_id = front
+            .filter(|&id| self.session_address(id).is_some())
+            .or_else(|| self.session_doc());
+        if let Some(id) = doc_id
+            && let Some(address) = self.session_address(id)
+        {
+            let on = self
+                .agents
+                .chat
+                .pane_modes
+                .get(&(self.editor.panes.focused, id))
+                .copied()
+                .unwrap_or_else(|| self.chat_mode(&address));
             self.choose_agent_view(&address, !on);
         }
     }
@@ -1202,16 +1238,16 @@ impl App {
         let visible: HashSet<_> = self
             .editor
             .active()
-            .map(|d| d.id)
+            .map(|d| (self.editor.panes.focused, d.id))
             .into_iter()
             .chain(
                 self.editor
                     .panes
                     .others
                     .iter()
-                    .filter_map(|pane| pane.active),
+                    .filter_map(|pane| pane.active.map(|id| (pane.id, id))),
             )
-            .filter_map(|id| self.chat_address(id))
+            .filter_map(|(pane, id)| self.chat_address_in(id, pane))
             .collect();
         let mut next = None;
         for address in &visible {
@@ -1325,6 +1361,7 @@ impl App {
         };
         let chat = &mut self.agents.chat;
         chat.modes.remove(&address);
+        chat.pane_modes.retain(|&(_, doc), _| doc != id);
         let Some(view) = chat.views.get_mut(&address) else {
             return;
         };

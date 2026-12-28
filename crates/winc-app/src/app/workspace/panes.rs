@@ -452,6 +452,10 @@ impl App {
     /// 丢掉已经合并掉的窗格保存的标签栏、滚动条和预览。
     pub(in crate::app) fn forget_closed_panes(&mut self) {
         let alive = self.editor.panes.tree.panes();
+        self.agents
+            .chat
+            .pane_modes
+            .retain(|&(pane, doc), _| alive.contains(&pane) && self.editor.document(doc).is_some());
         self.panes.parked.retain(|p| alive.contains(&p.id));
         for pane in &mut self.panes.parked {
             if let Some(id) = pane.bar.preview
@@ -1045,6 +1049,7 @@ impl App {
         }
         self.settle_editor_glide();
         self.editor.unsplit();
+        self.agents.chat.pane_modes.clear();
         self.panes.parked.clear();
         self.relayout();
         self.request_redraw();

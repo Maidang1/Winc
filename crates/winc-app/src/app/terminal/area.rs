@@ -33,25 +33,34 @@ impl App {
                 },
             );
         }
-        self.panes
-            .rects
-            .iter()
-            .find(|pane| {
-                let active = if pane.id == self.editor.panes.focused {
-                    self.editor.active().map(|doc| doc.id)
-                } else {
-                    self.editor
-                        .panes
-                        .other(pane.id)
-                        .and_then(|pane| pane.active)
-                };
-                active == Some(document)
-            })
-            .copied()
+        let mut fallback = None;
+        for pane in &self.panes.rects {
+            let active = if pane.id == self.editor.panes.focused {
+                self.editor.active().map(|doc| doc.id)
+            } else {
+                self.editor
+                    .panes
+                    .other(pane.id)
+                    .and_then(|pane| pane.active)
+            };
+            if active == Some(document) {
+                if self.chat_address_in(document, pane.id).is_none() {
+                    return Some(*pane);
+                }
+                fallback.get_or_insert(*pane);
+            }
+        }
+        fallback
     }
 
     /// 编辑器终端的内容卡片；向上多出的部分沿用终端拆分的标签栏补偿，不重复绘制标签栏。
     pub(crate) fn editor_terminal_card(&self, document: DocumentId) -> Rect {
+        // 同一会话并排显示对话与终端时，优先按终端窗格的尺寸排版 PTY 网格。
+        if let Some(pane) = self.editor_terminal_pane(document)
+            && self.chat_address_in(document, pane.id).is_none()
+        {
+            return lifted(pane.editor);
+        }
         let body = if self.editor.tabs().iter().any(|doc| doc.id == document) {
             self.editor_terminal_area()
         } else {

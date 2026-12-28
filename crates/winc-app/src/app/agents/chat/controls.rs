@@ -244,7 +244,7 @@ impl App {
             MenuCommand::ChatClearSession if compact_supported(agent) => {
                 self.send_chat_command(address, clear_command(agent));
             }
-            MenuCommand::ChatOpenTerminal => self.choose_agent_view(address, false),
+            MenuCommand::ChatOpenTerminal => self.open_chat_terminal_beside(address),
             _ => {}
         }
         self.request_redraw();

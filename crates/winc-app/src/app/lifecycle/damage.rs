@@ -213,7 +213,12 @@ impl App {
             return None;
         }
         // 显示成对话时终端不在画面上，只画一个点：画完才给辅助进程额度。
-        if editor.is_some_and(|doc| self.chat_address(doc).is_some()) {
+        if editor.is_some_and(|doc| {
+            self.editor_terminal_pane(doc)
+                .map_or_else(|| self.chat_address(doc).is_some(), |pane| {
+                    self.chat_address_in(doc, pane.id).is_some()
+                })
+        }) {
             let at = self.layout.editor;
             return Some((id, Rect::new(at.x, at.y, 1.0, 1.0)));
         }
