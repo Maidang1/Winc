@@ -23,6 +23,21 @@ fn row(item: Arc<ChatItem>) -> Row {
     }
 }
 
+pub(super) fn snapshot_rows(items: Vec<Arc<ChatItem>>, previous: &[Row]) -> Vec<Row> {
+    // 只复用同一位置、内容一致的项。窗口滑动或中途插入时宁可重新解析。
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, item)| {
+            if let Some(old) = previous.get(i).filter(|old| old.item == item) {
+                old.clone()
+            } else {
+                row(item)
+            }
+        })
+        .collect()
+}
+
 fn screen(text: &str) -> String {
     // 终端输出按代码块排版，包括其中的 Markdown 链接、HTML 与围栏。
     let mut body = t!("agents-remote-chat-screen").to_string();
@@ -39,17 +54,25 @@ pub(super) fn load(
     address: String,
     process: ChatProcess,
     front: &Front,
+    previous: Option<&(Option<String>, Vec<Row>)>,
 ) -> Loaded {
     let result = hc.and_then(|hc| remote_chat::read(hc, &address, process.agent, front.pid));
     let attached = result.is_some();
+    let previous = previous
+        .filter(|(session, _)| match &result {
+            Some(Snapshot::Conversation(_, _, id)) => session.as_ref() == Some(id),
+            Some(Snapshot::Screen(_)) => session.is_none(),
+            None => false,
+        })
+        .map_or(&[][..], |(_, rows)| rows.as_slice());
     let mut remote_id = None;
     let (rows, meta) = match result {
         Some(Snapshot::Conversation(items, meta, id)) => {
             remote_id = Some(id);
-            (items.into_iter().map(row).collect(), meta)
+            (snapshot_rows(items, previous), meta)
         }
         Some(Snapshot::Screen(text)) => (
-            vec![row(Arc::new(ChatItem::Assistant(screen(&text))))],
+            snapshot_rows(vec![Arc::new(ChatItem::Assistant(screen(&text)))], previous),
             TranscriptMeta::default(),
         ),
         None => (
@@ -232,4 +255,17 @@ mod tests {
             matches!(request, RpcRequest::Send {text, ..} if text == "'/tmp/图 片.png'\n看这里")
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn snapshot_reuses_only_unchanged_rows() {
+    let make = |s: &str| Arc::new(ChatItem::Assistant(s.into()));
+    let old = snapshot_rows(vec![make("**one**"), make("two")], &[]);
+    let new = snapshot_rows(vec![make("**one**"), make("three")], &old);
+    assert!(Arc::ptr_eq(
+        old[0].doc.as_ref().unwrap(),
+        new[0].doc.as_ref().unwrap()
+    ));
+    assert!(!Arc::ptr_eq(&old[1].item, &new[1].item));
 }

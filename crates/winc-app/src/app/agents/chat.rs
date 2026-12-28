@@ -1269,13 +1269,21 @@ impl App {
         {
             previous.located = Instant::now() - LOCATE;
         }
+        let previous = (!winc_agent::tree::is_local(&address) && view.target == Some(process))
+            .then(|| (view.session_id.clone(), view.rows.clone()));
         let earlier = std::mem::take(&mut view.request_earlier);
         let busy = working || !view.outgoing.is_empty() || view.has_running_background();
         let (tx, rx) = mpsc::channel();
         let proxy = self.link.proxy.clone();
         winc_editor::background::spawn_blocking(move || {
             if !winc_agent::tree::is_local(&address) {
-                let _ = tx.send(remote::load(hc.as_deref(), address, process, &front));
+                let _ = tx.send(remote::load(
+                    hc.as_deref(),
+                    address,
+                    process,
+                    &front,
+                    previous.as_ref(),
+                ));
             } else if let Some(places) = Places::current() {
                 let mut result = load(address, source, process, &front, &places, earlier);
                 if let Some(source) = &mut result.source
@@ -1401,21 +1409,14 @@ impl App {
             let same_session = view.target == target && view.session_id == session_id;
             if same_session
                 && !winc_agent::tree::is_local(&loaded.address)
-                && let Some(rows) = loaded.rows.as_mut()
+                && let Some(rows) = loaded.rows.as_ref()
+                && rows.len() == view.rows.len()
+                && rows
+                    .iter()
+                    .zip(&view.rows)
+                    .all(|(a, b)| Arc::ptr_eq(&a.item, &b.item))
             {
-                for (new, old) in rows.iter_mut().zip(&view.rows) {
-                    if new.item == old.item {
-                        *new = old.clone();
-                    }
-                }
-                if rows.len() == view.rows.len()
-                    && rows
-                        .iter()
-                        .zip(&view.rows)
-                        .all(|(a, b)| Arc::ptr_eq(&a.item, &b.item))
-                {
-                    loaded.rows = None;
-                }
+                loaded.rows = None;
             }
             let changed_session = view.session_id.is_some()
                 && (view.session_id != session_id
@@ -1581,7 +1582,7 @@ impl App {
         let Some(view) = self.agents.chat.views.get(address) else {
             return false;
         };
-        if view.permissions.dialog.is_some() {
+        if view.permissions.dialog.is_some() || view.catalog.switching() {
             return false;
         }
         let name = self.chat_agent_label(address);
@@ -1843,12 +1844,17 @@ impl App {
         let Some(view) = self.agents.chat.views.get(address) else {
             return;
         };
-        if (view.outgoing.iter()).any(|out| {
-            matches!(
-                out.stage,
-                Stage::Sending(_) | Stage::Snapshot(_) | Stage::Stopping(_) | Stage::Settling(_)
-            )
-        }) {
+        if view.catalog.switching()
+            || (view.outgoing.iter()).any(|out| {
+                matches!(
+                    out.stage,
+                    Stage::Sending(_)
+                        | Stage::Snapshot(_)
+                        | Stage::Stopping(_)
+                        | Stage::Settling(_)
+                )
+            })
+        {
             return;
         }
         let Some(at) = (view.outgoing.iter()).position(|out| {

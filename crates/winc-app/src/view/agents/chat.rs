@@ -371,12 +371,18 @@ fn draw_list(
         view.hover_rows.clear();
         view.settle_turn(paint.working);
         if view.find.as_ref().is_some_and(|f| f.dirty) {
-            for i in 0..view.rows.len() {
-                if matches!(
-                    view.rows[i].item.as_ref(),
-                    ChatItem::User(_) | ChatItem::Assistant(_)
-                ) {
-                    ensure_layout(app, frame, column.w, i, view);
+            if view
+                .find
+                .as_ref()
+                .is_some_and(|f| !f.field.text().trim().is_empty())
+            {
+                for i in 0..view.rows.len() {
+                    if matches!(
+                        view.rows[i].item.as_ref(),
+                        ChatItem::User(_) | ChatItem::Assistant(_)
+                    ) {
+                        ensure_layout(app, frame, column.w, i, view);
+                    }
                 }
             }
             view.update_find();

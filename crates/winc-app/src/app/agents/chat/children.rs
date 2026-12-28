@@ -156,7 +156,7 @@ fn read(child: Child, front: Option<Front>, hc: Option<&Path>) -> Vec<String> {
                 return Vec::new();
             };
             if !winc_agent::tree::is_local(&address) {
-                let rows = remote::load(hc, address, process, &front)
+                let rows = remote::load(hc, address, process, &front, None)
                     .rows
                     .unwrap_or_default();
                 return dialogue(rows.iter().map(|r| r.item.as_ref()));

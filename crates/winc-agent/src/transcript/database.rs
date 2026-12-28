@@ -234,12 +234,8 @@ fn opencode(connection: &Connection, session: &str) -> rusqlite::Result<Read> {
                 {
                     parts.push((text(json, "type").to_owned(), json.clone()));
                 }
-                match kind.as_str() {
-                    "user" => {
-                        push_user(&mut entries, vec![text(data, "text")], data.get("files"));
-                    }
-                    "assistant" => push_assistant(&mut entries, &parts, data),
-                    _ => {}
+                if matches!(kind.as_str(), "user" | "assistant") {
+                    push_message(&mut entries, kind, data, &parts, true);
                 }
             }
             return Ok(Read { entries, truncated });
@@ -266,21 +262,63 @@ fn opencode(connection: &Connection, session: &str) -> rusqlite::Result<Read> {
                 parts.push((text(&json, "type").to_owned(), json));
             }
         }
-        if text(data, "role") == "user" {
-            let said = (parts.iter())
-                .filter(|(kind, _)| kind == "text")
-                .map(|(_, json)| text(json, "text"))
-                .collect();
-            let files: Vec<Json> = (parts.iter())
-                .filter(|(kind, _)| kind == "file")
-                .map(|(_, json)| json.clone())
-                .collect();
-            push_user(&mut entries, said, Some(&Json::Array(files)));
-        } else {
-            push_assistant(&mut entries, &parts, data);
-        }
+        push_message(&mut entries, text(data, "role"), data, &parts, false);
     }
     Ok(Read { entries, truncated })
+}
+
+fn push_message(
+    entries: &mut Vec<Entry>,
+    kind: &str,
+    data: &Json,
+    parts: &[(String, Json)],
+    v2: bool,
+) {
+    if kind == "user" && v2 {
+        push_user(entries, vec![text(data, "text")], data.get("files"));
+        return;
+    }
+    if kind == "user" {
+        let said = (parts.iter())
+            .filter(|(kind, _)| kind == "text")
+            .map(|(_, json)| text(json, "text"))
+            .collect();
+        let files: Vec<Json> = (parts.iter())
+            .filter(|(kind, _)| kind == "file")
+            .map(|(_, json)| json.clone())
+            .collect();
+        push_user(entries, said, Some(&Json::Array(files)));
+    } else {
+        push_assistant(entries, parts, data);
+    }
+}
+
+impl super::Transcript {
+    /// 远端只提供有界的消息数据，绝不打开远端返回的路径。
+    pub(crate) fn read_remote_opencode(&mut self, row: &Json) -> Option<()> {
+        let kind = text(row, "kind");
+        if !matches!(kind, "assistant" | "user") {
+            return None;
+        }
+        let parts = row
+            .get("parts")?
+            .as_array()?
+            .iter()
+            .map(|v| (text(v, "type").to_owned(), v.clone()))
+            .collect::<Vec<_>>();
+        let mut entries = Vec::new();
+        push_message(
+            &mut entries,
+            kind,
+            row.get("data")?,
+            &parts,
+            row.get("v2")?.as_bool()?,
+        );
+        for entry in entries {
+            self.read_stored(entry);
+        }
+        Some(())
+    }
 }
 
 fn push_user(entries: &mut Vec<Entry>, said: Vec<&str>, files: Option<&Json>) {

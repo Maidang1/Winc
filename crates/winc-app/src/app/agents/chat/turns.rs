@@ -321,19 +321,28 @@ impl ChatView {
 
     /// 换成新读到的各行，工具调用完成后地址会变，展开状态跟着移过去。
     pub(super) fn replace_rows(&mut self, rows: Vec<Row>) {
-        let same = |a: &Row, b: &Row| {
-            let name = |row: &Row| match &*row.item {
-                ChatItem::Tool { name, detail, .. } => Some((name.clone(), detail.clone())),
-                _ => None,
+        // 已展开工具按原消息、偏移及参数匹配。状态可以从运行变为完成。
+        // 借用名称和摘要，避免每个工具重新扫描、复制整段历史。
+        fn identity(row: &Row) -> Option<(Option<&str>, Option<u64>, &str, &str)> {
+            let ChatItem::Tool { name, detail, .. } = row.item.as_ref() else {
+                return None;
             };
-            a.meta.id == b.meta.id && a.meta.byte_offset == b.meta.byte_offset && name(a) == name(b)
-        };
-        let opened: Vec<usize> = (0..self.rows.len())
-            .filter(|&i| self.open.contains(&self.tool_key(i)))
-            .collect();
-        for i in opened {
-            if let Some(new) = rows.iter().find(|row| same(row, &self.rows[i])) {
-                self.open.insert(address(new) + TOOL);
+            Some((row.meta.id.as_deref(), row.meta.byte_offset, name, detail))
+        }
+        if self.open.iter().any(|key| key & 7 == TOOL) {
+            let mut opened = self
+                .rows
+                .iter()
+                .filter(|row| self.open.contains(&(address(row) + TOOL)))
+                .filter_map(identity)
+                .collect::<std::collections::HashSet<_>>();
+            for row in &rows {
+                if opened.is_empty() {
+                    break;
+                }
+                if identity(row).is_some_and(|id| opened.remove(&id)) {
+                    self.open.insert(address(row) + TOOL);
+                }
             }
         }
         self.geometry = None;
@@ -463,6 +472,20 @@ mod tests {
 
     fn said(text: &str, secs: i64) -> Row {
         row(ChatItem::Assistant(text.into()), secs)
+    }
+
+    #[test]
+    fn expanded_tool_follows_metadata_through_reordering_and_completion() {
+        let mut view = ChatView::default();
+        let mut old = edit("a.rs", 0, ToolState::Running);
+        old.meta.byte_offset = Some(8);
+        view.replace_rows(vec![old]);
+        view.open.insert(view.tool_key(0));
+        let mut finished = edit("a.rs", 1, ToolState::Done);
+        finished.meta.byte_offset = Some(8);
+        view.replace_rows(vec![edit("a.rs", 0, ToolState::Done), finished]);
+        assert!(!view.open.contains(&view.tool_key(0)));
+        assert!(view.open.contains(&view.tool_key(1)));
     }
 
     #[test]
