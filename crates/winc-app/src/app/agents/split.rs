@@ -513,10 +513,16 @@ mod tests {
         let left_pt = (left_rect.x + 12., left_rect.y + 12.);
         let right_pt = (right_rect.x + 12., right_rect.y + 12.);
 
-        // Both sides hit-test as terminal, and sizing follows the focused terminal pane.
+        // Both sides hit-test as terminal, sizing follows the focused terminal pane, and
+        // incremental terminal_change covers both non-equal-width panes without dropping either.
         assert!(app.terminal_group_at(left_pt.0, left_pt.1).is_some());
         assert!(app.terminal_group_at(right_pt.0, right_pt.1).is_some());
         assert!((app.editor_terminal_card(doc1).w - left_rect.w).abs() < 1.0);
+        let tab_id = app.terminal.tab().unwrap().id;
+        let (_, both_damage) = app.terminal_change(tab_id, &[0], true).unwrap();
+        assert!(both_damage.x <= left_rect.x + 1.0);
+        assert!(both_damage.right() >= right_rect.right() - 1.0);
+        assert!(both_damage.h < left_rect.h);
 
         click(&mut app, right_pt);
         assert_eq!(app.editor.panes.focused, right);
@@ -528,9 +534,14 @@ mod tests {
         assert_eq!(app.focus, Focus::Terminal);
         assert!((app.editor_terminal_card(doc1).w - left_rect.w).abs() < 1.0);
 
-        // Switch left back to chat, then switch right pane to session t2 via real attach/retire path.
+        // Switch left back to chat: single-side terminal damage shrinks back to right pane only.
         app.toggle_agent_chat();
         assert!(app.chat_address_in(doc1, left).is_some());
+        paint(&mut app);
+        let (_, right_only_damage) = app.terminal_change(tab_id, &[0], true).unwrap();
+        assert!(right_only_damage.x >= right_rect.x - 1.0);
+        assert!(right_only_damage.right() <= right_rect.right() + 1.0);
+
         app.focus_pane(right);
         app.agents.current_address = Some("t2".into());
         attach(
@@ -556,5 +567,11 @@ mod tests {
         assert_eq!(app.editor.panes.focused, left);
         assert_eq!(app.shown_chat().unwrap().1, "t1");
         assert_eq!(app.focus, Focus::AgentChat);
+        // After closing split and switching back to terminal, damage is strictly single-pane.
+        app.toggle_agent_chat();
+        paint(&mut app);
+        let (_, single_damage) = app.terminal_change(tab_id, &[0], true).unwrap();
+        assert!((single_damage.w - app.layout.editor.w).abs() <= 1.0);
+        assert!(single_damage.h < app.layout.editor.h);
     }
 }

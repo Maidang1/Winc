@@ -182,10 +182,10 @@ impl App {
         None
     }
 
-    /// 记下终端这次画在哪里。
+    /// 记下终端这次画在哪里；同一 PTY 在多个窗格并排显示时保留各自区域。
     pub(crate) fn note_terminal(&self, drawn: DrawnTerminal) {
         let mut all = self.frame.incremental.drawn_terminals.borrow_mut();
-        all.retain(|old| old.id != drawn.id);
+        all.retain(|old| old.id != drawn.id || old.area != drawn.area);
         all.push(drawn);
     }
 
@@ -222,33 +222,80 @@ impl App {
             let at = self.layout.editor;
             return Some((id, Rect::new(at.x, at.y, 1.0, 1.0)));
         }
+        // 同一终端只保留当前仍可见的窗格区域，避免切回对话或关闭分屏后残留旧区域。
+        let visible_areas: Option<Vec<Rect>> = editor.map(|doc| {
+            if self.panes.rects.is_empty() {
+                if self.editor.active().is_some_and(|d| d.id == doc)
+                    && self.chat_address_in(doc, self.editor.panes.focused).is_none()
+                {
+                    vec![self.layout.editor]
+                } else {
+                    Vec::new()
+                }
+            } else {
+                let focused_doc = self.editor.active().map(|d| d.id);
+                self.panes
+                    .rects
+                    .iter()
+                    .filter_map(|pane| {
+                        let active = if pane.id == self.editor.panes.focused {
+                            focused_doc
+                        } else {
+                            self.editor
+                                .panes
+                                .other(pane.id)
+                                .and_then(|other| other.active)
+                        };
+                        (active == Some(doc) && self.chat_address_in(doc, pane.id).is_none())
+                            .then_some(pane.editor)
+                    })
+                    .collect()
+            }
+        });
         let all = self.frame.incremental.drawn_terminals.borrow();
-        let drawn = all.iter().find(|drawn| drawn.id == id)?;
-        let whole = Some((id, drawn.area));
-        // 命令块的色带、图片会跨过没有变化的行。
-        if !in_place
-            || tab.history != drawn.history
-            || tab.viewport() != drawn.viewport
-            || tab.modes != drawn.modes
-            || !tab.blocks.is_empty()
-            || !tab.images.is_empty()
-        {
-            return whole;
-        }
-        let cursor = tab.cursor.visible.then_some(tab.cursor.row);
-        let mut area: Option<Rect> = None;
-        for &row in rows.iter().chain(&drawn.cursor_row).chain(&cursor) {
-            let number = tab.history.1 + u64::from(row);
-            let Some(&(_, y)) = drawn.rows.iter().find(|(at, _)| *at == number) else {
-                return whole;
+        let mut combined: Option<Rect> = None;
+        for drawn in all.iter().filter(|drawn| {
+            drawn.id == id
+                && visible_areas.as_ref().is_none_or(|areas| {
+                    areas.iter().any(|area| {
+                        let ix = area.intersect(drawn.area);
+                        ix.w > 0.0 && ix.h > 0.0
+                    })
+                })
+        }) {
+            let rect = if !in_place
+                || tab.history != drawn.history
+                || tab.viewport() != drawn.viewport
+                || tab.modes != drawn.modes
+                || !tab.blocks.is_empty()
+                || !tab.images.is_empty()
+            {
+                drawn.area
+            } else {
+                let cursor = tab.cursor.visible.then_some(tab.cursor.row);
+                let mut area: Option<Rect> = None;
+                let mut missing = false;
+                for &row in rows.iter().chain(&drawn.cursor_row).chain(&cursor) {
+                    let number = tab.history.1 + u64::from(row);
+                    let Some(&(_, y)) = drawn.rows.iter().find(|(at, _)| *at == number) else {
+                        missing = true;
+                        break;
+                    };
+                    // 字形可能略微超出行高。
+                    let (lh, spill) = (drawn.line_height, drawn.line_height / 4.0);
+                    let row = Rect::new(drawn.area.x, y - spill, drawn.area.w, lh + spill * 2.0);
+                    area = Some(area.map_or(row, |area| union(area, row)));
+                }
+                if missing {
+                    drawn.area
+                } else {
+                    // 没有要画的行时也要画一次：画完才给辅助进程额度，让它发下一帧。
+                    area.map_or(drawn.area, |area| area.intersect(drawn.area))
+                }
             };
-            // 字形可能略微超出行高。
-            let (lh, spill) = (drawn.line_height, drawn.line_height / 4.0);
-            let row = Rect::new(drawn.area.x, y - spill, drawn.area.w, lh + spill * 2.0);
-            area = Some(area.map_or(row, |area| union(area, row)));
+            combined = Some(combined.map_or(rect, |old| union(old, rect)));
         }
-        // 没有要画的行时也要画一次：画完才给辅助进程额度，让它发下一帧。
-        area.map_or(whole, |area| Some((id, area.intersect(drawn.area))))
+        combined.map(|rect| (id, rect))
     }
 
     /// 记录一处参与闪烁的光标矩形（完整帧期间调用，不论当前 `blink.visible` 为真或假）。
