@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use cpui_render::{Color, Font, FontWeight, Frame, Rect};
 use unicode_segmentation::UnicodeSegmentation;
+use winc_core::wrap::{no_line_end, no_line_start};
 use winc_i18n::t;
 use winc_preview::markdown::{Alert, Align, Block, IMAGE_MARK, Inline, Markdown, Style};
 use winc_syntax::TokenKind;
@@ -77,13 +78,12 @@ impl MdTextMap {
         id
     }
 
-    fn push_run(
+    fn push_run_with_advances(
         &mut self,
         rect: Rect,
         line_id: usize,
         text: &str,
-        frame: &mut Frame<'_>,
-        font: Font,
+        advances: &[f32],
     ) {
         if text.is_empty() {
             return;
@@ -92,25 +92,39 @@ impl MdTextMap {
         self.plain.push_str(text);
         let end = self.plain.len();
 
-        let chars: Vec<char> = text.chars().collect();
-        let advances = frame.advances(font, &chars);
         let stop_start = self.x_stops.len();
+        self.x_stops.reserve(advances.len() + 1);
         let mut x = rect.x;
         self.x_stops.push((start, x));
-        let fallback_w = if chars.is_empty() {
-            0.0
-        } else {
-            rect.w / chars.len() as f32
-        };
-        let aligned = advances.len() == chars.len();
         for (k, (i, c)) in text.char_indices().enumerate() {
-            let adv = if aligned {
-                advances[k]
-            } else {
-                advances.get(k).copied().unwrap_or(fallback_w)
-            };
+            let adv = advances.get(k).copied().unwrap_or(0.0);
             x += adv;
             self.x_stops.push((start + i + c.len_utf8(), x));
+        }
+        let stop_end = self.x_stops.len();
+        self.runs.push(MdHitRun {
+            rect,
+            bytes: start..end,
+            stops: stop_start..stop_end,
+            line_id,
+        });
+    }
+
+    fn push_mono_ascii_run(&mut self, rect: Rect, line_id: usize, text: &str, cell: f32) {
+        if text.is_empty() {
+            return;
+        }
+        let start = self.plain.len();
+        self.plain.push_str(text);
+        let end = self.plain.len();
+
+        let stop_start = self.x_stops.len();
+        self.x_stops.reserve(text.len() + 1);
+        let mut x = rect.x;
+        self.x_stops.push((start, x));
+        for i in 0..text.len() {
+            x += cell;
+            self.x_stops.push((start + i + 1, x));
         }
         let stop_end = self.x_stops.len();
         self.runs.push(MdHitRun {
@@ -199,10 +213,16 @@ impl MdTextMap {
     /// 返回包含 `byte` 的视觉行所覆盖的全部字节范围。
     fn line_range(&self, byte: usize) -> Range<usize> {
         let byte = clamp_char_boundary(&self.plain, byte);
+        // 优先半开区间 `[start, end)`，避免折行首字节恰好等于上一行 `end` 时误选上一行。
         let run = self
             .runs
             .iter()
-            .find(|r| r.bytes.start <= byte && byte <= r.bytes.end);
+            .find(|r| r.bytes.start <= byte && byte < r.bytes.end)
+            .or_else(|| {
+                self.runs
+                    .iter()
+                    .find(|r| r.bytes.start <= byte && byte <= r.bytes.end)
+            });
         let Some(run) = run else {
             return byte..byte;
         };
@@ -320,6 +340,7 @@ pub(crate) struct CachedMdLayout {
 enum MdTone {
     Primary,
     Muted,
+    Subtle,
     Link,
     Alert(Alert),
     Token(TokenKind),
@@ -329,13 +350,18 @@ enum MdTone {
 enum MdFill {
     GroupBg,
     CodeHeader,
+    CodeGutterLine,
     InlineCode,
     QuoteBg,
     QuoteBar,
+    NestedQuoteBg,
+    NestedQuoteBar,
     AlertBg(Alert),
     AlertBar(Alert),
     TableHead,
     TableStripe,
+    TableColLine,
+    ListGuide,
     Mark,
     Separator,
     ChromeLine,
@@ -477,6 +503,22 @@ fn room_key(room: f32) -> u32 {
     room.round().max(0.0) as u32
 }
 
+fn items_bottom(items: &[MdItem]) -> Option<f32> {
+    items
+        .iter()
+        .map(|item| match item {
+            MdItem::Text { rect, .. }
+            | MdItem::Rect { rect, .. }
+            | MdItem::Border(rect, ..)
+            | MdItem::Checkbox { rect, .. }
+            | MdItem::Strike(rect)
+            | MdItem::Underline { rect, .. } => rect.bottom(),
+            MdItem::AlertIcon { center, .. } => center.1 + 7.0,
+            MdItem::DetailsChevron { center } => center.1 + 6.0,
+        })
+        .reduce(f32::max)
+}
+
 /// 按宽度 `room` 排版文档 `doc`。
 pub(crate) fn layout_document(
     app: &App,
@@ -495,6 +537,7 @@ pub(crate) fn layout_document(
         link_urls: Vec::new(),
         text_map: MdTextMap::default(),
         list_depth: 0,
+        quote_depth: 0,
         quote_muted: false,
     };
     let mut height = layouter.blocks(0.0, 0.0, room, &doc.blocks, true);
@@ -507,18 +550,7 @@ pub(crate) fn layout_document(
     );
     // 聊天视图自己安排各项的间距，去掉最后一段之后的空白。
     if look == Look::Chat {
-        height = (items.iter())
-            .map(|item| match item {
-                MdItem::Text { rect, .. }
-                | MdItem::Rect { rect, .. }
-                | MdItem::Border(rect, ..)
-                | MdItem::Checkbox { rect, .. }
-                | MdItem::Strike(rect)
-                | MdItem::Underline { rect, .. } => rect.bottom(),
-                MdItem::AlertIcon { center, .. } => center.1 + 7.0,
-                MdItem::DetailsChevron { center } => center.1 + 6.0,
-            })
-            .fold(0.0, f32::max);
+        height = items_bottom(&items).unwrap_or(0.0);
     }
     CachedMdLayout {
         doc_key: std::ptr::from_ref(doc) as usize,
@@ -549,24 +581,28 @@ pub(crate) fn layout_plain(
     let mut text_map = MdTextMap::default();
     let (mut y, mut width) = (0.0, 0.0_f32);
     let mut first = true;
-    for line in text.lines() {
-        let line = line.replace('\t', "    ");
+    for raw_line in text.lines() {
+        let expanded = raw_line.contains('\t').then(|| raw_line.replace('\t', "    "));
+        let line = expanded.as_deref().unwrap_or(raw_line);
         if !first {
             text_map.plain.push('\n');
         }
         first = false;
-        let parts = winc_layout::wrap_ranges(&line, room, |r| frame.measure(font, &line[r]), |r| r);
+        let measured = MeasuredLine::plain(frame, font, line);
+        let parts = wrap_measured(line, &measured, room);
         let mut consumed = 0;
-        for range in parts {
-            // wrap_ranges 略过行首尾空格。视觉折行不改变引用文本及其字节偏移。
+        for (range, c_range) in parts {
+            // 视觉折行略过行首尾空格，但不改变纯文本及其字节偏移。
             text_map.plain.push_str(&line[consumed..range.start]);
             consumed = range.end;
             let part = &line[range];
-            let part_w = frame.measure(font, part);
+            let part_w =
+                (measured.raw_prefix[c_range.end] - measured.raw_prefix[c_range.start]).max(0.0);
+            let adv = &measured.raw_advances[c_range];
             width = width.max(part_w);
             let rect = Rect::new(0.0, y, part_w, line_h);
             let line_id = text_map.begin_line();
-            text_map.push_run(rect, line_id, part, frame, font);
+            text_map.push_run_with_advances(rect, line_id, part, adv);
             items.push(MdItem::Text {
                 rect: Rect::new(0.0, y, room, line_h),
                 font,
@@ -631,15 +667,20 @@ pub(crate) fn draw_layout_highlighted(
                 let color = match fill {
                     MdFill::GroupBg => p.group_bg,
                     MdFill::CodeHeader => p.text.alpha(if p.dark { 0.04 } else { 0.028 }),
+                    MdFill::CodeGutterLine => chrome.line.alpha(0.60),
                     MdFill::InlineCode => p.text.alpha(if p.dark { 0.09 } else { 0.055 }),
                     MdFill::QuoteBg => p.text.alpha(if p.dark { 0.032 } else { 0.025 }),
-                    MdFill::QuoteBar => p.text.alpha(if p.dark { 0.24 } else { 0.20 }),
+                    MdFill::QuoteBar => p.text.alpha(if p.dark { 0.30 } else { 0.26 }),
+                    MdFill::NestedQuoteBg => p.text.alpha(if p.dark { 0.048 } else { 0.036 }),
+                    MdFill::NestedQuoteBar => p.text.alpha(if p.dark { 0.22 } else { 0.18 }),
                     MdFill::AlertBg(alert) => {
                         alert_color(p.dark, *alert).alpha(if p.dark { 0.10 } else { 0.065 })
                     }
                     MdFill::AlertBar(alert) => alert_color(p.dark, *alert),
                     MdFill::TableHead => chrome.wash,
                     MdFill::TableStripe => p.text.alpha(if p.dark { 0.022 } else { 0.016 }),
+                    MdFill::TableColLine => chrome.line.alpha(0.55),
+                    MdFill::ListGuide => chrome.line.alpha(0.70),
                     MdFill::Mark => p.warning.alpha(if p.dark { 0.26 } else { 0.22 }),
                     MdFill::Separator => p.separator,
                     MdFill::ChromeLine => chrome.line,
@@ -694,6 +735,7 @@ pub(crate) fn draw_layout_highlighted(
                 let color: Color = match tone {
                     MdTone::Primary => p.text,
                     MdTone::Muted => p.text_muted,
+                    MdTone::Subtle => p.text_dim.alpha(0.65),
                     MdTone::Link => link,
                     MdTone::Alert(alert) => alert_color(p.dark, *alert),
                     MdTone::Token(kind) => p.token(*kind),
@@ -893,7 +935,9 @@ impl Clean {
         (left, right)
     }
 
-    /// `range` 的宽度，行内代码的两端各多出对应内边距与外留白。
+    /// `range` 的宽度，行内代码的两端各多出对应内边距与外留白（供测量单行或测试使用）。
+    #[cfg(test)]
+    #[allow(dead_code)]
     fn width(&self, frame: &mut Frame<'_>, look: TextLook, chat: bool, range: Range<usize>) -> f32 {
         let pad = if chat { CODE_PAD_CHAT } else { CODE_PAD_COMPACT };
         let first = self.runs.partition_point(|(run, _)| run.end <= range.start);
@@ -911,6 +955,476 @@ impl Clean {
                 w
             })
             .sum()
+    }
+}
+
+/// 行内代码重叠区相对于某个 `\n` 分段的附加边距元数据，用于在窄单元格中零重测调整内边距。
+#[derive(Clone, Copy)]
+struct CodeWrapSpan {
+    c_start: usize,
+    c_end: usize,
+    left_gap: f32,
+    right_gap: f32,
+    pad_left: bool,
+    pad_right: bool,
+}
+
+/// 一条不含 `\n` 的逻辑行的预测量数据：一次 `advances_in` 调用同时服务折行、绘制与选区命中。
+struct MeasuredLine {
+    /// 纯 ASCII 时留空以 O(1) 字节即字符索引；非 ASCII 时存各字符相对行首的字节偏移。
+    char_bytes: Vec<usize>,
+    /// 每个字符的原始步进宽度（不含行内代码胶囊内边距与外留白）。
+    raw_advances: Vec<f32>,
+    /// `raw_advances` 的前缀和，长度为 `char_count + 1`。
+    raw_prefix: Vec<f32>,
+    /// 若行内含 `Style::CODE`，保存包含胶囊内边距与外留白的前缀和。
+    wrap_prefix: Option<Vec<f32>>,
+    /// 若行内含 `Style::CODE`，记录各代码段元数据以便窄单元格重算 `wrap_prefix`。
+    code_spans: Vec<CodeWrapSpan>,
+}
+
+impl MeasuredLine {
+    fn plain(frame: &mut Frame<'_>, font: Font, text: &str) -> Self {
+        let char_bytes = if text.is_ascii() {
+            Vec::new()
+        } else {
+            text.char_indices().map(|(i, _)| i).collect()
+        };
+        let char_count = if char_bytes.is_empty() {
+            text.len()
+        } else {
+            char_bytes.len()
+        };
+        let mut raw_advances = if text.is_empty() {
+            Vec::new()
+        } else {
+            frame.advances_in(font, text, 0..text.len())
+        };
+        normalize_advances(&mut raw_advances, char_count);
+        let raw_prefix = build_prefix(&raw_advances);
+        Self {
+            char_bytes,
+            raw_advances,
+            raw_prefix,
+            wrap_prefix: None,
+            code_spans: Vec::new(),
+        }
+    }
+
+    fn clean(
+        frame: &mut Frame<'_>,
+        clean: &Clean,
+        part_abs: Range<usize>,
+        runs: &[(Range<usize>, Style)],
+        look: TextLook,
+        chat: bool,
+        code_pad: f32,
+    ) -> Self {
+        let part_text = &clean.text[part_abs.clone()];
+        let char_bytes = if part_text.is_ascii() {
+            Vec::new()
+        } else {
+            part_text.char_indices().map(|(i, _)| i).collect()
+        };
+        let char_count = if char_bytes.is_empty() {
+            part_text.len()
+        } else {
+            char_bytes.len()
+        };
+        let mut raw_advances = Vec::with_capacity(char_count);
+        let mut code_spans = Vec::new();
+        let mut cursor = part_abs.start;
+        for (run, style) in runs {
+            let overlap = run.start.max(part_abs.start)..run.end.min(part_abs.end);
+            if overlap.is_empty() {
+                continue;
+            }
+            if overlap.start > cursor {
+                let gap_chars = clean.text[cursor..overlap.start].chars().count();
+                raw_advances.extend(std::iter::repeat_n(0.0, gap_chars));
+            }
+            let c_start = raw_advances.len();
+            let font = run_font(look, *style, chat);
+            let mut adv = frame.advances_in(font, &clean.text, overlap.clone());
+            let count = clean.text[overlap.clone()].chars().count();
+            normalize_advances(&mut adv, count);
+            raw_advances.extend(adv);
+            let c_end = raw_advances.len();
+            if style.has(Style::CODE) && c_end > c_start {
+                let (left_gap, right_gap) = clean.code_outer_pad(run, &overlap, chat);
+                code_spans.push(CodeWrapSpan {
+                    c_start,
+                    c_end,
+                    left_gap,
+                    right_gap,
+                    pad_left: overlap.start == run.start,
+                    pad_right: overlap.end == run.end,
+                });
+            }
+            cursor = overlap.end;
+        }
+        if cursor < part_abs.end {
+            let gap_chars = clean.text[cursor..part_abs.end].chars().count();
+            raw_advances.extend(std::iter::repeat_n(0.0, gap_chars));
+        }
+        normalize_advances(&mut raw_advances, char_count);
+        let raw_prefix = build_prefix(&raw_advances);
+        let wrap_prefix = build_wrap_prefix(&raw_advances, &code_spans, code_pad);
+        Self {
+            char_bytes,
+            raw_advances,
+            raw_prefix,
+            wrap_prefix,
+            code_spans,
+        }
+    }
+
+    fn has_code(&self) -> bool {
+        !self.code_spans.is_empty()
+    }
+
+    fn recompute_wrap_prefix(&mut self, code_pad: f32) {
+        self.wrap_prefix = build_wrap_prefix(&self.raw_advances, &self.code_spans, code_pad);
+    }
+
+    fn char_idx(&self, byte: usize) -> usize {
+        if self.char_bytes.is_empty() {
+            byte.min(self.raw_advances.len())
+        } else {
+            self.char_bytes.partition_point(|&b| b < byte)
+        }
+    }
+
+    fn char_byte_at(&self, text_len: usize, ci: usize) -> usize {
+        if self.char_bytes.is_empty() {
+            ci.min(text_len)
+        } else {
+            self.char_bytes.get(ci).copied().unwrap_or(text_len)
+        }
+    }
+
+    fn wrap_prefix_slice(&self) -> &[f32] {
+        self.wrap_prefix.as_deref().unwrap_or(&self.raw_prefix)
+    }
+
+    fn wrap_width(&self, rel: Range<usize>) -> f32 {
+        let prefix = self.wrap_prefix_slice();
+        let a = self.char_idx(rel.start);
+        let b = self.char_idx(rel.end);
+        (prefix[b] - prefix[a]).max(0.0)
+    }
+
+    fn raw_width(&self, rel: Range<usize>) -> f32 {
+        let a = self.char_idx(rel.start);
+        let b = self.char_idx(rel.end);
+        (self.raw_prefix[b] - self.raw_prefix[a]).max(0.0)
+    }
+
+    fn raw_advances_for(&self, rel: Range<usize>) -> &[f32] {
+        let a = self.char_idx(rel.start);
+        let b = self.char_idx(rel.end);
+        &self.raw_advances[a..b]
+    }
+
+    fn total_wrap_width(&self) -> f32 {
+        *self.wrap_prefix_slice().last().unwrap_or(&0.0)
+    }
+
+    fn max_word_width(&self, text: &str) -> f32 {
+        let mut max_w = 0.0_f32;
+        let mut from = 0;
+        let bytes = text.as_bytes();
+        while from < bytes.len() {
+            while from < bytes.len() && text[from..].starts_with(char::is_whitespace) {
+                let c = text[from..].chars().next().unwrap();
+                from += c.len_utf8();
+            }
+            if from >= bytes.len() {
+                break;
+            }
+            let start = from;
+            while from < bytes.len() && !text[from..].starts_with(char::is_whitespace) {
+                let c = text[from..].chars().next().unwrap();
+                from += c.len_utf8();
+            }
+            max_w = max_w.max(self.wrap_width(start..from));
+        }
+        max_w
+    }
+}
+
+fn normalize_advances(adv: &mut Vec<f32>, char_count: usize) {
+    if adv.len() != char_count {
+        let sum: f32 = adv.iter().sum();
+        let fill = if char_count > 0 && sum > 0.0 {
+            sum / char_count as f32
+        } else {
+            0.0
+        };
+        adv.resize(char_count, fill);
+    }
+}
+
+fn build_prefix(advances: &[f32]) -> Vec<f32> {
+    let mut prefix = Vec::with_capacity(advances.len() + 1);
+    prefix.push(0.0);
+    let mut acc = 0.0;
+    for &a in advances {
+        acc += a;
+        prefix.push(acc);
+    }
+    prefix
+}
+
+fn build_wrap_prefix(
+    raw_advances: &[f32],
+    code_spans: &[CodeWrapSpan],
+    code_pad: f32,
+) -> Option<Vec<f32>> {
+    if code_spans.is_empty() {
+        return None;
+    }
+    let mut prefix = Vec::with_capacity(raw_advances.len() + 1);
+    prefix.push(0.0);
+    let mut acc = 0.0;
+    let mut span_idx = 0;
+    for (ci, &a) in raw_advances.iter().enumerate() {
+        while span_idx < code_spans.len() && code_spans[span_idx].c_end <= ci {
+            span_idx += 1;
+        }
+        let mut delta = a;
+        if let Some(span) = code_spans.get(span_idx) {
+            if ci == span.c_start {
+                delta += span.left_gap + if span.pad_left { code_pad } else { 0.0 };
+            }
+            if ci + 1 == span.c_end {
+                delta += span.right_gap + if span.pad_right { code_pad } else { 0.0 };
+            }
+        }
+        acc += delta;
+        prefix.push(acc);
+    }
+    Some(prefix)
+}
+
+fn is_break_delim(b: u8) -> bool {
+    matches!(
+        b,
+        b'/' | b'\\' | b'?' | b'&' | b'-' | b'_' | b'.' | b',' | b';' | b':' | b')' | b']' | b'}' | b'='
+    )
+}
+
+fn is_code_break_delim(b: u8) -> bool {
+    is_break_delim(b) || b == b'+'
+}
+
+fn is_grapheme_boundary(slice: &str, rel: usize) -> bool {
+    if rel == 0 || rel >= slice.len() {
+        return true;
+    }
+    unicode_segmentation::GraphemeCursor::new(rel, slice.len(), true)
+        .is_boundary(slice, 0)
+        .unwrap_or(false)
+}
+
+fn prev_grapheme_boundary(slice: &str, rel: usize) -> Option<usize> {
+    slice
+        .grapheme_indices(true)
+        .take_while(|&(at, _)| at <= rel)
+        .last()
+        .map(|(at, _)| at)
+        .filter(|&at| at > 0)
+}
+
+/// 基于预测量前缀和的 O(N) 折行：按字素簇不断开，顺序跟踪字符索引避免二分查找，
+/// 遵守中文避头尾规则，超长 URL/路径优先在分隔符处换行。返回 `(字节范围, 字符范围)`。
+fn wrap_measured(
+    text: &str,
+    measured: &MeasuredLine,
+    width: f32,
+) -> Vec<(Range<usize>, Range<usize>)> {
+    let total_chars = measured.raw_advances.len();
+    if text.is_empty() || measured.total_wrap_width() <= width {
+        return vec![(0..text.len(), 0..total_chars)];
+    }
+    let prefix = measured.wrap_prefix_slice();
+    let trim_end_range = |b_start: usize, b_end: usize, c_end: usize| -> (Range<usize>, usize) {
+        let trimmed = text[b_start..b_end].trim_end();
+        let new_b_end = b_start + trimmed.len();
+        let drop_chars = if new_b_end == b_end {
+            0
+        } else {
+            text[new_b_end..b_end].chars().count()
+        };
+        (b_start..new_b_end, c_end - drop_chars)
+    };
+    let mut lines = Vec::new();
+    let (mut start, mut end, mut start_c, mut end_c, mut w) = (0usize, 0usize, 0usize, 0usize, 0.0f32);
+    let mut char_pos = 0usize;
+    let mut pieces = text.grapheme_indices(true).peekable();
+    while let Some((from, g)) = pieces.next() {
+        let from_c = char_pos;
+        let mut to = from + g.len();
+        let mut to_c = from_c + if g.len() == 1 { 1 } else { g.chars().count() };
+        if g.len() == 1 && g.as_bytes()[0].is_ascii_graphic() {
+            while let Some(&(i, next)) = pieces
+                .peek()
+                .filter(|(_, n)| n.len() == 1 && n.as_bytes()[0].is_ascii_graphic())
+            {
+                to = i + next.len();
+                to_c += 1;
+                pieces.next();
+            }
+        }
+        char_pos = to_c;
+        let piece = &text[from..to];
+        let piece_w = (prefix[to_c] - prefix[from_c]).max(0.0);
+        if w + piece_w <= width || start == end || piece_w <= 0.0 {
+            end = to;
+            end_c = to_c;
+            w += piece_w;
+        } else if let Some((at, at_c, moved_w)) = earlier_break_measured(text, start, from)
+            .map(|at| {
+                let at_c = from_c - text[at..from].chars().count();
+                let moved_w = (prefix[from_c] - prefix[at_c]).max(0.0) + piece_w;
+                (at, at_c, moved_w)
+            })
+            .filter(|&(_, _, moved_w)| moved_w <= width)
+        {
+            let (br, new_c_end) = trim_end_range(start, at, at_c);
+            lines.push((br, start_c..new_c_end));
+            (start, end, start_c, end_c, w) = (at, to, at_c, to_c, moved_w);
+        } else {
+            let (br, new_c_end) = trim_end_range(start, end, end_c);
+            lines.push((br, start_c..new_c_end));
+            let rest = piece.trim_start();
+            let lead_bytes = piece.len() - rest.len();
+            let lead_chars = if lead_bytes == 0 {
+                0
+            } else {
+                piece[..lead_bytes].chars().count()
+            };
+            (start, end) = (from + lead_bytes, to);
+            (start_c, end_c) = (from_c + lead_chars, to_c);
+            w = if rest.is_empty() { 0.0 } else { piece_w };
+        }
+        // 单个词或长 URL 超过行宽：二分前缀和拆分；在循环外一次判断是否为纯 ASCII 以避免每行重扫余串。
+        let ascii_token = w > width && text[start..end].bytes().all(|b| b < 0x80 && b != b'\r');
+        while w > width {
+            let (first_end, first_end_c, mut head, mut head_c) = if ascii_token {
+                if end - start <= 1 {
+                    break;
+                }
+                let first_end = start + 1;
+                let first_end_c = start_c + 1;
+                let limit = prefix[start_c] + width;
+                let fit = prefix[start_c..=end_c]
+                    .partition_point(|&p| p <= limit)
+                    .saturating_sub(1);
+                if fit == 0 {
+                    lines.push((start..first_end, start_c..first_end_c));
+                    start = first_end;
+                    start_c = first_end_c;
+                    w = (prefix[end_c] - prefix[start_c]).max(0.0);
+                    continue;
+                }
+                let head_c = (start_c + fit).min(end_c);
+                let head = (start + (head_c - start_c)).min(end);
+                (first_end, first_end_c, head, head_c)
+            } else {
+                let slice = &text[start..end];
+                let mut g_iter = slice.grapheme_indices(true);
+                let Some((_, first_g)) = g_iter.next() else {
+                    break;
+                };
+                if g_iter.next().is_none() {
+                    break;
+                }
+                let first_end = start + first_g.len();
+                let first_end_c = start_c
+                    + if first_g.len() == 1 {
+                        1
+                    } else {
+                        first_g.chars().count()
+                    };
+                let limit = prefix[start_c] + width;
+                let fit = prefix[start_c..=end_c]
+                    .partition_point(|&p| p <= limit)
+                    .saturating_sub(1);
+                if fit == 0 {
+                    lines.push((start..first_end, start_c..first_end_c));
+                    start = first_end;
+                    start_c = first_end_c;
+                    w = (prefix[end_c] - prefix[start_c]).max(0.0);
+                    continue;
+                }
+                let mut head_c = (start_c + fit).min(end_c);
+                let mut head = measured.char_byte_at(text.len(), head_c).min(end);
+                if head < end && !is_grapheme_boundary(slice, head - start) {
+                    head = prev_grapheme_boundary(slice, head - start)
+                        .map_or(first_end, |rel| start + rel);
+                    head_c = start_c + text[start..head].chars().count();
+                }
+                (first_end, first_end_c, head, head_c)
+            };
+            if head <= start {
+                head = first_end;
+                head_c = first_end_c;
+            }
+            if head < end && ascii_token {
+                let min_delim_w = width * 0.45;
+                let mut i = head;
+                while i > start {
+                    let cand_c = start_c + (i - start);
+                    if prefix[cand_c] - prefix[start_c] < min_delim_w {
+                        break;
+                    }
+                    if is_break_delim(text.as_bytes()[i - 1]) {
+                        head = i;
+                        head_c = cand_c;
+                        break;
+                    }
+                    i -= 1;
+                }
+            }
+            lines.push((start..head, start_c..head_c));
+            start = head;
+            start_c = head_c;
+            w = (prefix[end_c] - prefix[start_c]).max(0.0);
+        }
+    }
+    lines.push((start..end, start_c..end_c));
+    lines
+}
+
+fn earlier_break_measured(text: &str, start: usize, mut at: usize) -> Option<usize> {
+    let before = text[start..at].chars().next_back()?;
+    let after = text[at..].chars().next();
+    if !after.is_some_and(no_line_start) && !no_line_end(before) {
+        return None;
+    }
+    let mut moved = false;
+    loop {
+        let before_char = text[start..at].chars().next_back()?;
+        let after_char = text[at..].chars().next();
+        if !after_char.is_some_and(no_line_start) && !no_line_end(before_char) {
+            return moved.then_some(at);
+        }
+        if before_char.is_whitespace() {
+            return None;
+        }
+        let (prev_rel, prev_g) = text[start..at].grapheme_indices(true).next_back()?;
+        at = start + prev_rel;
+        if prev_g.len() == 1 && prev_g.as_bytes()[0].is_ascii_graphic() {
+            at = start
+                + text[start..at]
+                    .trim_end_matches(|c: char| c.is_ascii_graphic())
+                    .len();
+        }
+        if at <= start {
+            return None;
+        }
+        moved = true;
     }
 }
 
@@ -953,6 +1467,7 @@ struct Layouter<'a, 'f> {
     link_urls: Vec<String>,
     text_map: MdTextMap,
     list_depth: usize,
+    quote_depth: usize,
     quote_muted: bool,
 }
 
@@ -985,6 +1500,37 @@ impl Layouter<'_, '_> {
         }
     }
 
+    fn heading_look(&self, level: u8, body: TextLook) -> TextLook {
+        let chat = self.chat();
+        let (size, weight, tone) = if chat {
+            match level {
+                1 => (body.size + 5.5, FontWeight::SEMIBOLD, MdTone::Primary),
+                2 => (body.size + 3.5, FontWeight::SEMIBOLD, MdTone::Primary),
+                3 => (body.size + 1.5, FontWeight::SEMIBOLD, MdTone::Primary),
+                4 => (body.size + 0.5, FontWeight::SEMIBOLD, MdTone::Primary),
+                5 => (body.size, FontWeight::SEMIBOLD, MdTone::Primary),
+                _ => (body.size, FontWeight::MEDIUM, MdTone::Muted),
+            }
+        } else {
+            let delta = match level {
+                1 => 3.5,
+                2 => 2.0,
+                _ => 0.5,
+            };
+            (body.size + delta, FontWeight::NORMAL, MdTone::Primary)
+        };
+        TextLook {
+            size,
+            weight,
+            tone,
+            line: if chat {
+                (size * 1.30).round().max(size + 4.0)
+            } else {
+                (size + 8.0).round()
+            },
+        }
+    }
+
     /// 从 `(x, y)` 起按宽度 `room` 与对齐方式 `align` 折行排一段文字，返回下沿。
     fn inline(
         &mut self,
@@ -998,68 +1544,148 @@ impl Layouter<'_, '_> {
         if clean.text.is_empty() {
             return None;
         }
-        let chat = self.chat();
-        let mut y = y;
+        let code_pad = if self.chat() {
+            CODE_PAD_CHAT
+        } else {
+            CODE_PAD_COMPACT
+        };
         let mut from = 0;
+        let mut measured_parts = Vec::new();
         for part in clean.text.split('\n') {
-            let lines = winc_layout::wrap_ranges(
-                part,
-                room,
-                |r| clean.width(self.frame, look, chat, from + r.start..from + r.end),
-                |r| from + r.start..from + r.end,
+            let part_abs = from..from + part.len();
+            let first = clean.runs.partition_point(|(r, _)| r.end <= part_abs.start);
+            let run_slice = &clean.runs[first..];
+            let measured = MeasuredLine::clean(
+                self.frame,
+                &clean,
+                part_abs.clone(),
+                run_slice,
+                look,
+                self.chat(),
+                code_pad,
             );
-            let mut consumed = from;
-            for line in lines {
+            measured_parts.push((part_abs, first, measured));
+            from += part.len() + 1;
+        }
+        self.inline_clean((x, y), room, &clean, &measured_parts, look, align, code_pad)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn inline_clean(
+        &mut self,
+        (x, y): (f32, f32),
+        room: f32,
+        clean: &Clean,
+        measured_parts: &[(Range<usize>, usize, MeasuredLine)],
+        look: TextLook,
+        align: Align,
+        code_pad: f32,
+    ) -> Option<f32> {
+        if clean.text.is_empty() {
+            return None;
+        }
+        let mut y = y;
+        for (part_abs, first_run, measured) in measured_parts {
+            let part = &clean.text[part_abs.clone()];
+            let lines = wrap_measured(part, measured, room);
+            let run_slice = &clean.runs[*first_run..];
+            let mut run_cursor = 0;
+            let mut consumed = part_abs.start;
+            for (rel_line, c_range) in lines {
+                let line = part_abs.start + rel_line.start..part_abs.start + rel_line.end;
                 self.text_map
                     .plain
                     .push_str(&clean.text[consumed..line.start]);
                 consumed = line.end;
                 let line_x = match align {
                     Align::Center => {
-                        let w = clean.width(self.frame, look, chat, line.clone());
+                        let p = measured.wrap_prefix_slice();
+                        let w = (p[c_range.end] - p[c_range.start]).max(0.0);
                         x + ((room - w) / 2.0).max(0.0)
                     }
                     Align::Right => {
-                        let w = clean.width(self.frame, look, chat, line.clone());
+                        let p = measured.wrap_prefix_slice();
+                        let w = (p[c_range.end] - p[c_range.start]).max(0.0);
                         x + (room - w).max(0.0)
                     }
                     Align::None | Align::Left => x,
                 };
-                self.line(&clean, (line_x, y), line, look);
+                self.line(
+                    clean,
+                    part_abs.start,
+                    measured,
+                    run_slice,
+                    &mut run_cursor,
+                    (line_x, y),
+                    line,
+                    look,
+                    code_pad,
+                );
                 y += look.line;
             }
             self.text_map
                 .plain
-                .push_str(&clean.text[consumed..from + part.len()]);
+                .push_str(&clean.text[consumed..part_abs.end]);
             self.text_map.plain.push('\n');
-            from += part.len() + 1;
         }
         Some(y)
     }
 
-    fn line(&mut self, clean: &Clean, (mut x, y): (f32, f32), line: Range<usize>, look: TextLook) {
+    #[allow(clippy::too_many_arguments)]
+    fn line(
+        &mut self,
+        clean: &Clean,
+        part_base: usize,
+        measured: &MeasuredLine,
+        run_slice: &[(Range<usize>, Style)],
+        run_cursor: &mut usize,
+        (mut x, y): (f32, f32),
+        line: Range<usize>,
+        look: TextLook,
+        code_pad: f32,
+    ) {
         let chat = self.chat();
-        let code_pad = if chat { CODE_PAD_CHAT } else { CODE_PAD_COMPACT };
         let line_id = self.text_map.begin_line();
-        for (run, style) in &clean.runs {
+        while *run_cursor < run_slice.len() && run_slice[*run_cursor].0.end <= line.start {
+            *run_cursor += 1;
+        }
+        let mut idx = *run_cursor;
+        while idx < run_slice.len() {
+            let (run, style) = &run_slice[idx];
+            if run.start >= line.end {
+                break;
+            }
             let part = run.start.max(line.start)..run.end.min(line.end);
             if part.is_empty() {
+                idx += 1;
                 continue;
             }
+            let rel_part = part.start - part_base..part.end - part_base;
             let font = run_font(look, *style, chat);
-            let w = clean.width(self.frame, look, chat, part.clone());
-            let mut text_x = x;
-            let mut text_y = y;
-            let mut text_w = w;
-            let mut text_h = look.line;
             let is_code = style.has(Style::CODE);
             let is_sup = style.has(Style::SUP) || style.has(Style::NOTE);
             let is_sub = style.has(Style::SUB);
+            let raw_w = measured.raw_width(rel_part.clone());
+            let (left_gap, right_gap, pad_left, pad_right) = if is_code {
+                let (lg, rg) = clean.code_outer_pad(run, &part, chat);
+                (
+                    lg,
+                    rg,
+                    if part.start == run.start { code_pad } else { 0.0 },
+                    if part.end == run.end { code_pad } else { 0.0 },
+                )
+            } else {
+                (0.0, 0.0, 0.0, 0.0)
+            };
+            let w = raw_w + left_gap + right_gap + pad_left + pad_right;
+            let mut text_x = x;
+            let mut text_y = y;
+            let mut text_w = raw_w;
+            let mut text_h = look.line;
             let code_h = (look.size + 5.0).round();
             let mut link_x = x;
             let mut link_w = w;
             if is_code {
-                let (left_gap, right_gap) = clean.code_outer_pad(run, &part, chat);
                 let pill_x = x + left_gap;
                 let pill_w = (w - left_gap - right_gap).max(0.0);
                 let pill_y = y + (look.line - code_h) / 2.0;
@@ -1069,19 +1695,12 @@ impl Layouter<'_, '_> {
                     radius: [4.5; 4],
                     fill: MdFill::InlineCode,
                 });
-                text_x = pill_x;
+                text_x = pill_x + pad_left;
                 text_y = pill_y;
-                text_w = pill_w;
+                text_w = (pill_w - pad_left - pad_right).max(0.0);
                 text_h = code_h;
                 link_x = pill_x;
                 link_w = pill_w;
-                if part.start == run.start {
-                    text_x += code_pad;
-                    text_w = (text_w - code_pad).max(0.0);
-                }
-                if part.end == run.end {
-                    text_w = (text_w - code_pad).max(0.0);
-                }
             }
             if style.has(Style::MARK) {
                 let mark_h = (look.size + 4.0).round();
@@ -1111,12 +1730,12 @@ impl Layouter<'_, '_> {
                 look.size
             };
             let piece = &clean.text[part];
-            self.text_map.push_run(
+            let advances = measured.raw_advances_for(rel_part);
+            self.text_map.push_run_with_advances(
                 Rect::new(text_x, y, text_w, look.line),
                 line_id,
                 piece,
-                self.frame,
-                font,
+                advances,
             );
             let link_url = if style.link > 0 {
                 clean
@@ -1162,6 +1781,13 @@ impl Layouter<'_, '_> {
                 )));
             }
             x += w;
+            if run.end <= line.end {
+                idx += 1;
+                *run_cursor = idx;
+            } else {
+                *run_cursor = idx;
+                break;
+            }
         }
     }
 
@@ -1189,33 +1815,7 @@ impl Layouter<'_, '_> {
         for block in blocks {
             match block {
                 Block::Heading(level, inline) => {
-                    let (size, weight, tone) = if chat {
-                        match *level {
-                            1 => (body.size + 5.5, FontWeight::SEMIBOLD, MdTone::Primary),
-                            2 => (body.size + 3.5, FontWeight::SEMIBOLD, MdTone::Primary),
-                            3 => (body.size + 1.5, FontWeight::SEMIBOLD, MdTone::Primary),
-                            4 => (body.size + 0.5, FontWeight::SEMIBOLD, MdTone::Primary),
-                            5 => (body.size, FontWeight::SEMIBOLD, MdTone::Primary),
-                            _ => (body.size, FontWeight::MEDIUM, MdTone::Muted),
-                        }
-                    } else {
-                        let delta = match *level {
-                            1 => 3.5,
-                            2 => 2.0,
-                            _ => 0.5,
-                        };
-                        (body.size + delta, FontWeight::NORMAL, MdTone::Primary)
-                    };
-                    let look = TextLook {
-                        size,
-                        weight,
-                        tone,
-                        line: if chat {
-                            (size * 1.30).round().max(size + 4.0)
-                        } else {
-                            (size + 8.0).round()
-                        },
-                    };
+                    let look = self.heading_look(*level, body);
                     let before = match (first, chat, *level) {
                         (true, _, _) => 0.0,
                         (_, true, 1) => 22.0,
@@ -1255,15 +1855,21 @@ impl Layouter<'_, '_> {
                             (false, _) => 4.0,
                         };
                 }
-                Block::Code { lang, text, .. } => y = self.code(x, y, room, lang, text),
-                Block::Math(expr, _) => y = self.code(x, y, room, "latex", expr),
+                Block::Code { lang, text, .. } => y = self.code(x, y, room, lang, text, false),
+                Block::Math(expr, _) => y = self.code(x, y, room, "latex", expr, true),
                 Block::Quote(alert, inner) => {
                     if let Some(kind) = *alert {
                         let start = y;
                         let bg_at = self.out.len();
-                        let inner_x = x + 18.0;
-                        let inner_w = (room - 32.0).max(0.0);
-                        let title_y = start + 10.0;
+                        let (pad_left, pad_right) = if room < 260.0 {
+                            (14.0, 10.0)
+                        } else {
+                            (18.0, 14.0)
+                        };
+                        let pad_y = 10.0;
+                        let inner_x = x + pad_left;
+                        let inner_w = (room - pad_left - pad_right).max(0.0);
+                        let title_y = start + pad_y;
                         let title_font = Font::ui(body.size).weight(FontWeight::SEMIBOLD);
                         self.out.push(MdItem::AlertIcon {
                             center: (inner_x + 7.0, title_y + body.line / 2.0),
@@ -1283,16 +1889,17 @@ impl Layouter<'_, '_> {
                             text: alert_title(kind).to_owned(),
                         });
                         let body_start = title_y + body.line + 4.0;
+                        let body_items_start = self.out.len();
                         let prev_muted = self.quote_muted;
                         self.quote_muted = false;
-                        let body_end = self.blocks(inner_x, body_start, inner_w, inner, false);
+                        self.quote_depth += 1;
+                        let _ = self.blocks(inner_x, body_start, inner_w, inner, false);
+                        self.quote_depth -= 1;
                         self.quote_muted = prev_muted;
-                        let content_bottom = if body_end > body_start + 4.0 {
-                            body_end - 4.0
-                        } else {
-                            title_y + body.line
-                        };
-                        let card_h = (content_bottom + 10.0 - start).max(body.line + 20.0);
+                        let content_bottom = items_bottom(&self.out[body_items_start..])
+                            .unwrap_or(title_y + body.line)
+                            .max(title_y + body.line);
+                        let card_h = (content_bottom + pad_y - start).max(body.line + pad_y * 2.0);
                         self.out.insert(
                             bg_at,
                             MdItem::Rect {
@@ -1313,30 +1920,61 @@ impl Layouter<'_, '_> {
                     } else if chat {
                         let start = y;
                         let bg_at = self.out.len();
-                        let inner_x = x + 18.0;
-                        let inner_w = (room - 32.0).max(0.0);
-                        let body_start = start + 8.0;
+                        let nested = self.quote_depth > 0;
+                        let (pad_left, pad_right, pad_y, bar_w, bg_fill, bar_fill) = if nested {
+                            (
+                                13.0,
+                                9.0,
+                                7.0,
+                                2.5,
+                                MdFill::NestedQuoteBg,
+                                MdFill::NestedQuoteBar,
+                            )
+                        } else {
+                            (
+                                if room < 280.0 { 15.0 } else { 18.0 },
+                                if room < 280.0 { 10.0 } else { 14.0 },
+                                9.0,
+                                3.0,
+                                MdFill::QuoteBg,
+                                MdFill::QuoteBar,
+                            )
+                        };
+                        let inner_x = x + pad_left;
+                        let inner_w = (room - pad_left - pad_right).max(0.0);
+                        let body_start = start + pad_y;
+                        let body_items_start = self.out.len();
                         let prev_muted = self.quote_muted;
                         self.quote_muted = true;
-                        let body_end = self.blocks(inner_x, body_start, inner_w, inner, false);
+                        self.quote_depth += 1;
+                        let _ = self.blocks(inner_x, body_start, inner_w, inner, false);
+                        self.quote_depth -= 1;
                         self.quote_muted = prev_muted;
-                        // 去掉内层最后一段的 4px 间距，使上下内边距视觉均衡。
-                        let content_bottom = (body_end - 4.0).max(body_start + body.line);
-                        let card_h = content_bottom + 8.0 - start;
+                        let content_bottom = items_bottom(&self.out[body_items_start..])
+                            .unwrap_or(body_start + body.line)
+                            .max(body_start + body.line);
+                        let card_h = content_bottom + pad_y - start;
+                        let radius = if nested { 8.0 } else { 10.0 };
+                        let bar_inset = if nested { 7.0 } else { 8.0 };
                         self.out.insert(
                             bg_at,
                             MdItem::Rect {
                                 rect: Rect::new(x, start, room, card_h),
-                                radius: [10.0; 4],
-                                fill: MdFill::QuoteBg,
+                                radius: [radius; 4],
+                                fill: bg_fill,
                             },
                         );
                         self.out.insert(
                             bg_at + 1,
                             MdItem::Rect {
-                                rect: Rect::new(x + 5.0, start + 8.0, 3.0, (card_h - 16.0).max(8.0)),
-                                radius: [1.5; 4],
-                                fill: MdFill::QuoteBar,
+                                rect: Rect::new(
+                                    x + 5.0,
+                                    start + bar_inset,
+                                    bar_w,
+                                    (card_h - bar_inset * 2.0).max(8.0),
+                                ),
+                                radius: [bar_w / 2.0; 4],
+                                fill: bar_fill,
                             },
                         );
                         y = start + card_h + if top_level { 10.0 } else { 4.0 };
@@ -1355,50 +1993,75 @@ impl Layouter<'_, '_> {
                     }
                 }
                 Block::List(start, items) => {
+                    let list_start = y;
                     let bullet = match self.list_depth {
                         0 => "•",
                         1 => "◦",
                         _ => "▪",
                     };
-                    let marker = |i: usize, task: Option<bool>| match (task, start) {
-                        (Some(_), _) => String::new(),
-                        (None, Some(n)) => format!("{}.", n + i as u64),
-                        (None, None) => bullet.to_owned(),
+                    let marker_font = if chat && start.is_some() {
+                        Font::ui(body.size).weight(FontWeight::MEDIUM)
+                    } else {
+                        Font::ui(body.size)
                     };
-                    let font = Font::ui(body.size);
+                    let bullet_w = if start.is_none() {
+                        self.frame.measure(marker_font, bullet)
+                    } else {
+                        0.0
+                    };
+                    let marker_text = |i: usize| match start {
+                        Some(n) => format!("{}.", n + i as u64),
+                        None => bullet.to_owned(),
+                    };
                     // 编号位数多时加宽缩进，编号靠右对齐；任务勾选框预留固定宽度。
                     let widest = (items.iter().enumerate())
                         .map(|(i, item)| {
                             if item.task.is_some() {
                                 16.0
+                            } else if start.is_none() {
+                                bullet_w
                             } else {
-                                self.frame.measure(font, &marker(i, None))
+                                self.frame.measure(marker_font, &marker_text(i))
                             }
                         })
                         .fold(0.0, f32::max);
-                    let indent = (widest + 10.0).max(22.0).ceil();
+                    let indent = if chat && self.list_depth >= 1 && room < 220.0 {
+                        let min_indent = if room < 140.0 { 14.0 } else { 18.0 };
+                        (widest + 6.0).max(min_indent).ceil()
+                    } else {
+                        (widest + 10.0).max(22.0).ceil()
+                    };
+                    let show_guide = chat && self.list_depth >= 1;
                     self.list_depth += 1;
                     for (i, item) in items.iter().enumerate() {
+                        let first_line_h = match item.blocks.first() {
+                            Some(Block::Heading(level, _)) => self.heading_look(*level, body).line,
+                            _ => body.line,
+                        };
                         if let Some(done) = item.task {
                             let size = 14.0;
-                            let cx = x + indent - 7.0 - size;
-                            let cy = y + (body.line - size) / 2.0;
+                            let cx = (x + indent - 7.0 - size).max(x);
+                            let cy = y + (first_line_h - size) / 2.0;
                             self.out.push(MdItem::Checkbox {
                                 rect: Rect::new(cx, cy, size, size),
                                 checked: done,
                             });
                         } else {
-                            let text = marker(i, None);
-                            let w = self.frame.measure(font, &text);
+                            let text = marker_text(i);
+                            let w = if start.is_none() {
+                                bullet_w
+                            } else {
+                                self.frame.measure(marker_font, &text)
+                            };
                             // 无序圆点与 14px 任务勾选框共用同一垂直中轴，避免混排列表左右跳动。
                             let marker_x = if start.is_none() {
                                 (x + indent - 14.0 - w / 2.0).max(x)
                             } else {
-                                x + indent - 7.0 - w
+                                (x + indent - 7.0 - w).max(x)
                             };
                             self.out.push(MdItem::Text {
-                                rect: Rect::new(marker_x, y, w, body.line),
-                                font,
+                                rect: Rect::new(marker_x, y, w, first_line_h),
+                                font: marker_font,
                                 baseline: Some(body.size),
                                 tone: MdTone::Muted,
                                 text,
@@ -1412,11 +2075,29 @@ impl Layouter<'_, '_> {
                             false,
                         );
                         if chat && i + 1 < items.len() {
-                            y += 2.0;
+                            let multi_para = item.blocks.len() > 1
+                                && matches!(item.blocks.last(), Some(Block::Paragraph(_)));
+                            y += if multi_para { 4.0 } else { 2.0 };
                         }
                     }
                     self.list_depth -= 1;
-                    y += if top_level && chat { 6.0 } else { 4.0 };
+                    if show_guide {
+                        let guide_h = (y - list_start - 6.0).max(0.0);
+                        if guide_h >= 8.0 {
+                            self.out.push(MdItem::Rect {
+                                rect: Rect::new((x - 6.0).max(0.0), list_start + 3.0, 1.0, guide_h),
+                                radius: [0.5; 4],
+                                fill: MdFill::ListGuide,
+                            });
+                        }
+                    }
+                    y += if top_level && chat {
+                        6.0
+                    } else if chat {
+                        2.0
+                    } else {
+                        4.0
+                    };
                 }
                 Block::Table(aligns, rows, has_header) => {
                     if rows.is_empty() {
@@ -1458,13 +2139,12 @@ impl Layouter<'_, '_> {
                         let body_bottom = if !blocks.is_empty() {
                             self.rule_fill(x, head_bottom, room, MdFill::ChromeLine);
                             let body_start = head_bottom + pad_y;
-                            let end = self.blocks(x + pad_x, body_start, inner_w, blocks, false);
-                            let trimmed = if end > body_start + 4.0 {
-                                end - 4.0
-                            } else {
-                                body_start + body.line
-                            };
-                            trimmed + pad_y
+                            let body_items_start = self.out.len();
+                            let _ = self.blocks(x + pad_x, body_start, inner_w, blocks, false);
+                            let content_bottom = items_bottom(&self.out[body_items_start..])
+                                .unwrap_or(body_start + body.line)
+                                .max(body_start + body.line);
+                            content_bottom + pad_y
                         } else {
                             head_bottom
                         };
@@ -1506,19 +2186,41 @@ impl Layouter<'_, '_> {
         y
     }
 
-    fn code(&mut self, x: f32, y: f32, room: f32, lang: &str, text: &str) -> f32 {
+    fn code(
+        &mut self,
+        x: f32,
+        y: f32,
+        room: f32,
+        lang: &str,
+        text: &str,
+        is_math: bool,
+    ) -> f32 {
         if text.is_empty() {
             return y;
         }
         let chat = self.chat();
         let font = Font::mono(self.app.fonts.ui_small.max(11.0));
         let (pad_x, pad_top, pad_bottom, line_h) = if chat {
-            (14.0, 10.0, 12.0, (font.size * 1.65).round().max(18.0))
+            (
+                if room < 200.0 { 10.0 } else { 14.0 },
+                10.0,
+                12.0,
+                (font.size * 1.65).round().max(18.0),
+            )
         } else {
             (10.0, 10.0, 10.0, (font.size * 1.45).round().max(16.0))
         };
-        let inner_w = (room - pad_x * 2.0).max(0.0);
         let source = text.replace('\t', "    ");
+        let line_count = source.lines().count();
+        let mono_cell = self.frame.advance(font, '0');
+        let show_gutter = chat && !is_math && line_count >= 2 && room >= 240.0;
+        let (gutter_w, code_x, inner_w) = if show_gutter {
+            let digits = line_count.to_string().len();
+            let gw = (digits as f32 * mono_cell).ceil() + 16.0;
+            (gw, x + gw + 10.0, (room - gw - 10.0 - pad_x).max(0.0))
+        } else {
+            (0.0, x + pad_x, (room - pad_x * 2.0).max(0.0))
+        };
         let language = (chat && source.len() <= HIGHLIGHT_LIMIT)
             .then(|| winc_syntax::fence(lang))
             .flatten();
@@ -1530,17 +2232,65 @@ impl Layouter<'_, '_> {
         let background = self.out.len();
         for (row, line) in source.lines().enumerate() {
             let spans = tokens.get(row).map_or(&[][..], Vec::as_slice);
-            for (offset, part) in wrap_code(self.frame, font, line, inner_w) {
-                let line_id = self.text_map.begin_line();
-                self.code_line(
-                    font,
-                    line_id,
-                    (x + pad_x, line_y),
-                    line_h,
-                    (offset, part),
-                    spans,
-                );
-                line_y += line_h;
+            let is_ascii = mono_cell > 0.0 && line.bytes().all(|b| (0x20..=0x7e).contains(&b));
+            if is_ascii {
+                for (visual_idx, (offset, part)) in
+                    wrap_code_ascii(line, inner_w, mono_cell).into_iter().enumerate()
+                {
+                    if show_gutter {
+                        self.push_gutter_mark(
+                            font,
+                            mono_cell,
+                            x,
+                            gutter_w,
+                            line_y,
+                            line_h,
+                            row,
+                            visual_idx,
+                        );
+                    }
+                    let line_id = self.text_map.begin_line();
+                    self.code_line_ascii(
+                        font,
+                        mono_cell,
+                        line_id,
+                        (code_x, line_y),
+                        line_h,
+                        (offset, part),
+                        spans,
+                    );
+                    line_y += line_h;
+                }
+            } else {
+                let advances = self.frame.advances_in(font, line, 0..line.len());
+                for (visual_idx, seg) in
+                    wrap_code_unicode(line, &advances, inner_w).into_iter().enumerate()
+                {
+                    if show_gutter {
+                        self.push_gutter_mark(
+                            font,
+                            mono_cell,
+                            x,
+                            gutter_w,
+                            line_y,
+                            line_h,
+                            row,
+                            visual_idx,
+                        );
+                    }
+                    let line_id = self.text_map.begin_line();
+                    self.code_line_unicode(
+                        font,
+                        line_id,
+                        (code_x, line_y),
+                        line_h,
+                        seg.char_start,
+                        &line[seg.byte_start..seg.byte_end],
+                        &advances[seg.char_start..seg.char_end],
+                        spans,
+                    );
+                    line_y += line_h;
+                }
             }
             self.text_map.plain.push('\n');
         }
@@ -1571,17 +2321,34 @@ impl Layouter<'_, '_> {
                     fill: MdFill::ChromeLine,
                 },
             );
+            if show_gutter {
+                let line_top = top + CODE_HEADER + 1.0;
+                self.out.push(MdItem::Rect {
+                    rect: Rect::new(
+                        x + gutter_w,
+                        line_top,
+                        1.0,
+                        (rect.bottom() - line_top).max(0.0),
+                    ),
+                    radius: [0.0; 4],
+                    fill: MdFill::CodeGutterLine,
+                });
+            }
             self.out
                 .push(MdItem::Border(rect, radius, MdBorder::ChromeLine));
             let size = self.app.fonts.ui_small;
-            let label = match language {
+            let header_font = Font::ui(size).weight(FontWeight::MEDIUM);
+            let raw_label = match language {
                 Some(l) => l.name.to_owned(),
                 None if !lang.trim().is_empty() => lang.trim().to_owned(),
                 None => t!("agents-chat-code-plain").to_owned(),
             };
+            let label_room = (room - pad_x - 40.0).max(0.0);
+            let label =
+                super::agents::truncate_text(self.frame, header_font, &raw_label, label_room);
             self.out.push(MdItem::Text {
-                rect: Rect::new(x + pad_x, top, inner_w, CODE_HEADER),
-                font: Font::ui(size).weight(FontWeight::MEDIUM),
+                rect: Rect::new(x + pad_x, top, label_room, CODE_HEADER),
+                font: header_font,
                 baseline: Some(size),
                 tone: MdTone::Muted,
                 text: label,
@@ -1592,36 +2359,70 @@ impl Layouter<'_, '_> {
         rect.bottom() + if chat { 12.0 } else { 10.0 }
     }
 
-    /// 排代码的一个显示行，按词法类别分段；`offset` 是它在原来那一行中的字符偏移。
-    fn code_line(
+    #[allow(clippy::too_many_arguments)]
+    fn push_gutter_mark(
         &mut self,
         font: Font,
+        mono_cell: f32,
+        x: f32,
+        gutter_w: f32,
+        line_y: f32,
+        line_h: f32,
+        row: usize,
+        visual_idx: usize,
+    ) {
+        let num_text = if visual_idx == 0 {
+            (row + 1).to_string()
+        } else {
+            "·".to_owned()
+        };
+        let char_w = if visual_idx == 0 {
+            num_text.len() as f32 * mono_cell
+        } else {
+            mono_cell
+        };
+        let num_x = (x + gutter_w - 8.0 - char_w).max(x + 2.0);
+        // 行号仅作视觉装饰，不写入 text_map，避免污染划词选区和复制内容。
+        self.out.push(MdItem::Text {
+            rect: Rect::new(num_x, line_y, char_w, line_h),
+            font,
+            baseline: None,
+            tone: MdTone::Subtle,
+            text: num_text,
+        });
+    }
+
+    /// 纯 ASCII 代码显示行：O(1) 字符宽度与线性词法游标，零重测与零字符分配。
+    #[allow(clippy::too_many_arguments)]
+    fn code_line_ascii(
+        &mut self,
+        font: Font,
+        cell: f32,
         line_id: usize,
         (mut x, y): (f32, f32),
         line_h: f32,
         (offset, part): (usize, &str),
         spans: &[winc_syntax::Token],
     ) {
-        let kind_at = |col: usize| {
-            let next = spans.partition_point(|s| s.end <= col);
-            (spans.get(next).filter(|s| s.start <= col)).map(|s| s.kind)
-        };
-        let mut rest = part;
+        if part.is_empty() {
+            return;
+        }
+        let end_col = offset + part.len();
+        let mut cursor = spans.partition_point(|s| s.end <= offset);
         let mut col = offset;
-        while !rest.is_empty() {
-            let kind = kind_at(col);
-            let count = (rest.chars().enumerate())
-                .take_while(|&(i, _)| kind_at(col + i) == kind)
-                .count();
-            let end = rest
-                .char_indices()
-                .nth(count)
-                .map_or(rest.len(), |(i, _)| i);
-            let (text, tail) = rest.split_at(end);
-            let w = self.frame.measure(font, text);
+        while col < end_col {
+            while cursor < spans.len() && spans[cursor].end <= col {
+                cursor += 1;
+            }
+            let (next_col, kind) = match spans.get(cursor) {
+                Some(s) if s.start <= col => (s.end.min(end_col), Some(s.kind)),
+                Some(s) => (s.start.min(end_col), None),
+                None => (end_col, None),
+            };
+            let text = &part[col - offset..next_col - offset];
+            let w = text.len() as f32 * cell;
             let rect = Rect::new(x, y, w, line_h);
-            self.text_map
-                .push_run(rect, line_id, text, self.frame, font);
+            self.text_map.push_mono_ascii_run(rect, line_id, text, cell);
             self.out.push(MdItem::Text {
                 rect,
                 font,
@@ -1630,8 +2431,69 @@ impl Layouter<'_, '_> {
                 text: text.to_owned(),
             });
             x += w;
-            col += count;
-            rest = tail;
+            col = next_col;
+        }
+    }
+
+    /// 含 Unicode 的代码显示行：复用整行预测量 `advances` 与线性词法游标。
+    #[allow(clippy::too_many_arguments)]
+    fn code_line_unicode(
+        &mut self,
+        font: Font,
+        line_id: usize,
+        (mut x, y): (f32, f32),
+        line_h: f32,
+        offset: usize,
+        part: &str,
+        advances: &[f32],
+        spans: &[winc_syntax::Token],
+    ) {
+        if part.is_empty() {
+            return;
+        }
+        let total_chars = advances.len();
+        let end_col = offset + total_chars;
+        let mut cursor = spans.partition_point(|s| s.end <= offset);
+        let mut col = offset;
+        let mut byte_pos = 0;
+        let mut chars_iter = part.char_indices();
+        while col < end_col {
+            while cursor < spans.len() && spans[cursor].end <= col {
+                cursor += 1;
+            }
+            let (next_col, kind) = match spans.get(cursor) {
+                Some(s) if s.start <= col => (s.end.min(end_col), Some(s.kind)),
+                Some(s) => (s.start.min(end_col), None),
+                None => (end_col, None),
+            };
+            let count = next_col - col;
+            let next_byte = if next_col >= end_col {
+                part.len()
+            } else {
+                let mut target = part.len();
+                for _ in 0..count {
+                    if let Some((i, c)) = chars_iter.next() {
+                        target = i + c.len_utf8();
+                    }
+                }
+                target
+            };
+            let text = &part[byte_pos..next_byte];
+            let seg_adv = &advances[col - offset..next_col - offset];
+            let w: f32 = seg_adv.iter().sum();
+            let rect = Rect::new(x, y, w, line_h);
+            self.text_map
+                .push_run_with_advances(rect, line_id, text, seg_adv);
+            self.out.push(MdItem::Text {
+                rect,
+                font,
+                baseline: None,
+                tone: kind.map_or(MdTone::Primary, MdTone::Token),
+                text: text.to_owned(),
+            });
+            x += w;
+            col = next_col;
+            byte_pos = next_byte;
         }
     }
 
@@ -1649,12 +2511,27 @@ impl Layouter<'_, '_> {
             return y;
         }
         let chat = self.chat();
-        let (pad_x, pad_y) = (
-            if chat { 14.0 } else { 10.0 },
-            if chat { 8.5 } else { 6.0 },
-        );
+        let avg_col = room / cols as f32;
+        let (pad_x, pad_y) = if chat {
+            (
+                if avg_col >= 120.0 {
+                    14.0
+                } else if avg_col >= 80.0 {
+                    10.0
+                } else {
+                    6.0
+                },
+                if avg_col >= 80.0 { 8.5 } else { 6.5 },
+            )
+        } else {
+            (10.0, 6.0)
+        };
         let radius = if chat { 10.0 } else { RADIUS_ROW };
-        let cell_size = self.app.fonts.ui_small;
+        let cell_size = if chat && avg_col < 76.0 && cols >= 4 {
+            (self.app.fonts.ui_small - 1.0).max(10.0)
+        } else {
+            self.app.fonts.ui_small
+        };
         let cell_line = if chat {
             (cell_size * 1.58).round().max(17.0)
         } else {
@@ -1674,54 +2551,135 @@ impl Layouter<'_, '_> {
             },
             line: cell_line,
         };
+        let base_code_pad = if chat {
+            CODE_PAD_CHAT
+        } else {
+            CODE_PAD_COMPACT
+        };
 
-        let min_floor = (room / cols as f32).clamp(16.0, 52.0);
+        let min_floor = avg_col.clamp(16.0, 52.0);
         let mut natural = vec![min_floor; cols];
-        let mut header_min = vec![min_floor; cols];
+        let mut min_w = vec![min_floor; cols];
+        type MeasuredPart = (Range<usize>, usize, MeasuredLine);
+        let mut prepared: Vec<Vec<(Clean, Vec<MeasuredPart>)>> = Vec::with_capacity(rows.len());
+
         for (r, row) in rows.iter().enumerate() {
             let header = has_header && r == 0;
+            let mut row_prep = Vec::with_capacity(row.len());
             for (c, cell) in row.iter().enumerate() {
                 let look = cell_look(header, c);
                 let clean = Clean::new(cell);
-                let w = clean
-                    .width(self.frame, look, chat, 0..clean.text.len())
-                    .ceil()
-                    + pad_x * 2.0
-                    + 1.0;
-                natural[c] = natural[c].max(w.min(room * 0.55));
-                if header {
-                    // 尽量保证表头单个单词不被硬截断，但在窄屏下始终不超过每列均分上限。
-                    let font = run_font(look, Style::default(), chat);
-                    let max_word = (clean.text.split_whitespace())
-                        .map(|word| self.frame.measure(font, word) + pad_x * 2.0 + 4.0)
-                        .fold(min_floor, f32::max);
-                    header_min[c] = max_word.min(room / cols as f32).max(16.0);
+                let mut parts = Vec::new();
+                let mut max_line_w = 0.0_f32;
+                let mut max_word_w = 0.0_f32;
+                if !clean.text.is_empty() {
+                    let mut from = 0;
+                    for part in clean.text.split('\n') {
+                        let part_abs = from..from + part.len();
+                        let first = clean.runs.partition_point(|(rng, _)| rng.end <= part_abs.start);
+                        let measured = MeasuredLine::clean(
+                            self.frame,
+                            &clean,
+                            part_abs.clone(),
+                            &clean.runs[first..],
+                            look,
+                            chat,
+                            base_code_pad,
+                        );
+                        max_line_w = max_line_w.max(measured.total_wrap_width());
+                        if chat && (header || clean.text.chars().count() <= 12) {
+                            max_word_w = max_word_w.max(measured.max_word_width(part));
+                        }
+                        parts.push((part_abs, first, measured));
+                        from += part.len() + 1;
+                    }
                 }
+                let cell_nat = max_line_w.ceil() + pad_x * 2.0 + 1.0;
+                if chat {
+                    natural[c] = natural[c].max(cell_nat.min(room * 0.58));
+                    if header || (clean.text.chars().count() <= 12 && cell_nat <= avg_col * 1.15) {
+                        let req = (max_word_w + pad_x * 2.0 + 2.0)
+                            .min(avg_col * 1.15)
+                            .max(16.0);
+                        min_w[c] = min_w[c].max(req);
+                    }
+                } else {
+                    natural[c] = natural[c].max(cell_nat.min(room * 0.55));
+                }
+                row_prep.push((clean, parts));
             }
+            prepared.push(row_prep);
         }
+
         if chat {
-            for (w, &min) in natural.iter_mut().zip(&header_min) {
-                *w = w.max(min);
+            for c in 0..cols {
+                min_w[c] = min_w[c].min(natural[c]);
             }
         }
-        let total: f32 = natural.iter().sum();
-        // 聊天视图中内容放得下时不拉满整行。
-        let width = if chat { total.min(room) } else { room };
-        let mut col_w: Vec<f32> = (natural.iter().zip(&header_min))
-            .map(|(&w, &min)| ((w / total) * width).max(min))
-            .collect();
-        // 若满足表头最小宽后总宽略超出可用宽度，仅从最宽的列按比例扣回。
-        let excess = col_w.iter().sum::<f32>() - width;
-        if excess > 0.5 {
-            let slack: f32 = (col_w.iter().zip(&header_min))
-                .map(|(&w, &min)| (w - min).max(0.0))
-                .sum();
-            if slack > 0.5 {
-                for (w, &min) in col_w.iter_mut().zip(&header_min) {
-                    *w -= excess * ((*w - min).max(0.0) / slack);
+        let nat_total: f32 = natural.iter().sum();
+        let (width, mut col_w) = if chat && nat_total <= room {
+            (nat_total, natural)
+        } else if chat {
+            let width = room;
+            let mut col_w = min_w.clone();
+            let min_sum: f32 = col_w.iter().sum();
+            if min_sum >= width {
+                if min_sum > 0.0 {
+                    let scale = width / min_sum;
+                    for w in &mut col_w {
+                        *w *= scale;
+                    }
+                }
+            } else {
+                let mut remaining = width - min_sum;
+                let mut capped = vec![false; cols];
+                for _ in 0..2 {
+                    if remaining <= 0.5 {
+                        break;
+                    }
+                    let total_weight: f32 = (0..cols)
+                        .filter(|&c| !capped[c])
+                        .map(|c| (natural[c] - col_w[c]).max(0.0).sqrt())
+                        .sum();
+                    if total_weight <= 0.0 {
+                        break;
+                    }
+                    let mut any_capped = false;
+                    for c in 0..cols {
+                        if capped[c] {
+                            continue;
+                        }
+                        let weight = (natural[c] - col_w[c]).max(0.0).sqrt();
+                        if weight <= 0.0 {
+                            capped[c] = true;
+                            continue;
+                        }
+                        let add = remaining * (weight / total_weight);
+                        let cap = (natural[c] - col_w[c]).max(0.0);
+                        if add >= cap {
+                            col_w[c] += cap;
+                            capped[c] = true;
+                            any_capped = true;
+                        } else {
+                            col_w[c] += add;
+                        }
+                    }
+                    if any_capped {
+                        // 第二轮按剩余权重重新分配未触顶列。
+                        let open_sum: f32 = col_w.iter().sum();
+                        remaining = (width - open_sum).max(0.0);
+                    } else {
+                        break;
+                    }
                 }
             }
-        }
+            (width, col_w)
+        } else {
+            let width = room;
+            let total = nat_total.max(1.0);
+            let col_w: Vec<f32> = natural.iter().map(|&w| (w / total) * width).collect();
+            (width, col_w)
+        };
         // 兜底缩放：极窄宽度下多列总宽绝不突破可用宽度 `width`。
         let sum: f32 = col_w.iter().sum();
         if sum > width + 0.5 && sum > 0.0 {
@@ -1739,19 +2697,38 @@ impl Layouter<'_, '_> {
             rows.len()
         };
         let mut row_y = top;
-        for (r, row) in rows.iter().enumerate() {
+        let row_count = prepared.len();
+        for (r, row_prep) in prepared.iter_mut().enumerate() {
             let header = has_header && r == 0;
             let body_idx = if has_header { r.saturating_sub(1) } else { r };
-            let last_row = r + 1 == rows.len();
+            let last_row = r + 1 == row_count;
             let row_start = self.out.len();
             let mut bottom = row_y + pad_y + cell_look(header, 0).line;
             let mut cell_x = x;
-            for (c, cell) in row.iter().enumerate() {
+            for (c, (clean, parts)) in row_prep.iter_mut().enumerate() {
                 let col_align = aligns.get(c).copied().unwrap_or(Align::None);
-                let cell_pad_x = pad_x.min((col_w[c] - 12.0).max(4.0) / 2.0);
+                let cell_pad_x = if chat {
+                    pad_x.min((col_w[c] * 0.16).max(3.0))
+                } else {
+                    pad_x.min((col_w[c] - 12.0).max(4.0) / 2.0)
+                };
                 let cell_room = (col_w[c] - cell_pad_x * 2.0).max(8.0);
+                let code_pad = if chat && cell_room < 80.0 {
+                    let clamped = CODE_PAD_COMPACT.min(cell_pad_x);
+                    if (clamped - base_code_pad).abs() > 0.01 {
+                        for (_, _, m) in parts.iter_mut() {
+                            if m.has_code() {
+                                m.recompute_wrap_prefix(clamped);
+                            }
+                        }
+                    }
+                    clamped
+                } else {
+                    base_code_pad
+                };
                 let at = (cell_x + cell_pad_x, row_y + pad_y);
-                if let Some(end) = self.inline(at, cell_room, cell, cell_look(header, c), col_align)
+                if let Some(end) =
+                    self.inline_clean(at, cell_room, clean, parts, cell_look(header, c), col_align, code_pad)
                 {
                     bottom = bottom.max(end);
                 }
@@ -1797,6 +2774,15 @@ impl Layouter<'_, '_> {
         let table_h = row_y - top;
         let rect = Rect::new(x, top, width, table_h);
         if chat {
+            let mut div_x = x;
+            for &cw in col_w.iter().take(cols.saturating_sub(1)) {
+                div_x += cw;
+                self.out.push(MdItem::Rect {
+                    rect: Rect::new(div_x, top, 1.0, table_h),
+                    radius: [0.0; 4],
+                    fill: MdFill::TableColLine,
+                });
+            }
             self.out
                 .push(MdItem::Border(rect, radius, MdBorder::ChromeLine));
         } else {
@@ -1813,36 +2799,113 @@ impl Layouter<'_, '_> {
     }
 }
 
-/// 代码的一行放不下时折行，尽量断在后半行的空格之后；返回各显示行的字符偏移和文字。
-fn wrap_code<'t>(
-    frame: &mut Frame<'_>,
-    font: Font,
-    line: &'t str,
-    width: f32,
-) -> Vec<(usize, &'t str)> {
-    if frame.measure(font, line) <= width {
+/// 纯 ASCII 代码行快速折行：O(1) 计算最大列数，优先在后半行空格或代码分隔符处断开。
+fn wrap_code_ascii(line: &str, width: f32, cell: f32) -> Vec<(usize, &str)> {
+    let bytes = line.as_bytes();
+    if bytes.is_empty() {
+        return vec![(0, "")];
+    }
+    let max_cols = (width / cell).floor().max(1.0) as usize;
+    if bytes.len() <= max_cols {
         return vec![(0, line)];
     }
+    let min_break = (max_cols / 2).max(1);
     let mut out = Vec::new();
-    let (mut start, mut start_col, mut used) = (0, 0, 0.0);
-    // 最近一个空格之后的位置：字节偏移、字符偏移和到那里为止的宽度。
-    let mut space = None;
-    for (col, (at, c)) in line.char_indices().enumerate() {
-        let w = frame.measure(font, c.encode_utf8(&mut [0; 4]));
-        if used + w > width && at > start {
-            let (end, end_col, end_w) = space
-                .take()
-                .filter(|&(_, _, end_w)| end_w > width / 2.0)
-                .unwrap_or((at, col, used));
-            out.push((start_col, &line[start..end]));
-            (start, start_col, used) = (end, end_col, used - end_w);
+    let mut start = 0;
+    while bytes.len() - start > max_cols {
+        let limit = start + max_cols;
+        let search_from = start + min_break;
+        let mut space_break = None;
+        let mut delim_break = None;
+        for i in (search_from..limit).rev() {
+            let b = bytes[i];
+            if b == b' ' {
+                space_break = Some(i + 1);
+                break;
+            }
+            if delim_break.is_none() && is_code_break_delim(b) {
+                delim_break = Some(i + 1);
+            }
         }
-        used += w;
-        if c == ' ' {
-            space = Some((at + 1, col + 1, used));
+        let end = space_break.or(delim_break).unwrap_or(limit);
+        let end = end.max(start + 1);
+        out.push((start, &line[start..end]));
+        start = end;
+    }
+    out.push((start, &line[start..]));
+    out
+}
+
+#[derive(Clone, Copy)]
+struct CodeSegment {
+    byte_start: usize,
+    byte_end: usize,
+    char_start: usize,
+    char_end: usize,
+}
+
+/// 含 Unicode 的代码行折行：复用整行预测量 `advances`，按字素簇不断开，优先在后半行空格或分隔符处换行。
+fn wrap_code_unicode(line: &str, advances: &[f32], width: f32) -> Vec<CodeSegment> {
+    if line.is_empty() {
+        return vec![CodeSegment {
+            byte_start: 0,
+            byte_end: 0,
+            char_start: 0,
+            char_end: 0,
+        }];
+    }
+    let total_w: f32 = advances.iter().sum();
+    if total_w <= width {
+        return vec![CodeSegment {
+            byte_start: 0,
+            byte_end: line.len(),
+            char_start: 0,
+            char_end: advances.len(),
+        }];
+    }
+    let mut out = Vec::new();
+    let (mut start_b, mut start_c, mut used) = (0usize, 0usize, 0.0_f32);
+    let mut space: Option<(usize, usize, f32)> = None;
+    let mut delim: Option<(usize, usize, f32)> = None;
+    let mut char_pos = 0usize;
+
+    for (at, g) in line.grapheme_indices(true) {
+        let g_chars = g.chars().count();
+        let g_w: f32 = advances
+            .get(char_pos..char_pos + g_chars)
+            .map_or(0.0, |s| s.iter().sum());
+        if used + g_w > width && at > start_b {
+            let min_w = width * 0.45;
+            let chosen = space
+                .take()
+                .filter(|&(_, _, bw)| bw > min_w)
+                .or_else(|| delim.take().filter(|&(_, _, bw)| bw > min_w))
+                .unwrap_or((at, char_pos, used));
+            delim = None;
+            out.push(CodeSegment {
+                byte_start: start_b,
+                byte_end: chosen.0,
+                char_start: start_c,
+                char_end: chosen.1,
+            });
+            start_b = chosen.0;
+            start_c = chosen.1;
+            used -= chosen.2;
+        }
+        used += g_w;
+        char_pos += g_chars;
+        if g == " " {
+            space = Some((at + g.len(), char_pos, used));
+        } else if g.len() == 1 && is_code_break_delim(g.as_bytes()[0]) {
+            delim = Some((at + g.len(), char_pos, used));
         }
     }
-    out.push((start_col, &line[start..]));
+    out.push(CodeSegment {
+        byte_start: start_b,
+        byte_end: line.len(),
+        char_start: start_c,
+        char_end: char_pos,
+    });
     out
 }
 
@@ -1986,5 +3049,670 @@ mod tests {
         let clean = Clean::new(&inline);
         assert!(clean.text.contains("[diagram]"));
         assert!(clean.text.contains(&format!("[{}]", t!("agents-chat-image-alt"))));
+    }
+
+    fn with_test_frame<R>(f: impl FnOnce(&App, &mut Frame<'_>) -> R) -> R {
+        let app = App::for_test(winc_editor::Editor::default(), winc_config::Config::default());
+        let mut renderer = cpui_render::Renderer::offscreen(800.0, 600.0, 1.0, Color::hex(0))
+            .unwrap()
+            .with_threads(1);
+        renderer.set_font_system(app.fonts());
+        let mut f = Some(f);
+        let mut out = None;
+        renderer.draw(|frame| {
+            if let Some(f) = f.take() {
+                out = Some(f(&app, frame));
+            }
+        });
+        out.unwrap()
+    }
+
+    fn build_bench_workloads() -> (Markdown, Markdown, Markdown, Markdown, String) {
+        // 1. long_code_ascii: fenced js block with 20 lines x ~1,500 ASCII chars
+        let ascii_chunk = "const result = fetchData('/api/v1/items/filter?limit=50&offset=0&sort=updated_at', { headers: { accept: 'application/json' } }).then(res => res.data.map(item => item.name)).join(', '); ";
+        let ascii_line = ascii_chunk.repeat(9);
+        let mut ascii_code = String::from("```js\n");
+        for i in 0..20 {
+            ascii_code.push_str(&format!("// row {i} "));
+            ascii_code.push_str(&ascii_line[..1490.min(ascii_line.len())]);
+            ascii_code.push('\n');
+        }
+        ascii_code.push_str("```\n");
+        let doc_ascii = winc_preview::markdown::parse(&ascii_code);
+
+        // 2. long_code_unicode: fenced rust block with 20 lines x ~400 chars mixing CJK, emoji ZWJ, combining marks
+        let uni_chunk = "let msg = \"中文日志消息 👨‍👩‍👧‍👦 🚀 cafe\u{0301} 路径=/usr/local/share/数据\"; ";
+        let uni_line = uni_chunk.repeat(7);
+        let mut uni_code = String::from("```rust\n");
+        for i in 0..20 {
+            uni_code.push_str(&format!("let line_{i} = "));
+            let mut take_end = 0;
+            for (count, (idx, ch)) in uni_line.char_indices().enumerate() {
+                if count >= 380 {
+                    break;
+                }
+                take_end = idx + ch.len_utf8();
+            }
+            uni_code.push_str(&uni_line[..take_end]);
+            uni_code.push_str(";\n");
+        }
+        uni_code.push_str("```\n");
+        let doc_uni = winc_preview::markdown::parse(&uni_code);
+
+        // 3. long_prose_urls: ~4,000 chars mixing CJK, English, inline code, links, and a 1,000-char unbroken URL
+        let long_url = format!(
+            "https://example.com/very/long/path/{}",
+            "segment-alpha-0123456789/".repeat(40)
+        );
+        let prose_para = format!(
+            "{}See [`load_config_from_path()`](https://example.com/api/config) and `serde_json::from_str` in {long_url} for details. {}",
+            "这是一段用于基准测试的长段落，包含中文标点（逗号、句号）与 English words, inline `code_pill_value`, and [reference link](https://example.com/spec). ".repeat(12),
+            "结尾补充中文说明，测试跨行折行与标点避头尾。".repeat(15),
+        );
+        let doc_prose = winc_preview::markdown::parse(&prose_para);
+
+        // 4. wide_table_narrow: 6-column x 24-row markdown table at room = 300.0
+        let mut table_md = String::from(
+            "| ID | 状态 | 模块 | 耗时 | 链接 | 说明 |\n| :--- | :---: | :--- | ---: | :--- | :--- |\n",
+        );
+        for r in 0..24 {
+            table_md.push_str(&format!(
+                "| {r} | OK | `core/mod_{r}` | {}ms | [doc](https://example.com/{r}) | 中文描述文本与长标识符 `long_identifier_name_{r}` 混排测试 |\n",
+                r * 7 + 12
+            ));
+        }
+        let doc_table = winc_preview::markdown::parse(&table_md);
+
+        // 5. plain_long_lines: 10 long lines x ~1,000 chars mixing CJK and long URLs
+        let plain_unit = "用户输入的中文长文本与长链接 https://example.org/assets/bundle/very-long-module-name-with-hash-1234567890.js ";
+        let plain_line = plain_unit.repeat(10);
+        let mut plain_text = String::new();
+        for i in 0..10 {
+            if i > 0 {
+                plain_text.push('\n');
+            }
+            plain_text.push_str(&format!("L{i}: "));
+            plain_text.push_str(&plain_line);
+        }
+
+        (doc_ascii, doc_uni, doc_prose, doc_table, plain_text)
+    }
+
+    #[test]
+    #[ignore = "synthetic benchmark; run explicitly with --ignored --nocapture"]
+    fn bench_synthetic_markdown_layout() {
+        use std::time::Instant;
+
+        let (doc_ascii, doc_uni, doc_prose, doc_table, plain_text) = build_bench_workloads();
+        let cases: Vec<(&str, f32, Option<&Markdown>, Option<&str>)> = vec![
+            ("long_code_ascii", 520.0, Some(&doc_ascii), None),
+            ("long_code_unicode", 420.0, Some(&doc_uni), None),
+            ("long_prose_urls", 480.0, Some(&doc_prose), None),
+            ("wide_table_narrow", 300.0, Some(&doc_table), None),
+            ("plain_long_lines", 420.0, None, Some(plain_text.as_str())),
+        ];
+
+        with_test_frame(|app, frame| {
+            println!("=== SYNTHETIC MARKDOWN LAYOUT BENCH (1 warmup + 7 runs) ===");
+            println!(
+                "{:<20} {:>10} {:>10} {:>10} {:>8} {:>8} {:>8}",
+                "case", "median_ms", "mean_ms", "height", "items", "plain", "codes"
+            );
+            for (name, room, doc, plain) in cases {
+                let run_once = |frame: &mut Frame<'_>| -> CachedMdLayout {
+                    if let Some(d) = doc {
+                        layout_document(app, frame, room, d, Look::Chat)
+                    } else {
+                        layout_plain(app, frame, room, plain.unwrap())
+                    }
+                };
+                // 1 warmup
+                let _ = run_once(frame);
+                let mut times_ms = Vec::with_capacity(7);
+                let mut last = None;
+                for _ in 0..7 {
+                    let t0 = Instant::now();
+                    let layout = run_once(frame);
+                    let dt = t0.elapsed().as_secs_f64() * 1000.0;
+                    times_ms.push(dt);
+                    last = Some(layout);
+                }
+                times_ms.sort_by(f64::total_cmp);
+                let median = times_ms[times_ms.len() / 2];
+                let mean = times_ms.iter().sum::<f64>() / times_ms.len() as f64;
+                let last = last.unwrap();
+                println!(
+                    "{:<20} {:>10.3} {:>10.3} {:>10.1} {:>8} {:>8} {:>8}",
+                    name,
+                    median,
+                    mean,
+                    last.height,
+                    last.items.len(),
+                    last.plain_text().len(),
+                    last.codes.len()
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn chat_code_block_gutter_header_truncation_and_copy_preserved() {
+        let raw_code = "fn greet() {\n    println!(\"hello\");\n}";
+        let md = format!("```rust\n{raw_code}\n```");
+        let doc = winc_preview::markdown::parse(&md);
+
+        with_test_frame(|app, frame| {
+            let layout = layout_document(app, frame, 360.0, &doc, Look::Chat);
+            assert_eq!(layout.codes.len(), 1);
+            assert_eq!(layout.codes[0].1, raw_code);
+            let has_gutter_line = layout.items.iter().any(|i| {
+                matches!(
+                    i,
+                    MdItem::Rect {
+                        fill: MdFill::CodeGutterLine,
+                        ..
+                    }
+                )
+            });
+            assert!(has_gutter_line, "multi-line chat code should emit gutter divider");
+            let has_line_num = layout.items.iter().any(|i| {
+                matches!(
+                    i,
+                    MdItem::Text {
+                        tone: MdTone::Subtle,
+                        text,
+                        ..
+                    } if text == "1"
+                )
+            });
+            assert!(has_line_num, "multi-line chat code should render line numbers");
+            assert!(!layout.plain_text().starts_with("1\n"));
+            assert!(!layout.plain_text().contains("Rust"));
+            assert!(layout.plain_text().contains("fn greet()"));
+
+            // 单行代码块、数学块、窄屏代码块不显示行号栏。
+            let single = winc_preview::markdown::parse("```rust\nlet x = 1;\n```");
+            let single_l = layout_document(app, frame, 360.0, &single, Look::Chat);
+            assert!(!single_l.items.iter().any(|i| matches!(
+                i,
+                MdItem::Rect {
+                    fill: MdFill::CodeGutterLine,
+                    ..
+                }
+            )));
+
+            let math = winc_preview::markdown::parse("$$\na = 1\nb = 2\n$$");
+            let math_l = layout_document(app, frame, 360.0, &math, Look::Chat);
+            assert!(!math_l.items.iter().any(|i| matches!(
+                i,
+                MdItem::Rect {
+                    fill: MdFill::CodeGutterLine,
+                    ..
+                }
+            )));
+
+            let narrow_l = layout_document(app, frame, 200.0, &doc, Look::Chat);
+            assert!(!narrow_l.items.iter().any(|i| matches!(
+                i,
+                MdItem::Rect {
+                    fill: MdFill::CodeGutterLine,
+                    ..
+                }
+            )));
+
+            // 超长语言标签须在复制按钮前截断。
+            let long_lang = "a".repeat(80);
+            let long_md = format!("```{long_lang}\nlet x = 1;\n```");
+            let long_doc = winc_preview::markdown::parse(&long_md);
+            let long_l = layout_document(app, frame, 220.0, &long_doc, Look::Chat);
+            let header_text = long_l.items.iter().find_map(|i| match i {
+                MdItem::Text {
+                    tone: MdTone::Muted,
+                    text,
+                    ..
+                } => Some(text.as_str()),
+                _ => None,
+            });
+            let header_text = header_text.expect("header label should exist");
+            assert!(header_text.ends_with('…'), "expected truncated header: {header_text}");
+            assert!(header_text.len() < long_lang.len());
+        });
+    }
+
+    #[test]
+    fn chat_code_wrap_preserves_unicode_graphemes_and_selection() {
+        let zwj = "👨‍👩‍👧‍👦";
+        let flag = "🇨🇳";
+        let combining = "e\u{0301}";
+        let raw = format!(
+            "let text = \"{zwj}中文{flag}cafe{combining}path/to/very/long/resource/file.rs\";\nlet ascii = \"{}\";",
+            "alpha_beta_gamma_delta_".repeat(8)
+        );
+        let md = format!("```rust\n{raw}\n```");
+        let doc = winc_preview::markdown::parse(&md);
+
+        with_test_frame(|app, frame| {
+            let layout = layout_document(app, frame, 260.0, &doc, Look::Chat);
+            assert_eq!(layout.codes[0].1, raw);
+            let plain = layout.plain_text();
+            assert!(plain.contains(zwj));
+            assert!(plain.contains(flag));
+            assert!(plain.contains(combining));
+            // 任何单个 MdItem::Text 都不应把完整字素簇拆开。
+            let code_items: String = layout
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    MdItem::Text {
+                        tone: MdTone::Primary | MdTone::Token(_),
+                        text,
+                        ..
+                    } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(code_items.contains(zwj));
+            assert!(code_items.contains(flag));
+            assert!(code_items.contains(combining));
+
+            let hit = layout.hit_test(80.0, CODE_HEADER + 16.0);
+            assert!(hit.is_some());
+            let start = plain.find(zwj).unwrap();
+            let rects = layout.selection_rects(start..start + zwj.len());
+            assert!(!rects.is_empty());
+        });
+    }
+
+    #[test]
+    fn chat_narrow_table_distributes_columns_without_overflow_or_crushing_short_cols() {
+        let md = "| ID | OK | 模块名称 | 耗时 | 链接 | 详细说明 |\n\
+                  | --- | --- | --- | --- | --- | --- |\n\
+                  | 1 | yes | `markdown_layout` | 12ms | [doc](https://example.com) | 窄屏下多列宽表格排版与折行验证 |\n\
+                  | 2 | ok | `agents_chat` | 8ms | [ref](https://example.com/2) | 短列不应被压缩到单字符宽度 |";
+        let doc = winc_preview::markdown::parse(md);
+
+        with_test_frame(|app, frame| {
+            for room in [260.0, 300.0] {
+                let layout = layout_document(app, frame, room, &doc, Look::Chat);
+                let col_divs = layout
+                    .items
+                    .iter()
+                    .filter(|i| {
+                        matches!(
+                            i,
+                            MdItem::Rect {
+                                fill: MdFill::TableColLine,
+                                ..
+                            }
+                        )
+                    })
+                    .count();
+                assert_eq!(col_divs, 5, "6-column chat table should emit 5 vertical dividers");
+                for item in &layout.items {
+                    if let MdItem::Rect { rect, .. } | MdItem::Border(rect, ..) = item {
+                        assert!(
+                            rect.right() <= room + 0.5,
+                            "table item overflowed room {room}: {rect:?}"
+                        );
+                    }
+                }
+                assert!(layout.plain_text().contains("markdown_layout"));
+                assert!(layout.plain_text().contains("窄屏下多列宽表格排版与折行验证"));
+                // 跨列命中测试应能落到靠右单元格。
+                assert!(layout.hit_test(room - 20.0, 60.0).is_some());
+            }
+        });
+    }
+
+    #[test]
+    fn chat_nested_lists_and_quotes_keep_guides_and_symmetric_padding() {
+        let md = "- 一级\n  - 二级\n    - 三级\n- [x] 完成\n- [ ] 待办\n\n\
+                  > 引用内嵌代码块\n>\n> ```rust\n> fn f() {\n>     let x = 1;\n> }\n> ```\n\n\
+                  > [!NOTE]\n> 提示块内嵌代码\n>\n> ```\n> line 1\n> line 2\n> ```\n\n\
+                  > 外层引用\n> > 内层嵌套引用文本在窄屏下也不应越界。";
+        let doc = winc_preview::markdown::parse(md);
+
+        with_test_frame(|app, frame| {
+            let room = 260.0;
+            let layout = layout_document(app, frame, room, &doc, Look::Chat);
+            let guides = layout
+                .items
+                .iter()
+                .filter(|i| {
+                    matches!(
+                        i,
+                        MdItem::Rect {
+                            fill: MdFill::ListGuide,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert!(guides >= 2, "expected nesting guide rails for 3-level list, got {guides}");
+            let nested_quotes = layout
+                .items
+                .iter()
+                .filter(|i| {
+                    matches!(
+                        i,
+                        MdItem::Rect {
+                            fill: MdFill::NestedQuoteBg,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert!(nested_quotes >= 1, "expected nested quote background");
+            assert!(!layout.plain_text().contains('•'));
+            assert!(!layout.plain_text().contains('◦'));
+            assert!(!layout.plain_text().contains('▪'));
+            assert!(layout.plain_text().contains("一级"));
+            assert!(layout.plain_text().contains("内层嵌套引用文本"));
+            for item in &layout.items {
+                if let MdItem::Rect { rect, .. } | MdItem::Border(rect, ..) = item {
+                    assert!(
+                        rect.right() <= room + 0.5,
+                        "quote/list item overflowed room {room}: {rect:?}"
+                    );
+                }
+            }
+
+            // 引用块与提示块以代码块结尾时，上下内边距应保持对称。
+            let quote_only = winc_preview::markdown::parse("> ```\n> a\n> b\n> ```");
+            let ql = layout_document(app, frame, 320.0, &quote_only, Look::Chat);
+            let card = ql
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    MdItem::Rect {
+                        rect,
+                        fill: MdFill::QuoteBg,
+                        ..
+                    } => Some(*rect),
+                    _ => None,
+                })
+                .expect("quote card");
+            let inner_code = ql
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    MdItem::Rect {
+                        rect,
+                        fill: MdFill::GroupBg,
+                        ..
+                    } => Some(*rect),
+                    _ => None,
+                })
+                .expect("inner code rect");
+            let bottom_pad = card.bottom() - inner_code.bottom();
+            assert!(
+                (bottom_pad - 9.0).abs() < 1.5,
+                "expected symmetric quote bottom pad ~9.0, got {bottom_pad}"
+            );
+        });
+    }
+
+    #[test]
+    fn unicode_prose_and_plain_wrap_never_splits_graphemes() {
+        let zwj = "👨‍👩‍👧‍👦";
+        let flag = "🇨🇳";
+        let combining = "e\u{0301}";
+        let sample = format!(
+            "测试{zwj}与国旗{flag}以及组合字符cafe{combining}，标点避头尾（逗号、句号）在窄宽度下折行。"
+        );
+        let doc = winc_preview::markdown::parse(&sample);
+
+        with_test_frame(|app, frame| {
+            let doc_l = layout_document(app, frame, 70.0, &doc, Look::Chat);
+            let plain_l = layout_plain(app, frame, 70.0, &sample);
+
+            for (label, layout) in [("doc", &doc_l), ("plain", &plain_l)] {
+                let mut joined = String::new();
+                for item in &layout.items {
+                    if let MdItem::Text { text, .. } = item {
+                        assert!(
+                            !text.contains('\u{200d}') || text.contains(zwj),
+                            "{label} split ZWJ emoji across lines: {text:?}"
+                        );
+                        joined.push_str(text);
+                    }
+                }
+                assert!(
+                    joined.contains(zwj) && joined.contains(flag) && joined.contains(combining),
+                    "{label} lost Unicode grapheme: {joined:?}"
+                );
+                assert!(layout.plain_text().contains(zwj));
+                assert!(layout.plain_text().contains(flag));
+                assert!(layout.plain_text().contains(combining));
+            }
+        });
+    }
+
+    #[test]
+    fn compact_look_preserves_original_structure() {
+        let md = "> quote\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```rust\nlet a = 1;\nlet b = 2;\n```";
+        let doc = winc_preview::markdown::parse(md);
+
+        with_test_frame(|app, frame| {
+            let room = 360.0;
+            let layout = layout_document(app, frame, room, &doc, Look::Compact);
+            assert!(layout.codes.is_empty(), "Compact should not emit copy headers");
+            assert!(!layout.items.iter().any(|i| matches!(
+                i,
+                MdItem::Rect {
+                    fill: MdFill::CodeHeader
+                        | MdFill::CodeGutterLine
+                        | MdFill::QuoteBg
+                        | MdFill::TableColLine
+                        | MdFill::ListGuide,
+                    ..
+                }
+            )));
+            assert!(layout.items.iter().any(|i| matches!(
+                i,
+                MdItem::Rect {
+                    fill: MdFill::AccentBar,
+                    ..
+                }
+            )));
+            let full_width_table_bg = layout.items.iter().any(|i| matches!(
+                i,
+                MdItem::Rect {
+                    rect,
+                    fill: MdFill::GroupBg,
+                    ..
+                } if (rect.w - room).abs() < 0.5
+            ));
+            assert!(full_width_table_bg, "Compact table GroupBg should span full room");
+        });
+    }
+
+    #[test]
+    fn synthetic_long_lines_avoid_clipping_and_preserve_copy_and_selection() {
+        let (doc_ascii, doc_uni, doc_prose, doc_table, plain_text) = build_bench_workloads();
+        with_test_frame(|app, frame| {
+            let cases: [(&str, f32, Option<&Markdown>, Option<&str>); 5] = [
+                ("long_code_ascii", 520.0, Some(&doc_ascii), None),
+                ("long_code_unicode", 420.0, Some(&doc_uni), None),
+                ("long_prose_urls", 480.0, Some(&doc_prose), None),
+                ("wide_table_narrow", 300.0, Some(&doc_table), None),
+                ("plain_long_lines", 420.0, None, Some(plain_text.as_str())),
+            ];
+            for (name, room, doc, plain) in cases {
+                let layout = if let Some(d) = doc {
+                    layout_document(app, frame, room, d, Look::Chat)
+                } else {
+                    layout_plain(app, frame, room, plain.unwrap())
+                };
+                assert!(
+                    layout.width <= room + 0.5,
+                    "{name}: layout.width {} exceeded room {room}",
+                    layout.width
+                );
+                for item in &layout.items {
+                    if let MdItem::Rect { rect, .. } | MdItem::Border(rect, ..) = item {
+                        assert!(
+                            rect.right() <= room + 0.5,
+                            "{name}: background/border overflowed room {room}: {rect:?}"
+                        );
+                    }
+                }
+                for run in &layout.text_map.runs {
+                    assert!(
+                        run.rect.right() <= room + 4.0,
+                        "{name}: text run clipped/overflowed room {room}: {:?}",
+                        run.rect
+                    );
+                }
+                if let Some(d) = doc
+                    && matches!(name, "long_code_ascii" | "long_code_unicode")
+                    && let Some(Block::Code { text, .. }) = d.blocks.first()
+                {
+                    assert_eq!(layout.codes.len(), 1, "{name}: expected 1 copyable code block");
+                    assert_eq!(
+                        &layout.codes[0].1, text,
+                        "{name}: copied code diverged from source block"
+                    );
+                }
+                let txt = layout.plain_text();
+                assert!(!txt.is_empty(), "{name}: plain_text should not be empty");
+                let head_end = clamp_char_boundary(txt, 12.min(txt.len()));
+                if head_end > 0 {
+                    assert!(!layout.selection_rects(0..head_end).is_empty());
+                }
+                let mid = clamp_char_boundary(txt, txt.len() / 2);
+                let mid_end = clamp_char_boundary(txt, (mid + 12).min(txt.len()));
+                if mid < mid_end {
+                    assert!(!layout.selection_rects(mid..mid_end).is_empty());
+                }
+                let tail_start = clamp_char_boundary(txt, txt.len().saturating_sub(16));
+                if tail_start < txt.len() {
+                    assert!(!layout.selection_rects(tail_start..txt.len()).is_empty());
+                }
+                assert!(layout.hit_test(room * 0.5, layout.height * 0.5).is_some());
+            }
+        });
+    }
+
+    #[test]
+    fn line_range_at_wrapped_line_start_selects_current_line() {
+        // 构造紧邻折行：l0 = 0..10, l1 = 10..20, l2 = 21..26 + 26..31。
+        let mut map = MdTextMap {
+            plain: "0123456789abcdefghij\nhelloWORLD".to_owned(),
+            ..MdTextMap::default()
+        };
+        let push_unit = |map: &mut MdTextMap, bytes: Range<usize>, y: f32, x0: f32, line_id: usize| {
+            let stop_start = map.x_stops.len();
+            let mut x = x0;
+            map.x_stops.push((bytes.start, x));
+            for b in bytes.clone() {
+                x += 8.0;
+                map.x_stops.push((b + 1, x));
+            }
+            let stop_end = map.x_stops.len();
+            map.runs.push(MdHitRun {
+                rect: Rect::new(x0, y, x - x0, 20.0),
+                bytes,
+                stops: stop_start..stop_end,
+                line_id,
+            });
+        };
+        let l0 = map.begin_line();
+        push_unit(&mut map, 0..10, 0.0, 0.0, l0);
+        let l1 = map.begin_line();
+        push_unit(&mut map, 10..20, 22.0, 0.0, l1);
+        let l2 = map.begin_line();
+        push_unit(&mut map, 21..26, 44.0, 0.0, l2);
+        push_unit(&mut map, 26..31, 44.0, 40.0, l2);
+
+        assert_eq!(map.line_range(0), 0..10);
+        assert_eq!(map.line_range(9), 0..10);
+        assert_eq!(map.line_range(10), 10..20);
+        assert_eq!(map.line_range(20), 10..20);
+        assert_eq!(map.line_range(21), 21..31);
+        assert_eq!(map.line_range(26), 21..31);
+        assert_eq!(map.line_range(31), 21..31);
+
+        // 真实排版：长无空格 URL 折行后，点击第二行首字符附近三击须选中第二行。
+        let url = format!("https://example.com/{}", "a".repeat(120));
+        let doc = winc_preview::markdown::parse(&url);
+        with_test_frame(|app, frame| {
+            let plain_l = layout_plain(app, frame, 160.0, &url);
+            let doc_l = layout_document(app, frame, 160.0, &doc, Look::Chat);
+            for (label, layout) in [("plain", &plain_l), ("doc", &doc_l)] {
+                assert!(layout.text_map.runs.len() >= 2, "{label}: expected wrapped URL");
+                let r0 = &layout.text_map.runs[0];
+                let r1 = &layout.text_map.runs[1];
+                assert_eq!(r1.bytes.start, r0.bytes.end, "{label}: runs should be contiguous");
+                let hit = layout
+                    .hit_test(r1.rect.x + 0.25, r1.rect.y + r1.rect.h * 0.5)
+                    .expect("hit on wrapped line start");
+                let selected = layout.line_range(hit);
+                assert_eq!(
+                    selected.start, r1.bytes.start,
+                    "{label}: wrapped line start hit={hit} selected previous line {selected:?}"
+                );
+                assert_eq!(selected, r1.bytes.clone());
+            }
+        });
+    }
+
+    #[test]
+    fn wrap_measured_long_ascii_scales_linearly_without_rescanning_tail() {
+        use std::time::Instant;
+
+        let make_measured = |n: usize| -> (String, MeasuredLine) {
+            let text = "a".repeat(n);
+            let raw_advances = vec![8.0_f32; n];
+            let raw_prefix = build_prefix(&raw_advances);
+            let measured = MeasuredLine {
+                char_bytes: Vec::new(),
+                raw_advances,
+                raw_prefix,
+                wrap_prefix: None,
+                code_spans: Vec::new(),
+            };
+            (text, measured)
+        };
+        let bench_n = |n: usize, width: f32| -> f64 {
+            let (text, measured) = make_measured(n);
+            // 先验证字节连续性与宽度上界。
+            let lines = wrap_measured(&text, &measured, width);
+            let mut cursor = 0usize;
+            for (br, cr) in &lines {
+                assert_eq!(br.start, cursor);
+                assert_eq!(br.len(), cr.len());
+                assert!(
+                    measured.wrap_prefix_slice()[cr.end] - measured.wrap_prefix_slice()[cr.start]
+                        <= width + 0.01
+                );
+                cursor = br.end;
+            }
+            assert_eq!(cursor, n);
+
+            let mut samples = Vec::with_capacity(5);
+            for _ in 0..5 {
+                let t0 = Instant::now();
+                let out = wrap_measured(&text, &measured, width);
+                let dt = t0.elapsed().as_secs_f64() * 1000.0;
+                assert_eq!(out.len(), lines.len());
+                samples.push(dt);
+            }
+            samples.sort_by(f64::total_cmp);
+            samples[samples.len() / 2]
+        };
+
+        let width = 120.0;
+        let t1 = bench_n(4_000, width);
+        let t2 = bench_n(32_000, width);
+        let ratio = t2 / t1.max(0.001);
+        assert!(
+            ratio < 24.0,
+            "long ASCII wrap scaled non-linearly: t(4k)={t1:.3}ms t(32k)={t2:.3}ms ratio={ratio:.2}x"
+        );
+        assert!(
+            t2 < 50.0,
+            "long ASCII wrap too slow in debug build: t(32k)={t2:.3}ms"
+        );
     }
 }
