@@ -24,7 +24,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// 固定应答初始化、打开文档和关闭请求的测试服务器。
 ///
 /// 代码操作依次为来源、重构（不可用）和快速修复三类，菜单按类别分组后快速修复在前。
-/// 逐条记录收到的消息及进程号，供测试核对同步顺序；每条经 `dd` 合并后一次写入，多个服务器
+/// 逐条记录收到的消息及进程号，供测试核对同步顺序；长消息经 `dd` 合并后一次写入，多个服务器
 /// 共用记录文件时各条不会交错。第三个参数为 `every` 时为每个打开的文档
 /// 发布诊断，否则只为第一个参数的 URI 发布；为 `quiet` 时悬停没有结果，补全只有一个候选；
 /// 为 `inlay` 时另外提供内联提示：第 0 行 `()` 之后的返回类型，带说明和写进代码的修改。为 `pull`
@@ -54,8 +54,20 @@ reject() {
     send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32801,\"message\":\"content modified\"}}"
 }
 while IFS=' ' read -r header length && IFS= read -r blank; do
-    body=$(/bin/dd bs=1 count="${length%?}" 2>/dev/null)
-    printf '{"testPid":"%s",%s\n' "$$" "${body#\{}" | /bin/dd obs=1048576 2>/dev/null >> "$trace"
+    # macOS 的 /bin/sh 可用内建 read 按字节取帧（LC_ALL=C，JSON 中没有裸 NUL）。
+    # 每帧启动两个 dd 在并行测试中可能耗尽交互请求时限。其他 sh 保留原读法。
+    size=${length%?}
+    if [ -n "$BASH_VERSION" ]; then
+        IFS= read -r -d '' -n "$size" body || exit 1
+    else
+        body=$(/bin/dd bs=1 count="$size" 2>/dev/null)
+    fi
+    # 短帧连同进程号、换行控制在 1 KiB 内；长帧（如 initialize）仍用 dd 合并，避免并发交错。
+    if [ -n "$BASH_VERSION" ] && [ "$size" -le 900 ]; then
+        printf '{"testPid":"%s",%s\n' "$$" "${body#\{}" >> "$trace"
+    else
+        printf '{"testPid":"%s",%s\n' "$$" "${body#\{}" | /bin/dd obs=1048576 2>/dev/null >> "$trace"
+    fi
     case "$body" in
         *'"method":"initialize"'*)
             if [ "$fail" = fail ]; then
